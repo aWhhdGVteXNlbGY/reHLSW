@@ -136,10 +136,12 @@ const ColumnSpec joinCodeColumn = ColumnSpec('IP address', 'Join Code', 136, 'ip
 
 /// Columns a tab has: the Lists tab has no lock column (design window-extra-lists; Version shows there, 05 L25b);
 /// History names its Version column Last connected (05 L22d); WARDOGS names its IP address column Join Code.
-/// Without [queries] of its own (a page) the host measures no latency, so that column is left out.
+/// Without [queries] of its own (a page) the host measures no latency or live rules, so Latency, AddOns, and Limits are left out.
 List<ColumnSpec> tabColumns(ServersTab tab, {bool includeOptional = false, bool joinCode = false, bool queries = hostHasQueries}) => <ColumnSpec>[
   for (final c in serverColumns)
-    if ((includeOptional || !optionalColumnIds.contains(c.id)) && !(tab == ServersTab.lists && c.id == 'lock') && (queries || c.id != 'Latency'))
+    if ((includeOptional || !optionalColumnIds.contains(c.id)) &&
+        !(tab == ServersTab.lists && c.id == 'lock') &&
+        (queries || (c.id != 'Latency' && c.id != 'AddOns' && c.id != 'Limits')))
       tab == ServersTab.history && c.id == 'Version'
           ? lastConnectedColumn
           : (joinCode && c.id == 'IP address' ? joinCodeColumn : c),
@@ -184,6 +186,7 @@ List<MenuEntry> serverColumnMenu(
   ServersTab tab,
   UiSettings ui, {
   bool joinCode = false,
+  bool queries = hostHasQueries,
   String? clickedColumn,
   VoidCallback? onFitColumn,
   VoidCallback? onFitAll,
@@ -192,7 +195,7 @@ List<MenuEntry> serverColumnMenu(
   final hidden = ui.hiddenColumns;
   final extra = enabledOptionalColumns(ui);
   return <MenuEntry>[
-    for (final c in tabColumns(tab, includeOptional: true, joinCode: joinCode))
+    for (final c in tabColumns(tab, includeOptional: true, joinCode: joinCode, queries: queries))
       MenuEntry(
         columnMenuName(c),
         key: ValueKey<String>('column:${c.id}'),

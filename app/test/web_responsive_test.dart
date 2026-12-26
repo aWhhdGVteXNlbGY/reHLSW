@@ -87,6 +87,7 @@ Future<(ServersModel, UiSettings, FakeLauncher)> _pumpResponsive(
   FakeNet? net,
   bool game = true,
   bool hasGames = false,
+  bool webLite = false,
   void Function(UiSettings ui)? setUp,
 }) async {
   await faces(t);
@@ -133,6 +134,7 @@ Future<(ServersModel, UiSettings, FakeLauncher)> _pumpResponsive(
                             store: MemStore(),
                             system: FakeSystem(),
                             hasGames: hasGames,
+                            webLite: webLite,
                           ),
                         ),
                       ),
@@ -821,6 +823,99 @@ void main() {
       expect(t.takeException(), isNull);
 
       await _end(t);
+    });
+
+    testWidgets('WebLiteStrip renders on mobile and tablet across skins, opens desktop app link, and stays dismissed across resize', (t) async {
+      for (final skin in _responsiveSkins) {
+        opened.clear();
+        await _pumpResponsive(t, page: const Size(375, 812), skin: skin, webLite: true);
+        expect(t.takeException(), isNull, reason: '$skin mobile WebLiteStrip');
+        expect(key('web-lite-strip'), findsOneWidget, reason: '$skin mobile strip shown');
+        expect(t.getSize(key('web-lite-strip')).height, lessThanOrEqualTo(48), reason: '$skin compact strip height');
+        expect(t.getSize(key('web-lite-strip:dismiss')).width, greaterThanOrEqualTo(36), reason: '$skin touch dismiss width');
+        expect(t.getSize(key('web-lite-strip:dismiss')).height, greaterThanOrEqualTo(32), reason: '$skin touch dismiss height');
+
+        // Tap dismiss on mobile and confirm it hides and stays dismissed when resizing to tablet.
+        await t.tap(key('web-lite-strip:dismiss'));
+        await t.pump();
+        expect(key('web-lite-strip'), findsNothing, reason: '$skin mobile dismissed');
+
+        t.view.physicalSize = const Size(768, 1024);
+        await t.pumpAndSettle();
+        expect(find.byType(TabletServersShell), findsOneWidget, reason: skin);
+        expect(key('web-lite-strip'), findsNothing, reason: '$skin stays dismissed on tablet');
+        await _end(t);
+
+        // Fresh tablet mount shows strip cleanly and dismisses cleanly.
+        await _pumpResponsive(t, page: const Size(768, 1024), skin: skin, webLite: true);
+        expect(t.takeException(), isNull, reason: '$skin tablet WebLiteStrip');
+        expect(key('web-lite-strip'), findsOneWidget, reason: '$skin tablet strip shown');
+        await t.tap(key('web-lite-strip:dismiss'));
+        await t.pump();
+        expect(key('web-lite-strip'), findsNothing, reason: '$skin tablet dismissed');
+        await _end(t);
+      }
+    });
+
+    testWidgets('MobileDetailsSheet in Web Lite hides Refresh, omits None lines, shows snapshot hint and VAC', (t) async {
+      await faces(t);
+      t.view.physicalSize = const Size(375, 812);
+      t.view.devicePixelRatio = 1;
+      addTearDown(t.view.reset);
+
+      final cs = catalog.byKey('counterstrike16')!;
+      final server = ServerRecord(
+        name: 'VAC Mobile Server',
+        game: cs.name,
+        players: 14,
+        max: 24,
+        map: 'de_dust2',
+        pingMs: 0,
+        host: '8.8.4.88',
+        port: 27015,
+        version: '1.1.2.7 (P48)',
+        proto: 48,
+        raw: const <String, String>{'secure': '1'},
+      );
+      final net = FakeNet(internet: <String, List<ServerRecord>>{cs.name: <ServerRecord>[server]});
+      final m = model(net: net);
+      addTearDown(m.dispose);
+      m.chooseGame(cs.name);
+      await t.runAsync(() => Future<void>.delayed(Duration.zero));
+      final row = m.view.single;
+      m.select(row);
+      final ctl = DetailsController(m, tick: const Duration(hours: 1), queries: false);
+      addTearDown(ctl.dispose);
+      ctl.follow(true);
+
+      await t.pumpWidget(
+        RehlswHost(
+          child: MobileDetailsSheet(
+            row: row,
+            model: m,
+            controller: ctl,
+            onClose: () {},
+            onConnect: (_) {},
+            onCopyAddress: (_) {},
+            onCopyLink: (_) {},
+            onAddedToList: (_, _) {},
+          ),
+        ),
+      );
+      await t.runAsync(() => Future<void>.delayed(Duration.zero));
+      await t.pump();
+      await t.pump();
+
+      expect(t.takeException(), isNull);
+      expect(key('mobile-details:refresh'), findsNothing);
+      expect(key('mobile-details:snapshot-hint'), findsOneWidget);
+      expect(find.text('Valve Anti-Cheat'), findsOneWidget);
+      expect(find.text('Limits'), findsNothing);
+      expect(find.text('AddOns'), findsNothing);
+      expect(find.text('None'), findsNothing);
+      expect(find.text('Players (14)'), findsOneWidget);
+
+      await t.pumpWidget(const SizedBox());
     });
   });
 }

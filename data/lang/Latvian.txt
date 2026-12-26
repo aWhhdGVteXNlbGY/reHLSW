@@ -2,7 +2,7 @@
 # Lines starting with # are comments. \n inside a text means a line break.
 # To change or add a language, copy this file to the folder lang of the data folder (a file with the same name overrides entries, a new name adds a language).
 @name = Latviešu
-@version = 67
+@version = 68
 Create => Izveidot
 Connect => Savienoties
 Exit reHLSW => Iziet no reHLSW
@@ -1112,3 +1112,8 @@ Matches ({n}): {list} => Atbilstības ({n}): {list}
 RCON Console & Chat => RCON Konsole un Čats
 RCON Console & Chat - {server} => RCON Konsole un Čats - {server}
 Could not write {path}: {reason} => Neizdevās ierakstīt {path}: {reason}
+Snapshot => Momentuzņēmums
+Live ping, players, cvars, and add-ons require the [[desktop app]]. => Tiešajam pingam, spēlētājiem, cvar un papildinājumiem ir vajadzīga [[datora lietotne]].
+Web Lite: snapshot data. Live queries need the [[desktop app]]. => Web Lite: momentuzņēmuma dati. Tiešajiem vaicājumiem ir vajadzīga [[datora lietotne]].
+Web Lite only shows servers from the public snapshot. Direct IP:port queries require the [[desktop app]]. => Web Lite rāda tikai publiskā momentuzņēmuma serverus. Tiešiem IP:porta vaicājumiem ir vajadzīga [[datora lietotne]].
+Live ping requires the desktop app. => Tiešajam pingam ir vajadzīga datora lietotne.

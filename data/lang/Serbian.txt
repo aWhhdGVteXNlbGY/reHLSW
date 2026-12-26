@@ -2,7 +2,7 @@
 # Lines starting with # are comments. \n inside a text means a line break.
 # To change or add a language, copy this file to the folder lang of the data folder (a file with the same name overrides entries, a new name adds a language).
 @name = Српски
-@version = 67
+@version = 68
 Create => Направи
 Connect => Повежи се
 Exit reHLSW => Затвори reHLSW
@@ -1112,3 +1112,8 @@ Matches ({n}): {list} => Подударања ({n}): {list}
 RCON Console & Chat => RCON Конзола и Чет
 RCON Console & Chat - {server} => RCON Конзола и Чет - {server}
 Could not write {path}: {reason} => Није могуће уписати {path}: {reason}
+Snapshot => Снимак
+Live ping, players, cvars, and add-ons require the [[desktop app]]. => Пинг уживо, играчи, cvar-ови и додаци захтевају [[апликацију за рачунар]].
+Web Lite: snapshot data. Live queries need the [[desktop app]]. => Web Lite: подаци из снимка. Упити уживо захтевају [[апликацију за рачунар]].
+Web Lite only shows servers from the public snapshot. Direct IP:port queries require the [[desktop app]]. => Web Lite приказује само сервере из јавног снимка. Директни IP:порт упити захтевају [[апликацију за рачунар]].
+Live ping requires the desktop app. => Пинг уживо захтева апликацију за рачунар.

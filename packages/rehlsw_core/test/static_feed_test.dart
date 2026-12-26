@@ -317,6 +317,95 @@ void main() {
       expect(listKeeps(cat, l4d2, snap.rows[1]), isTrue);
     });
 
+    test('maps s=1 to VAC for Steam feed games only, never non-Steam classic games', () {
+      final steamRow = decodeFeedRow(cs16, <String, Object?>{
+        'a': '8.8.4.20:27015',
+        'n': 'VAC Server',
+        'm': 'de_dust2',
+        'p': 10,
+        'x': 20,
+        'g': 'cstrike',
+        'i': 10,
+        'v': '1.1.2.7',
+        's': 1,
+      })!;
+      expect(steamRow.raw?['secure'], '1');
+      expect(steamRow.raw?['vac'], '1');
+      final steamLive = LiveResult()..info = steamRow;
+      expect(addOnsOf(cat, cs16, steamLive)['AntiCheatTool'], contains('Valve Anti-Cheat'));
+      expect(detailLines(cat, cs16, steamLive), contains(('Anticheat', 'Valve Anti-Cheat')));
+
+      // Raw secure=1 without vac key still resolves to VAC for Steam/Valve games.
+      final secureOnlySteam = ServerRecord(
+        name: 'Secure Only Steam',
+        game: cs16.name,
+        players: 4,
+        max: 16,
+        map: 'de_dust2',
+        pingMs: 0,
+        host: '8.8.4.21',
+        port: 27015,
+        raw: const <String, String>{'secure': '1'},
+      );
+      expect(addOnsOf(cat, cs16, LiveResult()..info = secureOnlySteam)['AntiCheatTool'], contains('Valve Anti-Cheat'));
+
+      // Non-Steam classic games with s=1 keep raw['secure'] = '1' without falsely reporting VAC.
+      for (final key in const <String>['quake3', 'halflife_won', 'ut99']) {
+        final d = cat.byKey(key)!;
+        final classicRow = decodeFeedRow(d, <String, Object?>{
+          'a': '8.8.4.30:27960',
+          'n': 'Classic $key',
+          'm': 'dm1',
+          'p': 4,
+          'x': 16,
+          's': 1,
+        })!;
+        expect(classicRow.raw?['secure'], '1', reason: key);
+        expect(classicRow.raw?['vac'], isNull, reason: key);
+        final classicLive = LiveResult()..info = classicRow;
+        expect(addOnsOf(cat, d, classicLive)['AntiCheatTool'] ?? const <String>[], isNot(contains('Valve Anti-Cheat')), reason: key);
+      }
+
+      // Encoding a live A2S record with vac='1' writes compact s=1.
+      final encoded = encodeFeedRow(
+        ServerRecord(
+          name: 'Live VAC',
+          game: cs16.name,
+          players: 2,
+          max: 16,
+          map: 'de_dust2',
+          pingMs: 25,
+          host: '8.8.4.22',
+          port: 27015,
+          raw: const <String, String>{'vac': '1'},
+        ),
+      );
+      expect(encoded?['s'], 1);
+    });
+
+    test('WARDOGS detailLines omits bogus Limits, AddOns, and Anticheat None entries', () {
+      final wd = cat.byKey('wardogs')!;
+      final rec = ServerRecord(
+        name: 'EU WARDOGS',
+        game: wd.name,
+        gameKey: wd.key,
+        players: 60,
+        max: 100,
+        map: 'Ozeti',
+        mode: 'KOTH',
+        version: 'Community',
+        pingMs: 0,
+        host: '',
+        port: 0,
+        invite: 'https://wardogserverlist.com/join?key=id%7Cabc123',
+      );
+      final live = LiveResult()
+        ..info = rec
+        ..rules = const <(String, String)>[('Weather', 'Clear, midday')];
+      final lines = detailLines(cat, wd, live);
+      expect(lines, const <(String, String)>[('Version', 'Community'), ('Mode', 'KOTH')]);
+    });
+
     test('rejects snapshots older than 24 hours', () {
       final oldJson = encodeStaticFeedJson(
         gameKey: cs16.key,

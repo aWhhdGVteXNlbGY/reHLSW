@@ -2,7 +2,7 @@
 # Lines starting with # are comments. \n inside a text means a line break.
 # To change or add a language, copy this file to the folder lang of the data folder (a file with the same name overrides entries, a new name adds a language).
 @name = Ελληνικά
-@version = 67
+@version = 68
 Create => Δημιουργία
 Connect => Σύνδεση
 Exit reHLSW => Έξοδος από το reHLSW
@@ -1112,3 +1112,8 @@ Matches ({n}): {list} => Αποτελέσματα ({n}): {list}
 RCON Console & Chat => Κονσόλα και Συνομιλία RCON
 RCON Console & Chat - {server} => Κονσόλα και Συνομιλία RCON - {server}
 Could not write {path}: {reason} => Αδυναμία εγγραφής {path}: {reason}
+Snapshot => Στιγμιότυπο
+Live ping, players, cvars, and add-ons require the [[desktop app]]. => Το ζωντανό ping, οι παίκτες, τα cvars και τα πρόσθετα απαιτούν την [[εφαρμογή υπολογιστή]].
+Web Lite: snapshot data. Live queries need the [[desktop app]]. => Web Lite: δεδομένα στιγμιοτύπου. Τα ζωντανά ερωτήματα απαιτούν την [[εφαρμογή υπολογιστή]].
+Web Lite only shows servers from the public snapshot. Direct IP:port queries require the [[desktop app]]. => Το Web Lite εμφανίζει μόνο διακομιστές από το δημόσιο στιγμιότυπο. Τα άμεσα ερωτήματα IP:θύρα απαιτούν την [[εφαρμογή υπολογιστή]].
+Live ping requires the desktop app. => Το ζωντανό ping απαιτεί την εφαρμογή υπολογιστή.

@@ -3,12 +3,13 @@ import 'dart:math' as math;
 import 'package:flutter/widgets.dart';
 
 import '../../core/bands.dart';
+import '../../core/host_caps.dart' show hostHasDesktop;
 import '../../core/rows.dart';
 import '../../core/servers_model.dart';
 import '../../core/ui_settings.dart';
 import '../../theme/theme.dart';
 import '../widgets/controls.dart';
-import '../widgets/desktop_app.dart' show desktopAppDownloadUrl, openDesktopApp;
+import '../widgets/desktop_app.dart' show WebLiteStrip, desktopAppDownloadUrl, openDesktopApp;
 import '../widgets/menus.dart';
 import '../widgets/paint.dart';
 import '../window/window_frame.dart' show ModalScrim;
@@ -50,6 +51,9 @@ class TabletServersShell extends StatefulWidget {
     required this.filterNameFocus,
     this.designSample = false,
     this.hasGames = false,
+    this.webLite = !hostHasDesktop,
+    this.webLiteStripDismissed = false,
+    this.onDismissWebLiteStrip,
   });
 
   final ServersModel model;
@@ -79,6 +83,9 @@ class TabletServersShell extends StatefulWidget {
   final FocusNode filterNameFocus;
   final bool designSample;
   final bool hasGames;
+  final bool webLite;
+  final bool webLiteStripDismissed;
+  final VoidCallback? onDismissWebLiteStrip;
 
   @override
   State<TabletServersShell> createState() => _TabletServersShellState();
@@ -87,6 +94,7 @@ class TabletServersShell extends StatefulWidget {
 class _TabletServersShellState extends State<TabletServersShell> {
   final GlobalKey _moreKey = GlobalKey();
   bool _drawerOpen = false;
+  bool _stripDismissed = false;
   double? _dragDetails;
   (double, double) _detailsLimits = (150, 420);
   String _lastDrawerGame = '';
@@ -308,6 +316,13 @@ class _TabletServersShellState extends State<TabletServersShell> {
                   ],
                 ),
               ),
+              if (widget.webLite && !widget.webLiteStripDismissed && !_stripDismissed)
+                WebLiteStrip(
+                  onDismiss: () {
+                    setState(() => _stripDismissed = true);
+                    widget.onDismissWebLiteStrip?.call();
+                  },
+                ),
               Expanded(
                 child: Stack(
                   children: <Widget>[

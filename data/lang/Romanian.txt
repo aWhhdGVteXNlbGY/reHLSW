@@ -2,7 +2,7 @@
 # Lines starting with # are comments. \n inside a text means a line break.
 # To change or add a language, copy this file to the folder lang of the data folder (a file with the same name overrides entries, a new name adds a language).
 @name = Română
-@version = 67
+@version = 68
 Create => Creează
 Connect => Conectare
 Exit reHLSW => Ieșire din reHLSW
@@ -1112,3 +1112,8 @@ Matches ({n}): {list} => Potriviri ({n}): {list}
 RCON Console & Chat => Consolă și Chat RCON
 RCON Console & Chat - {server} => Consolă și Chat RCON - {server}
 Could not write {path}: {reason} => Nu s-a putut scrie {path}: {reason}
+Snapshot => Instantaneu
+Live ping, players, cvars, and add-ons require the [[desktop app]]. => Pingul în direct, jucătorii, cvar-urile și extensiile necesită [[aplicația desktop]].
+Web Lite: snapshot data. Live queries need the [[desktop app]]. => Web Lite: date de instantaneu. Interogările în direct necesită [[aplicația desktop]].
+Web Lite only shows servers from the public snapshot. Direct IP:port queries require the [[desktop app]]. => Web Lite afișează doar serverele din instantaneul public. Interogările directe IP:port necesită [[aplicația desktop]].
+Live ping requires the desktop app. => Pingul în direct necesită aplicația desktop.

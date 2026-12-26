@@ -79,10 +79,14 @@ class ServersWindow extends StatefulWidget {
     this.startNotices = false,
     this.designSample = false,
     this.hasGames = hostHasGames,
+    this.webLite = !hostHasDesktop,
   });
 
   /// True on Desktop; false on Web Lite where the Games tab stays visible in muted style and opens a desktop notice.
   final bool hasGames;
+
+  /// True on Web Lite builds (overridable in tests to inspect Web Lite shell indicators).
+  final bool webLite;
 
   /// True only when visual design compares pass `--design-sample`.
   final bool designSample;
@@ -606,7 +610,7 @@ class _ServersWindowState extends State<ServersWindow> with WidgetsBindingObserv
     final r = _details.row;
     final live = _details.live;
     if (r != null && live != null && live.info != null) {
-      _m.updateLiveMeta(r, live);
+      _m.updateLiveMeta(r, live, queries: _details.queries);
     }
   }
 
@@ -1495,6 +1499,7 @@ class _ServersWindowState extends State<ServersWindow> with WidgetsBindingObserv
   };
 
   bool _mobileDetailsOpen = false;
+  bool _webLiteStripDismissed = false;
   WebViewport? _lastViewport;
 
   /// Classic 2003 views have no Preview band, except inside the responsive tablet shell.
@@ -2357,6 +2362,9 @@ class _ServersWindowState extends State<ServersWindow> with WidgetsBindingObserv
                 }
               },
               hasGames: widget.hasGames,
+              webLite: widget.webLite,
+              webLiteStripDismissed: _webLiteStripDismissed,
+              onDismissWebLiteStrip: () => setState(() => _webLiteStripDismissed = true),
             ),
           );
         }
@@ -2399,6 +2407,9 @@ class _ServersWindowState extends State<ServersWindow> with WidgetsBindingObserv
               filterNameFocus: _filterNameFocus,
               designSample: widget.designSample,
               hasGames: widget.hasGames,
+              webLite: widget.webLite,
+              webLiteStripDismissed: _webLiteStripDismissed,
+              onDismissWebLiteStrip: () => setState(() => _webLiteStripDismissed = true),
             ),
           );
         }

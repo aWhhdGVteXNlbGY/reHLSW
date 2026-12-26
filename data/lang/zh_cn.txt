@@ -2,7 +2,7 @@
 # Lines starting with # are comments. \n inside a text means a line break.
 # To change or add a language, copy this file to the folder lang of the data folder (a file with the same name overrides entries, a new name adds a language).
 @name = 中文 (简体)
-@version = 67
+@version = 68
 Create => 创建
 Connect => 连接
 Exit reHLSW => 退出 reHLSW
@@ -1112,3 +1112,8 @@ Matches ({n}): {list} => 匹配项 ({n}): {list}
 RCON Console & Chat => RCON 控制台与聊天
 RCON Console & Chat - {server} => RCON 控制台与聊天 - {server}
 Could not write {path}: {reason} => 无法写入 {path}: {reason}
+Snapshot => 快照
+Live ping, players, cvars, and add-ons require the [[desktop app]]. => 实时延迟、玩家、变量和插件需要[[桌面版应用]]。
+Web Lite: snapshot data. Live queries need the [[desktop app]]. => Web Lite：快照数据。实时查询需要[[桌面版应用]]。
+Web Lite only shows servers from the public snapshot. Direct IP:port queries require the [[desktop app]]. => Web Lite 仅显示公共快照中的服务器。直接 IP:端口 查询需要[[桌面版应用]]。
+Live ping requires the desktop app. => 实时延迟需要桌面版应用。

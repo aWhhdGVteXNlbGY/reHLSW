@@ -2,7 +2,7 @@
 # Lines starting with # are comments. \n inside a text means a line break.
 # To change or add a language, copy this file to the folder lang of the data folder (a file with the same name overrides entries, a new name adds a language).
 @name = Čeština
-@version = 67
+@version = 68
 Create => Vytvořit
 Connect => Připojit
 Exit reHLSW => Ukončit reHLSW
@@ -1112,3 +1112,8 @@ Matches ({n}): {list} => Shody ({n}): {list}
 RCON Console & Chat => RCON Konzole a Chat
 RCON Console & Chat - {server} => RCON Konzole a Chat - {server}
 Could not write {path}: {reason} => Nepodařilo se zapsat {path}: {reason}
+Snapshot => Snímek
+Live ping, players, cvars, and add-ons require the [[desktop app]]. => Živý ping, hráči, cvar a doplňky vyžadují [[aplikaci pro počítač]].
+Web Lite: snapshot data. Live queries need the [[desktop app]]. => Web Lite: data ze snímku. Živé dotazy vyžadují [[aplikaci pro počítač]].
+Web Lite only shows servers from the public snapshot. Direct IP:port queries require the [[desktop app]]. => Web Lite zobrazuje pouze servery z veřejného snímku. Přímé dotazy IP:port vyžadují [[aplikaci pro počítač]].
+Live ping requires the desktop app. => Živý ping vyžaduje aplikaci pro počítač.

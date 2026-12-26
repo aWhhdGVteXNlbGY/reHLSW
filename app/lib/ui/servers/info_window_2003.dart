@@ -96,6 +96,8 @@ class InfoBody2003 extends StatelessWidget {
     required this.onClose,
     required this.nameRuns,
     this.look = '2003',
+    this.showLatency = true,
+    this.showAutoRetry = true,
   });
 
   /// '2003' Original look.
@@ -116,9 +118,11 @@ class InfoBody2003 extends StatelessWidget {
   final VoidCallback onCvars;
   final VoidCallback? onJoin;
   final ValueChanged<Offset>? onConnectMenu;
-  final VoidCallback onRefresh;
+  final VoidCallback? onRefresh;
   final VoidCallback onClose;
   final List<(String, String?)> Function(String raw, {bool keepWhite}) nameRuns;
+  final bool showLatency;
+  final bool showAutoRetry;
 
   static const Color _green = Color(0xFF6FA34A), _yellow = Color(0xFFC4B550), _red = Color(0xFFC0583F);
 
@@ -202,7 +206,11 @@ class InfoBody2003 extends StatelessWidget {
     final double playersW;
     final double latFieldW;
     final double graphW;
-    if (row4Avail >= prefBoxes + row4Fixed) {
+    if (!showLatency) {
+      playersW = row4Avail;
+      latFieldW = 0;
+      graphW = 0;
+    } else if (row4Avail >= prefBoxes + row4Fixed) {
       playersW = prefPlayersW;
       latFieldW = prefLatW;
       graphW = prefGraphW;
@@ -217,7 +225,9 @@ class InfoBody2003 extends StatelessWidget {
     final latFieldX = graphX - gapFieldGraph - latFieldW;
     final latLabelR = latFieldX - gapLatField;
     final wrapped = infoLines2003(lines, math.max(80.0, mainW - 12.0 - detailValX - 6.0));
-    final detH = 106.0 + (4 + 17 * wrapped.length - 106).clamp(0, 110);
+    final detH = showLatency
+        ? 106.0 + (4 + 17 * wrapped.length - 106).clamp(0, 110)
+        : (wrapped.isEmpty ? 8.0 : (12.0 + 17.0 * wrapped.length).clamp(24.0, 216.0));
     final labelTop = 184 + detH;
     final listTop = labelTop + 16;
     final plain = nameRuns(name).map((x) => x.$1).join();
@@ -250,6 +260,7 @@ class InfoBody2003 extends StatelessWidget {
                 latLabelR,
                 graphX,
                 graphW,
+                showLatency,
                 detH,
                 labelTop,
                 s,
@@ -266,25 +277,27 @@ class InfoBody2003 extends StatelessWidget {
                 label('IP Address:', fieldLabelR, 98);
                 label('Map:', fieldLabelR, 126);
                 label('Players:', fieldLabelR, 154);
-                label('Latency:', latLabelR, 154);
-                // the ping graph
-                final g = Rect.fromLTWH(graphX, 154, graphW, 22);
-                Px.well(canvas, g, s);
-                final v = shownPings;
-                final gh = g.height - 4;
-                final scale = math.max(150.0, v.fold<int>(0, math.max) * 1.15);
-                var x = g.right - 2 - 3 * v.length;
-                canvas
-                  ..save()
-                  ..clipRect(g.deflate(2));
-                for (final ms in v) {
-                  if (ms > 0) {
-                    final bh = math.max(2.0, Px.round(gh * math.min(1.0, ms / scale)));
-                    Px.fill(canvas, ms >= 200 ? _red : (ms >= 100 ? _yellow : _green), x, g.top + 2 + gh - bh, 2, bh);
+                if (showLatency) {
+                  label('Latency:', latLabelR, 154);
+                  // the ping graph
+                  final g = Rect.fromLTWH(graphX, 154, graphW, 22);
+                  Px.well(canvas, g, s);
+                  final v = shownPings;
+                  final gh = g.height - 4;
+                  final scale = math.max(150.0, v.fold<int>(0, math.max) * 1.15);
+                  var x = g.right - 2 - 3 * v.length;
+                  canvas
+                    ..save()
+                    ..clipRect(g.deflate(2));
+                  for (final ms in v) {
+                    if (ms > 0) {
+                      final bh = math.max(2.0, Px.round(gh * math.min(1.0, ms / scale)));
+                      Px.fill(canvas, ms >= 200 ? _red : (ms >= 100 ? _yellow : _green), x, g.top + 2 + gh - bh, 2, bh);
+                    }
+                    x += 3;
                   }
-                  x += 3;
+                  canvas.restore();
                 }
-                canvas.restore();
                 // detail lines
                 canvas
                   ..save()
@@ -309,7 +322,7 @@ class InfoBody2003 extends StatelessWidget {
           at(fieldX, 98, fieldR - fieldX, 22, PxValue(address, key: const ValueKey<String>('info-field:IP Address'), lock: locked)),
           at(fieldX, 126, fieldR - fieldX, 22, PxValue(map, key: const ValueKey<String>('info-field:Map'))),
           at(fieldX, 154, playersW, 22, PxValue(players, key: const ValueKey<String>('info-field:Players'))),
-          at(latFieldX, 154, latFieldW, 22, PxValue(latency, key: const ValueKey<String>('info-field:Latency'))),
+          if (showLatency) at(latFieldX, 154, latFieldW, 22, PxValue(latency, key: const ValueKey<String>('info-field:Latency'))),
           // the player list, Auto-retry and the buttons in one column (13 S34): at the old places at the usual text sizes;
           // where the buttons do not fit in one row (the largest text step) they go under each other at the right and the
           // list gives up the room, never a button over another
@@ -354,16 +367,17 @@ class InfoBody2003 extends StatelessWidget {
                   ),
                 ),
                 const SizedBox(height: 12),
-                SizedBox(
-                  height: 30,
-                  child: Align(
-                    alignment: Alignment.topLeft,
-                    child: KeyedSubtree(
-                      key: const ValueKey<String>('info:auto-retry'),
-                      child: CheckLabel('Auto-retry when the server is full', checked: autoRetry, onChanged: onAutoRetry),
+                if (showAutoRetry)
+                  SizedBox(
+                    height: 30,
+                    child: Align(
+                      alignment: Alignment.topLeft,
+                      child: KeyedSubtree(
+                        key: const ValueKey<String>('info:auto-retry'),
+                        child: CheckLabel('Auto-retry when the server is full', checked: autoRetry, onChanged: onAutoRetry),
+                      ),
                     ),
                   ),
-                ),
                 SizedBox(
                   width: math.max(0.0, fieldR - 20),
                   child: WrapBar(
@@ -382,7 +396,8 @@ class InfoBody2003 extends StatelessWidget {
                             },
                             child: OldButton('Connect', look: look, key: const ValueKey<String>('info:connect'), onTap: onJoin),
                           ),
-                          OldButton('Refresh', look: look, key: const ValueKey<String>('info:refresh'), onTap: onRefresh),
+                          if (onRefresh != null)
+                            OldButton('Refresh', look: look, key: const ValueKey<String>('info:refresh'), onTap: onRefresh),
                           OldButton('Close', look: look, key: const ValueKey<String>('info:close'), isDefault: true, onTap: onClose),
                         ],
                       ),

@@ -2,7 +2,7 @@
 # Lines starting with # are comments. \n inside a text means a line break.
 # To change or add a language, copy this file to the folder lang of the data folder (a file with the same name overrides entries, a new name adds a language).
 @name = Eesti
-@version = 67
+@version = 68
 Create => Loo
 Connect => Ühenda
 Exit reHLSW => Sulge reHLSW
@@ -1112,3 +1112,8 @@ Matches ({n}): {list} => Vasted ({n}): {list}
 RCON Console & Chat => RCON Konsool ja Vestlus
 RCON Console & Chat - {server} => RCON Konsool ja Vestlus - {server}
 Could not write {path}: {reason} => Ei saanud kirjutada {path}: {reason}
+Snapshot => Hetktõmmis
+Live ping, players, cvars, and add-ons require the [[desktop app]]. => Reaalajas ping, mängijad, cvarid ja lisad vajavad [[töölauarakendust]].
+Web Lite: snapshot data. Live queries need the [[desktop app]]. => Web Lite: hetktõmmise andmed. Otsepäringud vajavad [[töölauarakendust]].
+Web Lite only shows servers from the public snapshot. Direct IP:port queries require the [[desktop app]]. => Web Lite näitab ainult avaliku hetktõmmise servereid. Otsesed IP:port päringud vajavad [[töölauarakendust]].
+Live ping requires the desktop app. => Reaalajas ping vajab töölauarakendust.

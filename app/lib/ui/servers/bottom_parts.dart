@@ -186,7 +186,18 @@ class BandOpener extends StatelessWidget {
 
 /// Filter band (L2 to L11): grip (splitter), field card, check card (stretches). Content stays at the top.
 class FilterBand extends StatefulWidget {
-  const FilterBand({super.key, required this.model, required this.height, this.onCollapse, this.mayStack = true, this.nameFocus});
+  const FilterBand({
+    super.key,
+    required this.model,
+    required this.height,
+    this.onCollapse,
+    this.mayStack = true,
+    this.nameFocus,
+    this.queries = hostHasQueries,
+  });
+
+  /// True when live UDP queries are available (false in Web Lite).
+  final bool queries;
 
   /// Optional focus node for the Name field (Ctrl+F shortcut).
   final FocusNode? nameFocus;
@@ -339,15 +350,18 @@ class _FilterBandState extends State<FilterBand> {
                     labels(<String>['Latency', 'Version'], 41),
                     SizedBox(width: lblGap),
                     fields(<Widget>[
-                      ChoiceBox(
-                        key: const ValueKey<String>('filter:latency'),
-                        value: md.isWardogsGame || !hostHasQueries ? 'All' : latency,
-                        choices: [for (final l in latencyChoices) l.$1],
-                        width: latW,
-                        enabled: hostHasQueries && !md.isWardogsGame,
-                        onChanged: md.isWardogsGame
-                            ? (_) {}
-                            : (v) => md.setFilters(latency: latencyChoices.firstWhere((x) => x.$1 == v).$2),
+                      HoverTip(
+                        message: () => !widget.queries && !md.isWardogsGame ? livePingDesktopTip : null,
+                        child: ChoiceBox(
+                          key: const ValueKey<String>('filter:latency'),
+                          value: md.isWardogsGame || !widget.queries ? 'All' : latency,
+                          choices: [for (final l in latencyChoices) l.$1],
+                          width: latW,
+                          enabled: widget.queries && !md.isWardogsGame,
+                          onChanged: md.isWardogsGame
+                              ? (_) {}
+                              : (v) => md.setFilters(latency: latencyChoices.firstWhere((x) => x.$1 == v).$2),
+                        ),
                       ),
                       ChoiceBox(
                         key: const ValueKey<String>('filter:version'),

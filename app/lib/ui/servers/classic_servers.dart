@@ -771,15 +771,18 @@ class _ClassicFilterBar extends StatelessWidget {
                 rowItem(
                   'Latency',
                   latencyW,
-                  ChoiceBox(
-                    key: const ValueKey<String>('filter:latency'),
-                    value: model.isWardogsGame || !hostHasQueries ? 'All' : latency,
-                    choices: <String>[for (final l in latencyChoices) l.$1],
-                    width: 140,
-                    enabled: hostHasQueries && !model.isWardogsGame,
-                    onChanged: model.isWardogsGame
-                        ? (_) {}
-                        : (v) => model.setFilters(latency: latencyChoices.firstWhere((x) => x.$1 == v).$2),
+                  HoverTip(
+                    message: () => !hostHasQueries && !model.isWardogsGame ? livePingDesktopTip : null,
+                    child: ChoiceBox(
+                      key: const ValueKey<String>('filter:latency'),
+                      value: model.isWardogsGame || !hostHasQueries ? 'All' : latency,
+                      choices: <String>[for (final l in latencyChoices) l.$1],
+                      width: 140,
+                      enabled: hostHasQueries && !model.isWardogsGame,
+                      onChanged: model.isWardogsGame
+                          ? (_) {}
+                          : (v) => model.setFilters(latency: latencyChoices.firstWhere((x) => x.$1 == v).$2),
+                    ),
                   ),
                 ),
                 const SizedBox(height: 8),

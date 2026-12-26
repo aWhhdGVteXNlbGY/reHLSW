@@ -169,7 +169,7 @@ Map<String, Object?>? encodeFeedRow(ServerRecord r) {
     ver = ver.substring(0, ver.length - 6);
   }
   final raw = r.raw;
-  final secure = raw != null && (raw['secure'] == '1' || raw['secure'] == 'true');
+  final secure = raw != null && (raw['secure'] == '1' || raw['secure'] == 'true' || raw['vac'] == '1');
   final os = raw?['os'] ?? '';
   final keywords = raw?['keywords'] ?? '';
   return <String, Object?>{
@@ -300,7 +300,7 @@ Uint8List encodeStaticFeedGzipBytes({
       ver = ver.substring(0, ver.length - 6);
     }
     final raw = r.raw;
-    final secure = raw != null && (raw['secure'] == '1' || raw['secure'] == 'true');
+    final secure = raw != null && (raw['secure'] == '1' || raw['secure'] == 'true' || raw['vac'] == '1');
     final os = raw?['os'] ?? '';
     final keywords = raw?['keywords'] ?? '';
 
@@ -414,7 +414,12 @@ ServerRecord? decodeFeedRow(GameDef d, Object? rawRow) {
     ..['folder'] = folder
     ..['desc'] = desc
     ..['version'] = rawVer;
-  if (secure) raw['secure'] = '1';
+  if (secure) {
+    raw['secure'] = '1';
+    if (d.hasValveMaster) {
+      raw['vac'] = '1';
+    }
+  }
   if (os.isNotEmpty) raw['os'] = os;
   if (keywords.isNotEmpty) raw['keywords'] = keywords;
   final pw = rawRow['w'] == 1 || rawRow['w'] == true;

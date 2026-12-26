@@ -4,7 +4,7 @@ import 'package:flutter/gestures.dart' show TapGestureRecognizer;
 import 'package:flutter/widgets.dart';
 
 import '../../core/desktop_platform.dart';
-import '../../core/host_caps.dart' show needsDesktopQueriesNote, needsDesktopText;
+import '../../core/host_caps.dart' show needsDesktopQueriesNote, needsDesktopText, webLiteStripNote;
 import '../../core/lang.dart';
 import '../../theme/theme.dart';
 import '../../web/web_stage.dart';
@@ -271,14 +271,26 @@ class _InViewState extends State<_InView> {
   );
 }
 
-/// The hint of a table the page cannot fill ([needsDesktopQueriesNote]): its marked words are a link to the desktop
-/// app, by mouse and by keyboard.
+/// The hint of a table or detail panel the page cannot fill ([needsDesktopQueriesNote]): its marked words are a link
+/// to the desktop app, by mouse and by keyboard.
 class DesktopQueryHint extends StatefulWidget {
-  const DesktopQueryHint({super.key, this.style, this.align = TextAlign.center});
+  const DesktopQueryHint({
+    super.key,
+    this.text = needsDesktopQueriesNote,
+    this.style,
+    this.align = TextAlign.center,
+    this.ground,
+  });
+
+  /// Template text containing `[[...]]` around the clickable desktop app words.
+  final String text;
 
   /// The text style, null for the dim body text of the look.
   final TextStyle? style;
   final TextAlign align;
+
+  /// Surface behind the hint used to choose a high-contrast [DesktopAppBlue] link color.
+  final Color? ground;
 
   @override
   State<DesktopQueryHint> createState() => _DesktopQueryHintState();
@@ -313,10 +325,10 @@ class _DesktopQueryHintState extends State<DesktopQueryHint> {
   Widget build(BuildContext context) {
     final c = RehlswTheme.of(context);
     final t = RehlswTheme.textOf(context);
-    final text = trMarked(needsDesktopQueriesNote);
+    final text = trMarked(widget.text);
     final base = widget.style ?? t.body.copyWith(color: c.textMuted);
     // the colour the table lies on, and a blue that reads on it in every look
-    final link = DesktopAppBlue.linkOn(Color.alphaBlend(c.list, c.content));
+    final link = DesktopAppBlue.linkOn(widget.ground ?? Color.alphaBlend(c.list, c.content));
     final lit = _hover || _focus;
     return KeyTap(
       onTap: _open,
@@ -350,6 +362,68 @@ class _DesktopQueryHintState extends State<DesktopQueryHint> {
           textAlign: widget.align,
           style: base,
         ),
+      ),
+    );
+  }
+}
+
+/// Slim dismissible monochrome Web Lite strip placed below the mobile and tablet top bar.
+class WebLiteStrip extends StatelessWidget {
+  const WebLiteStrip({super.key, required this.onDismiss});
+
+  final VoidCallback onDismiss;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = RehlswTheme.of(context);
+    final t = RehlswTheme.textOf(context);
+    final ink = c.kit != null ? c.text : c.textSecondary;
+    return Container(
+      key: const ValueKey<String>('web-lite-strip'),
+      constraints: const BoxConstraints(minHeight: 32),
+      padding: const EdgeInsets.fromLTRB(10, 2, 2, 2),
+      decoration: BoxDecoration(
+        color: c.sidebar,
+        border: Border(bottom: BorderSide(color: c.separator)),
+      ),
+      child: Row(
+        children: <Widget>[
+          Expanded(
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 2),
+              child: DesktopQueryHint(
+                key: const ValueKey<String>('web-lite-strip:hint'),
+                text: webLiteStripNote,
+                align: TextAlign.left,
+                ground: c.sidebar,
+                style: t.secondary.copyWith(color: ink),
+              ),
+            ),
+          ),
+          const SizedBox(width: 8),
+          Semantics(
+            container: true,
+            button: true,
+            excludeSemantics: true,
+            label: tr('Close'),
+            onTap: onDismiss,
+            child: Interactive(
+              key: const ValueKey<String>('web-lite-strip:dismiss'),
+              cursor: SystemMouseCursors.click,
+              onTap: onDismiss,
+              builder: (context, s) => SizedBox(
+                width: 36,
+                height: 32,
+                child: Center(
+                  child: CaptionGlyphView(
+                    CaptionGlyph.close,
+                    color: s == Pointer.rest ? (c.kit != null ? c.text : c.textMuted) : c.text,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }

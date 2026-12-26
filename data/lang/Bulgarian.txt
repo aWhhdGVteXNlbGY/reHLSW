@@ -2,7 +2,7 @@
 # Lines starting with # are comments. \n inside a text means a line break.
 # To change or add a language, copy this file to the folder lang of the data folder (a file with the same name overrides entries, a new name adds a language).
 @name = Български
-@version = 67
+@version = 68
 Create => Създай
 Connect => Свържи се
 Exit reHLSW => Изход от reHLSW
@@ -1112,3 +1112,8 @@ Matches ({n}): {list} => Съвпадения ({n}): {list}
 RCON Console & Chat => RCON Конзола и Чат
 RCON Console & Chat - {server} => RCON Конзола и Чат - {server}
 Could not write {path}: {reason} => Неуспешен запис на {path}: {reason}
+Snapshot => Снимка
+Live ping, players, cvars, and add-ons require the [[desktop app]]. => Пингът на живо, играчите, cvars и добавките изискват [[настолното приложение]].
+Web Lite: snapshot data. Live queries need the [[desktop app]]. => Web Lite: данни от снимка. Заявките на живо изискват [[настолното приложение]].
+Web Lite only shows servers from the public snapshot. Direct IP:port queries require the [[desktop app]]. => Web Lite показва само сървъри от публичната снимка. Директните заявки по IP:порт изискват [[настолното приложение]].
+Live ping requires the desktop app. => Пингът на живо изисква настолното приложение.

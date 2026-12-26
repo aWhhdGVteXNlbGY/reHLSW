@@ -1,12 +1,13 @@
 import 'package:flutter/widgets.dart';
 
+import '../../core/host_caps.dart' show hostHasDesktop;
 import '../../core/lang.dart';
 import '../../core/rows.dart';
 import '../../core/servers_model.dart';
 import '../../core/ui_settings.dart';
 import '../../theme/theme.dart';
 import '../widgets/controls.dart';
-import '../widgets/desktop_app.dart' show desktopAppDownloadUrl, openDesktopApp;
+import '../widgets/desktop_app.dart' show WebLiteStrip, desktopAppDownloadUrl, openDesktopApp;
 import '../widgets/field.dart';
 import '../widgets/menus.dart';
 import '../widgets/paint.dart';
@@ -43,6 +44,9 @@ class MobileServersShell extends StatefulWidget {
     required this.onDetailsOpenChanged,
     this.onListMenu,
     this.hasGames = false,
+    this.webLite = !hostHasDesktop,
+    this.webLiteStripDismissed = false,
+    this.onDismissWebLiteStrip,
   });
 
   final ServersModel model;
@@ -65,6 +69,9 @@ class MobileServersShell extends StatefulWidget {
   final ValueChanged<bool> onDetailsOpenChanged;
   final void Function(String list, Offset at)? onListMenu;
   final bool hasGames;
+  final bool webLite;
+  final bool webLiteStripDismissed;
+  final VoidCallback? onDismissWebLiteStrip;
 
   @override
   State<MobileServersShell> createState() => _MobileServersShellState();
@@ -79,6 +86,7 @@ class _MobileServersShellState extends State<MobileServersShell> {
 
   bool _pickerOpen = false;
   bool _filtersOpen = false;
+  bool _stripDismissed = false;
   String? _detailsKey;
   ListRow? _detailsSnapshot;
 
@@ -441,6 +449,13 @@ class _MobileServersShellState extends State<MobileServersShell> {
                   ],
                 ),
               ),
+              if (widget.webLite && !widget.webLiteStripDismissed && !_stripDismissed)
+                WebLiteStrip(
+                  onDismiss: () {
+                    setState(() => _stripDismissed = true);
+                    widget.onDismissWebLiteStrip?.call();
+                  },
+                ),
               _buildSearchBar(c, t, md),
               if (md.tab == ServersTab.lists)
                 Container(

@@ -2,7 +2,7 @@
 # Lines starting with # are comments. \n inside a text means a line break.
 # To change or add a language, copy this file to the folder lang of the data folder (a file with the same name overrides entries, a new name adds a language).
 @name = Polski
-@version = 67
+@version = 68
 Create => Utwórz
 Connect => Połącz
 Exit reHLSW => Zamknij reHLSW
@@ -1112,3 +1112,8 @@ Matches ({n}): {list} => Dopasowania ({n}): {list}
 RCON Console & Chat => Konsola i Czat RCON
 RCON Console & Chat - {server} => Konsola i Czat RCON - {server}
 Could not write {path}: {reason} => Nie można zapisać {path}: {reason}
+Snapshot => Migawka
+Live ping, players, cvars, and add-ons require the [[desktop app]]. => Ping na żywo, gracze, cvary i dodatki wymagają [[aplikacji na komputer]].
+Web Lite: snapshot data. Live queries need the [[desktop app]]. => Web Lite: dane migawki. Zapytania na żywo wymagają [[aplikacji na komputer]].
+Web Lite only shows servers from the public snapshot. Direct IP:port queries require the [[desktop app]]. => Web Lite pokazuje tylko serwery z publicznej migawki. Bezpośrednie zapytania IP:port wymagają [[aplikacji na komputer]].
+Live ping requires the desktop app. => Ping na żywo wymaga aplikacji na komputer.

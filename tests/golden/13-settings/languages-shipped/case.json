@@ -14,142 +14,142 @@
       {
         "key": "German",
         "name": "Deutsch",
-        "version": 67
+        "version": 68
       },
       {
         "key": "Spanish",
         "name": "Español",
-        "version": 67
+        "version": 68
       },
       {
         "key": "Russian",
         "name": "Русский",
-        "version": 67
+        "version": 68
       },
       {
         "key": "French",
         "name": "Français",
-        "version": 67
+        "version": 68
       },
       {
         "key": "Italian",
         "name": "Italiano",
-        "version": 67
+        "version": 68
       },
       {
         "key": "Portuguese",
         "name": "Português",
-        "version": 67
+        "version": 68
       },
       {
         "key": "Turkish",
         "name": "Türkçe",
-        "version": 67
+        "version": 68
       },
       {
         "key": "Ukrainian",
         "name": "Українська",
-        "version": 67
+        "version": 68
       },
       {
         "key": "Bulgarian",
         "name": "Български",
-        "version": 67
+        "version": 68
       },
       {
         "key": "Croatian",
         "name": "Hrvatski",
-        "version": 67
+        "version": 68
       },
       {
         "key": "Czech",
         "name": "Čeština",
-        "version": 67
+        "version": 68
       },
       {
         "key": "Danish",
         "name": "Dansk",
-        "version": 67
+        "version": 68
       },
       {
         "key": "Dutch",
         "name": "Nederlands",
-        "version": 67
+        "version": 68
       },
       {
         "key": "Estonian",
         "name": "Eesti",
-        "version": 67
+        "version": 68
       },
       {
         "key": "Finnish",
         "name": "Suomi",
-        "version": 67
+        "version": 68
       },
       {
         "key": "Greek",
         "name": "Ελληνικά",
-        "version": 67
+        "version": 68
       },
       {
         "key": "Hungarian",
         "name": "Magyar",
-        "version": 67
+        "version": 68
       },
       {
         "key": "Latvian",
         "name": "Latviešu",
-        "version": 67
+        "version": 68
       },
       {
         "key": "Lithuanian",
         "name": "Lietuvių",
-        "version": 67
+        "version": 68
       },
       {
         "key": "Norwegian",
         "name": "Norsk bokmål",
-        "version": 67
+        "version": 68
       },
       {
         "key": "Polish",
         "name": "Polski",
-        "version": 67
+        "version": 68
       },
       {
         "key": "Romanian",
         "name": "Română",
-        "version": 67
+        "version": 68
       },
       {
         "key": "Serbian",
         "name": "Српски",
-        "version": 67
+        "version": 68
       },
       {
         "key": "Slovak",
         "name": "Slovenčina",
-        "version": 67
+        "version": 68
       },
       {
         "key": "Slovenian",
         "name": "Slovenščina",
-        "version": 67
+        "version": 68
       },
       {
         "key": "Swedish",
         "name": "Svenska",
-        "version": 67
+        "version": 68
       },
       {
         "key": "zh_cn",
         "name": "中文 (简体)",
-        "version": 67
+        "version": 68
       },
       {
         "key": "zh_tw",
         "name": "中文 (繁體)",
-        "version": 67
+        "version": 68
       }
     ],
     "template": "_template.txt (@name = My language)"

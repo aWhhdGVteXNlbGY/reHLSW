@@ -8,16 +8,21 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:rehlsw/core/band_data.dart';
 import 'package:rehlsw/core/host_caps.dart';
 import 'package:rehlsw/core/lang.dart';
+import 'package:rehlsw/core/rows.dart';
 import 'package:rehlsw/core/servers_model.dart';
 import 'package:rehlsw/core/ui_settings.dart';
 import 'package:rehlsw/theme/theme.dart';
 import 'package:rehlsw/ui/classic/px2003.dart';
-import 'package:rehlsw/ui/servers/bottom_parts.dart' show footerNote;
+import 'package:rehlsw/ui/servers/bottom_parts.dart' show FilterBand, footerNote;
 import 'package:rehlsw/ui/servers/details_band.dart';
+import 'package:rehlsw/ui/servers/info_window.dart';
+import 'package:rehlsw/ui/servers/lists_parts.dart' show showAddServer;
 import 'package:rehlsw/ui/servers/server_list.dart';
 import 'package:rehlsw/ui/widgets/desktop_app.dart';
+import 'package:rehlsw/ui/widgets/menus.dart' show HoverTip;
 import 'package:rehlsw_core/rehlsw_core.dart';
 import 'package:rehlsw_platform/rehlsw_platform.dart' as plat;
 
@@ -207,8 +212,12 @@ void main() {
     expect((find.byType(BandGraph).evaluate().length, find.text('Ping:').evaluate().length, key('details:ping').evaluate().length), (0, 0, 0));
     expect(find.text('0 cvars'), findsNothing);
     expect(find.text(bandNoCvars), findsNothing);
-    expect((key('hint:players').evaluate().length, key('hint:cvars').evaluate().length), (1, 1));
-    expect(find.byType(DesktopQueryHint), findsNWidgets(2));
+    expect((key('details:live').evaluate().length, key('details:snapshot').evaluate().length, key('details:refresh').evaluate().length), (0, 1, 0));
+    expect(find.text('Limits'), findsNothing);
+    expect(find.text('AddOns'), findsNothing);
+    expect(find.text('None'), findsNothing);
+    expect((key('hint:players').evaluate().length, key('hint:cvars').evaluate().length, key('details:snapshot-hint').evaluate().length), (1, 1, 1));
+    expect(find.byType(DesktopQueryHint), findsNWidgets(3));
     expect(find.textContaining(plain, findRichText: true), findsNWidgets(2));
     // the place of the graph and of the Ping line is given back
     const m = RehlswMetrics.design;
@@ -366,12 +375,20 @@ void main() {
     await t.pumpWidget(const SizedBox());
   });
 
-  group('the Latency column', () {
-    test('is left out where the host measures none, in the list and in its column menu', () {
+  group('the Latency, AddOns, and Limits columns', () {
+    test('are left out where the host measures none, in the list and in its column menu', () {
       for (final tab in ServersTab.values) {
-        expect(<String>[for (final c in columnsFor(tab, queries: false)) c.id], isNot(contains('Latency')), reason: '$tab');
-        expect(<String>[for (final c in tabColumns(tab, includeOptional: true, queries: false)) c.id], isNot(contains('Latency')), reason: '$tab');
-        // every other column is there, in the same order
+        final cols = <String>[for (final c in columnsFor(tab, extraShown: const <String>{'Country', 'Anti-Cheat', 'AddOns', 'Limits'}, queries: false)) c.id];
+        final all = <String>[for (final c in tabColumns(tab, includeOptional: true, queries: false)) c.id];
+        expect(cols, isNot(contains('Latency')), reason: '$tab');
+        expect(cols, isNot(contains('AddOns')), reason: '$tab');
+        expect(cols, isNot(contains('Limits')), reason: '$tab');
+        expect(all, isNot(contains('Latency')), reason: '$tab');
+        expect(all, isNot(contains('AddOns')), reason: '$tab');
+        expect(all, isNot(contains('Limits')), reason: '$tab');
+        expect(all, contains('Anti-Cheat'), reason: '$tab');
+        expect(all, contains('Country'), reason: '$tab');
+        // every other default column is there, in the same order
         expect(<String>[for (final c in columnsFor(tab, queries: false)) c.id], <String>[for (final c in columnsFor(tab, queries: true)) if (c.id != 'Latency') c.id], reason: '$tab');
       }
     });
@@ -380,12 +397,219 @@ void main() {
       expect(hostHasQueries, isTrue);
       expect(<String>[for (final c in columnsFor(ServersTab.internet)) c.id], <String>['#', 'lock', 'Servers', 'Game', 'Mode', 'Players', 'Map', 'Latency', 'Version', 'IP address']);
       expect(<String>[for (final c in tabColumns(ServersTab.internet)) c.id], contains('Latency'));
+      expect(<String>[for (final c in tabColumns(ServersTab.internet, includeOptional: true)) c.id], containsAll(<String>['AddOns', 'Limits']));
     });
 
     testWidgets('shows in the desktop list', (t) async {
       await pumpSkin(t, 'reHLSW');
       expect(find.text('Latency'), findsWidgets);
       await settle(t);
+    });
+  });
+
+  group('Web Lite snapshot accuracy and clean controls', () {
+    test('VAC/secure handling for Steam vs non-Steam feed rows and updateLiveMeta(queries: false)', () {
+      final cs = catalog.byKey('counterstrike16')!;
+      final q3Def = catalog.byKey('quake3')!;
+      final m = model();
+      addTearDown(m.dispose);
+
+      final steamSecure = ServerRecord(
+        name: 'CS VAC',
+        game: cs.name,
+        players: 8,
+        max: 20,
+        map: 'de_dust2',
+        pingMs: 0,
+        host: '8.8.4.40',
+        port: 27015,
+        version: '1.1.2.7 (P48)',
+        proto: 48,
+        raw: const <String, String>{'secure': '1'},
+      );
+      final steamRow = ListRow(steamSecure, query: const Endpoint('8.8.4.40', 27015));
+      expect(baselineDetailLines(catalog, cs, steamSecure), contains(('Anticheat', 'Valve Anti-Cheat')));
+      expect(m.antiCheatCellOf(steamRow), 'VAC');
+
+      // Feed row without secure/vac has empty Anti-Cheat and is not overwritten with 'None' by Web Lite updateLiveMeta.
+      final steamUnknown = ServerRecord(
+        name: 'CS Plain',
+        game: cs.name,
+        players: 4,
+        max: 20,
+        map: 'de_inferno',
+        pingMs: 0,
+        host: '8.8.4.41',
+        port: 27015,
+        version: '1.1.2.7 (P48)',
+        proto: 48,
+        raw: const <String, String>{'folder': 'cstrike'},
+      );
+      final unknownRow = ListRow(steamUnknown, query: const Endpoint('8.8.4.41', 27015));
+      expect(baselineDetailLines(catalog, cs, steamUnknown).where((x) => x.$1 == 'Anticheat'), isEmpty);
+      expect(m.antiCheatCellOf(unknownRow), '');
+      m.updateLiveMeta(unknownRow, LiveResult()..info = steamUnknown, queries: false);
+      expect(m.antiCheatCellOf(unknownRow), '');
+
+      // Non-Steam classic row with raw['secure'] == '1' must not be labeled VAC.
+      final q3Secure = ServerRecord(
+        name: 'Q3 Classic',
+        game: q3Def.name,
+        players: 6,
+        max: 16,
+        map: 'q3dm6',
+        pingMs: 0,
+        host: '8.8.4.42',
+        port: 27960,
+        raw: const <String, String>{'secure': '1'},
+      );
+      final q3Row = ListRow(q3Secure, query: const Endpoint('8.8.4.42', 27960));
+      expect(baselineDetailLines(catalog, q3Def, q3Secure).where((x) => x.$1 == 'Anticheat'), isEmpty);
+      expect(m.antiCheatCellOf(q3Row), '');
+    });
+
+    test('DetailsController.refresh in Web Lite does not mark custom uncached server offline', () async {
+      final m = model(net: _FeedNet(internet: const <String, List<ServerRecord>>{}));
+      addTearDown(m.dispose);
+      final custom = ListRow(
+        rec('My Clan Server', '198.51.100.77', 27960, players: 4, max: 16, map: 'q3dm6'),
+        query: const Endpoint('198.51.100.77', 27960),
+        asked: true,
+        online: true,
+      );
+      final ctl = DetailsController(m, tick: const Duration(hours: 1), queries: false);
+      addTearDown(ctl.dispose);
+      ctl.pin(custom);
+      await ctl.refresh();
+      expect(ctl.tried, isTrue);
+      expect(custom.online, isTrue, reason: 'missing from public feed snapshot must not mark custom server offline');
+      expect(custom.pings, isEmpty);
+    });
+
+    testWidgets('ServerInfoWindow hides dead latency, graph, auto-retry, refresh, and bogus None lines in Web Lite (modern and 2003)', (t) async {
+      await faces(t);
+      t.view.physicalSize = const Size(1000, 800);
+      t.view.devicePixelRatio = 1;
+      addTearDown(t.view.reset);
+
+      final cs = catalog.byKey('counterstrike16')!;
+      final server = ServerRecord(
+        name: 'Snapshot CS',
+        game: cs.name,
+        players: 12,
+        max: 24,
+        map: 'de_dust2',
+        pingMs: 0,
+        host: '8.8.4.55',
+        port: 27015,
+        version: '1.1.2.7 (P48)',
+        proto: 48,
+        raw: const <String, String>{'secure': '1'},
+      );
+      final m = model(net: _FeedNet(internet: <String, List<ServerRecord>>{cs.name: <ServerRecord>[server]}));
+      addTearDown(m.dispose);
+      final r = ListRow(server, query: const Endpoint('8.8.4.55', 27015));
+
+      for (final skin in const <String>['reHLSW', '2003']) {
+        useSkin(m, skin);
+        final ui = UiSettings(m.settings);
+        await t.pumpWidget(
+          RehlswHost(
+            key: UniqueKey(),
+            colors: ui.colors,
+            child: SizedBox(
+              width: 480,
+              height: 620,
+              child: ServerInfoWindow(
+                model: m,
+                ui: ui,
+                row: r,
+                queries: false,
+                hasGames: false,
+                onClose: () {},
+              ),
+            ),
+          ),
+        );
+        await t.runAsync(() => Future<void>.delayed(Duration.zero));
+        await t.pump();
+        await t.pump();
+        expect(t.takeException(), isNull, reason: skin);
+        expect(key('info-field:Latency'), findsNothing, reason: skin);
+        expect(key('info-graph'), findsNothing, reason: skin);
+        expect(key('info:auto-retry'), findsNothing, reason: skin);
+        expect(key('info:refresh'), findsNothing, reason: skin);
+        expect(key('info-line:Limits'), findsNothing, reason: skin);
+        expect(key('info-line:Friendly Fire'), findsNothing, reason: skin);
+        expect(key('info-line:AddOns'), findsNothing, reason: skin);
+        // Players box spans the full field width without shrinking for hidden latency/graph.
+        expect(t.getSize(key('info-field:Players')).width, closeTo(t.getSize(key('info-field:Map')).width, 1), reason: skin);
+        if (skin == 'reHLSW') {
+          expect(find.text('Latency:'), findsNothing);
+          expect(find.text('Valve Anti-Cheat'), findsOneWidget);
+          expect(find.text('None'), findsNothing);
+          expect(find.text('Not set'), findsNothing);
+        }
+        await t.pumpWidget(const SizedBox());
+      }
+    });
+
+    testWidgets('FilterBand latency filter has HoverTip and Add a server shows Web Lite note when queries=false', (t) async {
+      await faces(t);
+      t.view.physicalSize = const Size(1000, 700);
+      t.view.devicePixelRatio = 1;
+      addTearDown(t.view.reset);
+
+      final m = model(net: q3Net());
+      addTearDown(m.dispose);
+      await t.pumpWidget(
+        RehlswHost(
+          child: FilterBand(model: m, height: 140, queries: false),
+        ),
+      );
+      await t.pump();
+      final tipFinder = find.ancestor(of: key('filter:latency'), matching: find.byType(HoverTip));
+      expect(tipFinder, findsOneWidget);
+      expect(t.widget<HoverTip>(tipFinder).message(), livePingDesktopTip);
+
+      // WARDOGS has no live ping on Desktop either, so the Web Lite ping tip does not apply.
+      m.chooseGame(catalog.byKey('wardogs')!.name);
+      await t.pump();
+      expect(t.widget<HoverTip>(tipFinder).message(), isNull);
+      m.chooseGame(q3);
+      await t.pump();
+
+      // Show Add a server dialog with queries=false and verify Web Lite note appears.
+      final ctx = t.element(find.byType(FilterBand));
+      showAddServer(ctx, m, queries: false);
+      await t.pumpAndSettle();
+      expect(key('add:web-lite-note'), findsOneWidget);
+      expect(find.textContaining('public snapshot', findRichText: true), findsOneWidget);
+      await t.pumpWidget(const SizedBox());
+    });
+
+    test('new Web Lite UI strings translate across all 28 languages with intact link markers', () {
+      addTearDown(() => Lang.use('English', const <String, String>{}));
+      final files = Directory('../data/lang')
+          .listSync()
+          .whereType<File>()
+          .where((f) => f.path.endsWith('.txt') && !f.path.endsWith('_template.txt'))
+          .toList();
+      expect(files.length, 28);
+      const markedKeys = <String>[snapshotDetailsDesktopNote, webLiteStripNote, addServerWebLiteNote];
+      const plainKeys = <String>['Snapshot', livePingDesktopTip];
+      for (final f in files) {
+        final lang = f.uri.pathSegments.last.replaceAll('.txt', '');
+        Lang.use(lang, plat.Languages.parse(f.readAsLinesSync()));
+        for (final k in markedKeys) {
+          final parsed = trMarked(k);
+          expect(parsed.marked.trim(), isNotEmpty, reason: '$lang missing [[...]] in $k');
+        }
+        for (final k in plainKeys) {
+          expect(Lang.exact(k), isNotNull, reason: '$lang missing $k');
+          expect(Lang.exact(k)!.trim(), isNotEmpty, reason: '$lang empty $k');
+        }
+      }
     });
   });
 }

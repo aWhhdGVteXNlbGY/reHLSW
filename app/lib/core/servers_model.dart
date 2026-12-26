@@ -835,8 +835,11 @@ abstract class _ServersModelBase extends ChangeNotifier {
       <String, ({String antiCheat, String addons, String limits})>{};
 
   /// Updates cached Anti-Cheat, AddOns, and Limits table values from a live detail query (consistent with DetailsBand).
-  void updateLiveMeta(ListRow r, LiveResult live) {
+  void updateLiveMeta(ListRow r, LiveResult live, {bool queries = hostHasQueries}) {
     if (live.info == null) {
+      return;
+    }
+    if (!queries && !isWardogsRow(r)) {
       return;
     }
     final d = catalog.byName(r.rec.game);
@@ -963,8 +966,9 @@ abstract class _ServersModelBase extends ChangeNotifier {
       return hit;
     }
     bool isOn(String? v) => v != null && const <String>{'1', 'true', 'on', 'yes'}.contains(v.trim().toLowerCase());
+    final d = (f.gameKey.isNotEmpty ? catalog.byKey(f.gameKey) : null) ?? catalog.byName(f.game);
     final String out;
-    if (isOn(raw['vac'])) {
+    if (isOn(raw['vac']) || (d != null && d.hasValveMaster && isOn(raw['secure']))) {
       out = 'VAC';
     } else if (isOn(raw['sv_punkbuster']) || isOn(raw['punkbuster']) || isOn(raw['pb'])) {
       out = 'PB';

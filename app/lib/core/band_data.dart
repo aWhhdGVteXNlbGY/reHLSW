@@ -161,7 +161,9 @@ List<(String, String)> baselineDetailLines(Catalog c, GameDef? d, ServerRecord f
   }
   final raw = f.raw;
   if (raw != null) {
-    if (raw['vac'] == '1') {
+    final isSteamVac = raw['vac'] == '1' ||
+        (d != null && d.hasValveMaster && (raw['secure'] == '1' || raw['secure'] == 'true'));
+    if (isSteamVac) {
       out.add(('Anticheat', 'Valve Anti-Cheat'));
     } else if (raw['sv_punkbuster'] == '1' || raw['punkbuster'] == '1') {
       out.add(('Anticheat', 'PunkBuster'));

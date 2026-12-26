@@ -2,7 +2,7 @@
 # Lines starting with # are comments. \n inside a text means a line break.
 # To change or add a language, copy this file to the folder lang of the data folder (a file with the same name overrides entries, a new name adds a language).
 @name = Magyar
-@version = 67
+@version = 68
 Create => Létrehozás
 Connect => Csatlakozás
 Exit reHLSW => Kilépés a reHLSW-ből
@@ -1112,3 +1112,8 @@ Matches ({n}): {list} => Találatok ({n}): {list}
 RCON Console & Chat => RCON Konzol és Csevegés
 RCON Console & Chat - {server} => RCON Konzol és Csevegés - {server}
 Could not write {path}: {reason} => Nem írható {path}: {reason}
+Snapshot => Pillanatkép
+Live ping, players, cvars, and add-ons require the [[desktop app]]. => Az élő ping, a játékosok, a cvarok és a kiegészítők az [[asztali alkalmazás]] használatát igénylik.
+Web Lite: snapshot data. Live queries need the [[desktop app]]. => Web Lite: pillanatkép-adatok. Az élő lekérdezésekhez az [[asztali alkalmazás]] szükséges.
+Web Lite only shows servers from the public snapshot. Direct IP:port queries require the [[desktop app]]. => A Web Lite csak a nyilvános pillanatkép szervereit mutatja. A közvetlen IP:port lekérdezésekhez az [[asztali alkalmazás]] szükséges.
+Live ping requires the desktop app. => Az élő pinghez az asztali alkalmazás szükséges.

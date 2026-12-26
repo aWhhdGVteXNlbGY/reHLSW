@@ -6,7 +6,7 @@ import 'package:rehlsw_core/rehlsw_core.dart'
 
 import '../../core/band_data.dart';
 import '../../core/geo_service.dart';
-import '../../core/host_caps.dart' show hostHasQueries, needsDesktopQueriesNote;
+import '../../core/host_caps.dart' show needsDesktopQueriesNote, snapshotDetailsDesktopNote;
 import '../../core/lang.dart';
 import '../../core/rows.dart';
 import '../../core/servers_model.dart';
@@ -148,9 +148,13 @@ class _MobileDetailsSheetState extends State<MobileDetailsSheet> {
     _wakeNote(model);
     final note = model.note;
     final family = d?.family ?? '';
-    final details = d != null && live != null && live.info != null
+    final wardogs = model.isWardogsRow(r);
+    final hasLiveRules = ctl.queries || wardogs;
+    final details = d != null && hasLiveRules && live != null && live.info != null
         ? detailLines(model.catalog, d, live)
-        : (r.asked && r.online ? baselineDetailLines(model.catalog, d, f) : const <(String, String)>[]);
+        : (live?.info != null || (r.asked && r.online)
+            ? baselineDetailLines(model.catalog, d, live?.info ?? f)
+            : const <(String, String)>[]);
     String? detail(String k) => details.where((x) => x.$1 == k).map((x) => x.$2).firstOrNull;
     final rwBaseGame = (live?.rehldsWon ?? f.rehldsWon)?.baseVersionNormalized ?? '';
     final gameText = rwBaseGame.isNotEmpty
@@ -164,8 +168,7 @@ class _MobileDetailsSheetState extends State<MobileDetailsSheet> {
             f.mode,
           );
     final countryCode = model.countryCodeOf(r);
-    final showFlag = countryCode.isNotEmpty && (GeoService.instance.enabled || model.isWardogsRow(r));
-    final wardogs = model.isWardogsRow(r);
+    final showFlag = countryCode.isNotEmpty && (GeoService.instance.enabled || wardogs);
     final isFav = model.isFavorite(r);
     final isLists = model.tab == ServersTab.lists;
     final isHistory = model.tab == ServersTab.history;
@@ -175,7 +178,7 @@ class _MobileDetailsSheetState extends State<MobileDetailsSheet> {
     final cvars = cvarRows(family, live?.rules ?? const <(String, String)>[]);
     final playersTabLabel = players.isNotEmpty
         ? '${tr('Players')} (${players.length})'
-        : (ctl.tried && ctl.queries ? '${tr('Players')} (0)' : tr('Players'));
+        : (r.asked && r.online ? '${tr('Players')} (${r.total})' : (ctl.tried && ctl.queries ? '${tr('Players')} (0)' : tr('Players')));
     final cvarsTabLabel = cvars.isNotEmpty
         ? '${tr('Cvars')} (${cvars.length})'
         : (ctl.tried && (ctl.queries || wardogs) ? '${tr('Cvars')} (0)' : tr('Cvars'));
@@ -298,14 +301,16 @@ class _MobileDetailsSheetState extends State<MobileDetailsSheet> {
                 heightPx: 40,
                 onTap: () => widget.onCopyLink(r),
               ),
-              const SizedBox(width: 8),
-              SkinButton(
-                key: const ValueKey<String>('mobile-details:refresh'),
-                label: 'Refresh',
-                icon: RehlswIcon.refresh,
-                heightPx: 40,
-                onTap: () => unawaited(ctl.refresh()),
-              ),
+              if (ctl.queries || wardogs) ...<Widget>[
+                const SizedBox(width: 8),
+                SkinButton(
+                  key: const ValueKey<String>('mobile-details:refresh'),
+                  label: 'Refresh',
+                  icon: RehlswIcon.refresh,
+                  heightPx: 40,
+                  onTap: () => unawaited(ctl.refresh()),
+                ),
+              ],
               if (!isLists) ...<Widget>[
                 const SizedBox(width: 8),
                 SkinButton(
@@ -372,9 +377,9 @@ class _MobileDetailsSheetState extends State<MobileDetailsSheet> {
           child: ColoredBox(
             color: c.list,
             child: switch (_tab) {
-              0 => _buildInfoTab(c, t, r, gameText, detail, d, live),
-              1 => _buildPlayersTab(c, t, family, players, cells, ctl.playersHint(f.players), wardogs),
-              _ => _buildCvarsTab(c, t, cvars, ctl.cvarsHint(), wardogs),
+              0 => _buildInfoTab(c, t, r, gameText, detail, d, live, ctl.queries, wardogs),
+              1 => _buildPlayersTab(c, t, family, players, cells, ctl.playersHint(f.players), ctl.queries, wardogs),
+              _ => _buildCvarsTab(c, t, cvars, ctl.cvarsHint(), ctl.queries, wardogs),
             },
           ),
         ),
@@ -390,18 +395,21 @@ class _MobileDetailsSheetState extends State<MobileDetailsSheet> {
     String? Function(String) detail,
     GameDef? d,
     LiveResult? live,
+    bool queries,
+    bool wardogs,
   ) {
     final f = r.rec;
+    final hasLiveRules = queries || wardogs;
     final infoRows = <(String, String)>[
       ('Game', gameText),
       ('Players', r.row.playersWithQueue),
       if (f.map.isNotEmpty) ('Map', f.map),
-      (widget.model.isWardogsRow(r) ? 'Join Code' : 'IP address', r.address),
+      (wardogs ? 'Join Code' : 'IP address', r.address),
       for (final k in const <String>['Limits', 'Version', 'Clients', 'AddOns', 'Mutators', 'Anticheat'])
         if (detail(k) ?? (k == 'Version' ? detail('Server version') : null) case final String v)
           if (v.isNotEmpty) (k, trValue(v)),
     ];
-    if (d != null && live != null && live.info != null) {
+    if (d != null && hasLiveRules && live != null && live.info != null) {
       final rank = rankingOf(widget.model.catalog, d, live);
       if (rank.isNotEmpty) {
         infoRows.add(('Ranking', trValue(rank)));
@@ -423,6 +431,17 @@ class _MobileDetailsSheetState extends State<MobileDetailsSheet> {
                   const SizedBox(width: 8),
                   Expanded(child: PText(v, raw: true, style: t.body.copyWith(color: c.text), softWrap: true)),
                 ],
+              ),
+            ),
+          if (!queries && !wardogs)
+            Padding(
+              padding: const EdgeInsets.only(top: 10, bottom: 4),
+              child: DesktopQueryHint(
+                key: const ValueKey<String>('mobile-details:snapshot-hint'),
+                text: snapshotDetailsDesktopNote,
+                align: TextAlign.left,
+                ground: c.list,
+                style: t.secondary.copyWith(color: compactMutedInk(c)),
               ),
             ),
         ],
@@ -447,10 +466,11 @@ class _MobileDetailsSheetState extends State<MobileDetailsSheet> {
     List<PlayerInfo> players,
     List<PlayerCells> cells,
     String? hint,
+    bool queries,
     bool wardogs,
   ) {
     if (players.isEmpty) {
-      if (!hostHasQueries && !wardogs || hint == needsDesktopQueriesNote) {
+      if (!queries && !wardogs || hint == needsDesktopQueriesNote) {
         return _buildEmptyHint(const DesktopQueryHint());
       }
       return _buildEmptyHint(
@@ -496,10 +516,11 @@ class _MobileDetailsSheetState extends State<MobileDetailsSheet> {
     RehlswTextStyles t,
     List<List<String>> cvars,
     String? hint,
+    bool queries,
     bool wardogs,
   ) {
     if (cvars.isEmpty) {
-      if (!hostHasQueries && !wardogs || hint == needsDesktopQueriesNote) {
+      if (!queries && !wardogs || hint == needsDesktopQueriesNote) {
         return _buildEmptyHint(const DesktopQueryHint());
       }
       return _buildEmptyHint(

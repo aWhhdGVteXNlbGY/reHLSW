@@ -2,7 +2,7 @@
 # Lines starting with # are comments. \n inside a text means a line break.
 # To change or add a language, copy this file to the folder lang of the data folder (a file with the same name overrides entries, a new name adds a language).
 @name = Suomi
-@version = 67
+@version = 68
 Create => Luo
 Connect => Yhdistä
 Exit reHLSW => Lopeta reHLSW
@@ -1112,3 +1112,8 @@ Matches ({n}): {list} => Osumat ({n}): {list}
 RCON Console & Chat => RCON Konsoli ja Chat
 RCON Console & Chat - {server} => RCON Konsoli ja Chat - {server}
 Could not write {path}: {reason} => Ei voitu kirjoittaa {path}: {reason}
+Snapshot => Tilannevedos
+Live ping, players, cvars, and add-ons require the [[desktop app]]. => Reaaliaikainen ping, pelaajat, cvarit ja lisäosat vaativat [[työpöytäsovelluksen]].
+Web Lite: snapshot data. Live queries need the [[desktop app]]. => Web Lite: tilannevedostiedot. Reaaliaikaiset kyselyt vaativat [[työpöytäsovelluksen]].
+Web Lite only shows servers from the public snapshot. Direct IP:port queries require the [[desktop app]]. => Web Lite näyttää vain julkisen tilannevedoksen palvelimet. Suorat IP:portti-kyselyt vaativat [[työpöytäsovelluksen]].
+Live ping requires the desktop app. => Reaaliaikainen ping vaatii työpöytäsovelluksen.

@@ -99,6 +99,9 @@ class GameDef {
   final List<String> titles, joinArgs;
   final String onlineSource;
   final List<String>? folders;
+
+  /// True when any master entry in [onlineSource] is a Valve/Steam master (`valve:...`).
+  bool get hasValveMaster => onlineSource.split(';').any((p) => p.trim().startsWith('valve:'));
   final int minProto, maxProto;
   final String templateKey;
 

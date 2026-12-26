@@ -62,6 +62,8 @@ class ServerInfoWindow extends StatefulWidget {
     this.autoRetry,
     this.setAutoRetry,
     this.onCvars,
+    this.queries = hostHasQueries,
+    this.hasGames = hostHasGames,
   });
 
   final ServersModel model;
@@ -75,6 +77,8 @@ class ServerInfoWindow extends StatefulWidget {
   final bool Function(ListRow row)? paused;
   final bool Function()? autoRetry;
   final void Function(bool on)? setAutoRetry;
+  final bool queries;
+  final bool hasGames;
 
   /// The Cvars part opened or closed (the window grows or shrinks by [UiSettings.infoCvarsWidth]).
   final ValueChanged<bool>? onCvars;
@@ -84,7 +88,7 @@ class ServerInfoWindow extends StatefulWidget {
 }
 
 class _ServerInfoWindowState extends State<ServerInfoWindow> {
-  late final DetailsController _details = DetailsController(widget.model, paused: widget.paused)..pin(widget.row);
+  late final DetailsController _details = DetailsController(widget.model, paused: widget.paused, queries: widget.queries)..pin(widget.row);
 
   final FocusScopeNode _keys = FocusScopeNode(debugLabel: 'info window keys');
   String _named = '';
@@ -176,26 +180,27 @@ class _ServerInfoWindowState extends State<ServerInfoWindow> {
             ),
           ],
         )
-      else if (hostHasGames)
+      else if (widget.hasGames)
         MenuEntry(
           'Connect using other client...',
           key: const ValueKey<String>('info-menu:other-client'),
           enabled: canOther,
           onTap: !canOther ? null : () => widget.onConnectOther!(widget.row),
         ),
-      const MenuEntry.separator(),
-      if (hostHasGames) MenuEntry(
+      if (_details.queries || widget.model.isWardogsRow(widget.row)) const MenuEntry.separator(),
+      if (widget.hasGames && _details.queries) MenuEntry(
         'Auto-retry',
         key: const ValueKey<String>('info-menu:auto-retry'),
         checked: widget.autoRetry?.call() ?? false,
         enabled: widget.setAutoRetry != null,
         onTap: widget.setAutoRetry == null ? null : () => setState(() => widget.setAutoRetry!(!(widget.autoRetry?.call() ?? false))),
       ),
-      MenuEntry(
-        'Refresh',
-        key: const ValueKey<String>('info-menu:refresh'),
-        onTap: () => unawaited(_details.refresh()),
-      ),
+      if (_details.queries || widget.model.isWardogsRow(widget.row))
+        MenuEntry(
+          'Refresh',
+          key: const ValueKey<String>('info-menu:refresh'),
+          onTap: () => unawaited(_details.refresh()),
+        ),
     ];
   }
 
@@ -237,59 +242,104 @@ class _ServerInfoWindowState extends State<ServerInfoWindow> {
     );
   }
 
+  /// Shared detail data for both modern and 2003 Server info layouts.
+  ({
+    bool wardogs,
+    bool hasLiveRules,
+    bool showLatency,
+    String gameLabel,
+    String latency,
+    List<(String, String)> lines,
+    List<PlayerInfo> players,
+    List<PlayerCells> cells,
+  }) _infoData() {
+    final r = widget.row;
+    final f = r.rec;
+    final d = _details.game;
+    final live = _details.live;
+    final wardogs = widget.model.isWardogsRow(r);
+    final hasLiveRules = _details.queries || wardogs;
+    final showLatency = _details.queries && !wardogs;
+    final details = d != null && hasLiveRules && live != null && live.info != null
+        ? detailLines(widget.model.catalog, d, live)
+        : (live?.info != null || (r.asked && r.online)
+            ? baselineDetailLines(widget.model.catalog, d, live?.info ?? f)
+            : const <(String, String)>[]);
+    String detail(String k) => details.where((x) => x.$1 == k).map((x) => x.$2).firstOrNull ?? '';
+    final shown = showLatency ? latencyShown(r.pings) : const <int>[];
+    final latency = showLatency ? (shown.isNotEmpty && shown.last > 0 ? '${shown.last}' : (f.pingMs > 0 ? '${f.pingMs}' : '')) : '';
+    final gameCell = widget.model.gameCellOf(r);
+    final mod = detail('Mod');
+    final rwBaseGame = (live?.rehldsWon ?? f.rehldsWon)?.baseVersionNormalized ?? '';
+    final gameLabel = rwBaseGame.isNotEmpty
+        ? rwBaseGame
+        : bandGameText(widget.model.catalog, d, gameCell, mod.isNotEmpty ? mod : (d?.family == 'q3' ? f.folder : ''), detail('Mode'), f.mode);
+    final ranking = d != null && hasLiveRules && live != null && live.info != null ? rankingOf(widget.model.catalog, d, live) : '';
+    final ver = detail('Version').isNotEmpty ? detail('Version') : detail('Server version');
+    final ac = detail('Anticheat');
+    final lines = hasLiveRules && !wardogs
+        ? <(String, String)>[
+            ('Limits', detail('Limits')),
+            ('Friendly Fire', detail('Friendly Fire')),
+            ('Version', ver),
+            if (detail('Clients').isNotEmpty) ('Clients', detail('Clients')),
+            ('AddOns', detail('AddOns')),
+            ('Anticheat Tool', ac),
+            if (ranking.isNotEmpty) ('Ranking', ranking),
+          ]
+        : <(String, String)>[
+            if (ver.isNotEmpty) ('Version', ver),
+            if (detail('Clients').isNotEmpty) ('Clients', detail('Clients')),
+            if (ac.isNotEmpty) ('Anticheat Tool', ac),
+          ];
+    final players = live?.players ?? const <PlayerInfo>[];
+    final cells = playerCells(d?.family ?? '', players, times: _details.times);
+    return (
+      wardogs: wardogs,
+      hasLiveRules: hasLiveRules,
+      showLatency: showLatency,
+      gameLabel: gameLabel,
+      latency: latency,
+      lines: lines,
+      players: players,
+      cells: cells,
+    );
+  }
+
   /// 2003 Original: the old window (13 S97c).
   Widget _body2003(BuildContext context, BoxConstraints box) {
     final r = widget.row;
     final f = r.rec;
     final d = _details.game;
     final live = _details.live;
-    final details = d != null && live != null && live.info != null
-        ? detailLines(widget.model.catalog, d, live)
-        : const <(String, String)>[];
-    String detail(String k) => details.where((x) => x.$1 == k).map((x) => x.$2).firstOrNull ?? '';
-    final shown = latencyShown(r.pings);
-    final gameCell = widget.model.gameCellOf(r);
-    final mod = detail('Mod');
-    final ranking = d != null && live != null && live.info != null ? rankingOf(widget.model.catalog, d, live) : '';
-    final players = live?.players ?? const <PlayerInfo>[];
-    final cells = playerCells(d?.family ?? '', players, times: _details.times);
-    final rwBaseGame = (live?.rehldsWon ?? f.rehldsWon)?.baseVersionNormalized ?? '';
-    final game2003 = rwBaseGame.isNotEmpty
-        ? rwBaseGame
-        : bandGameText(widget.model.catalog, d, gameCell, mod.isNotEmpty ? mod : (d?.family == 'q3' ? f.folder : ''), detail('Mode'), f.mode);
+    final data = _infoData();
     return InfoBody2003(
       look: oldLook(context) ?? '2003',
       width: box.maxWidth,
       height: box.maxHeight,
       titleBar: RehlswTheme.metricsOf(context).heightTitleBar,
       name: f.name.trim().isEmpty ? r.address : f.name,
-      game: game2003,
+      game: data.gameLabel,
       address: r.address,
       map: f.map,
       players: r.asked ? r.row.players : '',
-      latency: shown.isNotEmpty && shown.last > 0 ? '${shown.last}' : (f.pingMs > 0 ? '${f.pingMs}' : ''),
+      latency: data.latency,
       locked: f.password,
-      pings: r.pings,
-      lines: <(String, String)>[
-        ('Limits', detail('Limits')),
-        ('Friendly Fire', detail('Friendly Fire')),
-        ('Version', detail('Version').isNotEmpty ? detail('Version') : detail('Server version')),
-        if (detail('Clients').isNotEmpty) ('Clients', detail('Clients')),
-        ('AddOns', detail('AddOns')),
-        ('Anticheat Tool', detail('Anticheat')),
-        if (ranking.isNotEmpty) ('Ranking', ranking),
-      ],
-      playerRows: <(String, String, String)>[for (final x in cells) (x.name, x.score, x.ping)],
-      playersHint: players.isEmpty ? _details.playersHint(f.players) ?? '' : '',
+      pings: data.showLatency ? r.pings : const <int>[],
+      lines: data.lines,
+      playerRows: <(String, String, String)>[for (final x in data.cells) (x.name, x.score, x.ping)],
+      playersHint: data.players.isEmpty ? _details.playersHint(f.players) ?? '' : '',
       cvarsOpen: _cvarsOpen,
       cvars: cvarRows(d?.family ?? '', live?.rules ?? const <(String, String)>[]),
       cvarsHint: _details.cvarsHint() ?? '',
       autoRetry: widget.autoRetry?.call() ?? false,
       onAutoRetry: widget.setAutoRetry == null ? null : (v) => setState(() => widget.setAutoRetry!(v)),
+      showLatency: data.showLatency,
+      showAutoRetry: widget.hasGames && _details.queries,
       onCvars: _cvars,
       onJoin: widget.onConnect == null ? null : () => widget.onConnect!(r),
       onConnectMenu: (at) => _showConnectMenu(context, at),
-      onRefresh: () => unawaited(_details.refresh()),
+      onRefresh: data.hasLiveRules ? () => unawaited(_details.refresh()) : null,
       onClose: _close,
       nameRuns: nameRuns,
     );
@@ -310,12 +360,11 @@ class _ServerInfoWindowState extends State<ServerInfoWindow> {
     // the left part keeps its width while Cvars is open; the fields stretch with the window otherwise
     final leftW = cvarsOpen ? math.min(box.maxWidth, m.px(470)) : box.maxWidth;
     final x0 = m.px(88), fieldRight = leftW - m.px(28);
-    final details = d != null && live != null && live.info != null
-        ? detailLines(widget.model.catalog, d, live)
-        : const <(String, String)>[];
-    String detail(String k) => details.where((x) => x.$1 == k).map((x) => x.$2).firstOrNull ?? '';
-    final shown = latencyShown(r.pings);
-    final latency = shown.isNotEmpty && shown.last > 0 ? '${shown.last}' : (f.pingMs > 0 ? '${f.pingMs}' : '');
+    final data = _infoData();
+    final hasLiveRules = data.hasLiveRules;
+    final showLatency = data.showLatency;
+    final showAutoRetry = widget.hasGames && _details.queries;
+    final latency = data.latency;
 
     Widget label(String s, double right, double top, double h, {TextStyle? style, Color? color}) => Positioned(
       left: 0,
@@ -344,15 +393,9 @@ class _ServerInfoWindowState extends State<ServerInfoWindow> {
     );
 
     final rows = <Widget>[];
-    final gameCell = widget.model.gameCellOf(r);
-    final mod = detail('Mod');
-    final rwBaseGame = (live?.rehldsWon ?? f.rehldsWon)?.baseVersionNormalized ?? '';
-    final gameLabel = rwBaseGame.isNotEmpty
-        ? rwBaseGame
-        : bandGameText(widget.model.catalog, d, gameCell, mod.isNotEmpty ? mod : (d?.family == 'q3' ? f.folder : ''), detail('Mode'), f.mode);
     final fields = <(String, String)>[
       ('Server', infoName(r)),
-      ('Game', gameLabel),
+      ('Game', data.gameLabel),
       ('IP Address', r.address),
       ('Map', f.map),
     ];
@@ -366,7 +409,7 @@ class _ServerInfoWindowState extends State<ServerInfoWindow> {
     final row4W = math.max(0.0, fieldRight - x0);
     // Responsive row spanning x0..fieldRight so Players and Latency never collide on narrow windows or long labels.
     final row4Scale = row4W > 0 ? math.min(1.0, row4W / m.px(354)) : 0.0;
-    final playersBoxW = (m.px(104) * row4Scale).floorToDouble();
+    final playersBoxW = showLatency ? (m.px(104) * row4Scale).floorToDouble() : row4W;
     final latencyBoxW = (m.px(72) * row4Scale).floorToDouble();
     final graphW = (m.px(92) * row4Scale).floorToDouble();
     final gapMid = (m.px(6) * row4Scale).floorToDouble();
@@ -387,44 +430,36 @@ class _ServerInfoWindowState extends State<ServerInfoWindow> {
                 height: m.px(21),
                 child: fieldBox('Players', r.asked ? r.row.players : ''),
               ),
-              SizedBox(width: gapMid),
-              Expanded(
-                child: Align(
-                  alignment: Alignment.centerRight,
-                  child: Label('Latency:', style: t.body, color: c.textSecondary, ellipsis: true),
+              if (showLatency) ...<Widget>[
+                SizedBox(width: gapMid),
+                Expanded(
+                  child: Align(
+                    alignment: Alignment.centerRight,
+                    child: Label('Latency:', style: t.body, color: c.textSecondary, ellipsis: true),
+                  ),
                 ),
-              ),
-              SizedBox(width: gapTight),
-              SizedBox(
-                width: latencyBoxW,
-                height: m.px(21),
-                child: fieldBox('Latency', latency),
-              ),
-              SizedBox(width: gapGraph),
-              SizedBox(
-                key: const ValueKey<String>('info-graph'),
-                width: graphW,
-                height: m.px(21),
-                child: DecoratedBox(
-                  decoration: BoxDecoration(color: c.input, borderRadius: BorderRadius.circular(m.radiusField)),
-                  child: BandGraph(pings: shownPings(widget.model, r, graphW), width: graphW, height: m.px(21)),
+                SizedBox(width: gapTight),
+                SizedBox(
+                  width: latencyBoxW,
+                  height: m.px(21),
+                  child: fieldBox('Latency', latency),
                 ),
-              ),
+                SizedBox(width: gapGraph),
+                SizedBox(
+                  key: const ValueKey<String>('info-graph'),
+                  width: graphW,
+                  height: m.px(21),
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(color: c.input, borderRadius: BorderRadius.circular(m.radiusField)),
+                    child: BandGraph(pings: shownPings(widget.model, r, graphW, queries: _details.queries), width: graphW, height: m.px(21)),
+                  ),
+                ),
+              ],
             ],
           ),
         ),
       );
-    // detail lines: 10 px, labels right at 100, values at 108, 17 apart
-    final ranking = d != null && live != null && live.info != null ? rankingOf(widget.model.catalog, d, live) : '';
-    final lines = <(String, String)>[
-      ('Limits', detail('Limits')),
-      ('Friendly Fire', detail('Friendly Fire')),
-      ('Version', detail('Version').isNotEmpty ? detail('Version') : detail('Server version')),
-      if (detail('Clients').isNotEmpty) ('Clients', detail('Clients')),
-      ('AddOns', detail('AddOns')),
-      ('Anticheat Tool', detail('Anticheat')),
-      if (ranking.isNotEmpty) ('Ranking', ranking),
-    ];
+    final lines = data.lines;
     // 06 S0a: a value is never cut: it wraps, its line grows and the rest moves down
     Widget line((String, String) l) => Row(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -456,13 +491,16 @@ class _ServerInfoWindowState extends State<ServerInfoWindow> {
       ],
     );
     // the players table grows with the window; the foot keeps its place at the bottom
-    final players = live?.players ?? const <PlayerInfo>[];
-    final cells = playerCells(d?.family ?? '', players, times: _details.times);
+    final players = data.players;
+    final cells = data.cells;
     final buttonsTop = box.maxHeight - m.px(33);
-    final checkTop = hostHasGames ? box.maxHeight - m.px(69) : buttonsTop;
+    final checkTop = showAutoRetry ? box.maxHeight - m.px(69) : buttonsTop;
     String rowText(List<String> cells) => cells.skip(1).where((x) => x.isNotEmpty).join('\t');
-    // short values keep the old places: lines from 155, the label at 260, the table at 278
-    final linesTop = m.px(155), linesMin = m.px(105), labelH = m.px(18), tableMin = m.px(60);
+    // short values keep the old places on desktop: lines from 155, label at 260, table at 278;
+    // without live rules/latency fit the actual snapshot lines so no empty void remains
+    final linesTop = m.px(155);
+    final linesMin = showLatency ? m.px(105) : (lines.isEmpty ? m.px(8) : m.px(lines.length * 17 + 12));
+    final labelH = m.px(18), tableMin = m.px(60);
     final blockH = math.max(checkTop - m.px(9) - linesTop, linesMin + labelH + tableMin);
     // 13 S34: the lines, the table, Auto-retry and the buttons in one column: at the old places at the usual text sizes;
     // where the buttons do not fit in one row (the largest text step) they go under each other at the right and the
@@ -533,7 +571,7 @@ class _ServerInfoWindowState extends State<ServerInfoWindow> {
               ),
             ],
           );
-    final Widget? autoRetryCheck = hostHasGames
+    final Widget? autoRetryCheck = showAutoRetry
         ? CheckLabel(
             'Auto-retry when the server is full',
             key: const ValueKey<String>('info:auto-retry'),
@@ -564,12 +602,13 @@ class _ServerInfoWindowState extends State<ServerInfoWindow> {
                     onTap: widget.onConnect == null ? null : () => widget.onConnect!(r),
                   ),
                 ),
-                SkinButton(
-                  key: const ValueKey<String>('info:refresh'),
-                  label: 'Refresh',
-                  minWidth: 80,
-                  onTap: () => unawaited(_details.refresh()),
-                ),
+                if (hasLiveRules)
+                  SkinButton(
+                    key: const ValueKey<String>('info:refresh'),
+                    label: 'Refresh',
+                    minWidth: 80,
+                    onTap: () => unawaited(_details.refresh()),
+                  ),
                 SkinButton(key: const ValueKey<String>('info:close'), label: 'Close', kind: ButtonKind.primary, minWidth: 80, onTap: _close),
               ],
             ),
@@ -577,7 +616,7 @@ class _ServerInfoWindowState extends State<ServerInfoWindow> {
         ),
       ),
     );
-    final minStackH = linesTop + linesMin + labelH + tableMin + m.px(hostHasGames ? 78 : 42);
+    final minStackH = linesTop + linesMin + labelH + tableMin + m.px(showAutoRetry ? 78 : 42);
     if (box.maxHeight < minStackH) {
       final fieldRows = List<Widget>.of(rows);
       rows

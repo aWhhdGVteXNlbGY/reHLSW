@@ -2,7 +2,7 @@
 # Lines starting with # are comments. \n inside a text means a line break.
 # To change or add a language, copy this file to the folder lang of the data folder (a file with the same name overrides entries, a new name adds a language).
 @name = Nederlands
-@version = 67
+@version = 68
 Create => Maken
 Connect => Verbinden
 Exit reHLSW => reHLSW afsluiten
@@ -1112,3 +1112,8 @@ Matches ({n}): {list} => Overeenkomsten ({n}): {list}
 RCON Console & Chat => RCON Console en Chat
 RCON Console & Chat - {server} => RCON Console en Chat - {server}
 Could not write {path}: {reason} => Kon {path} niet schrijven: {reason}
+Snapshot => Momentopname
+Live ping, players, cvars, and add-ons require the [[desktop app]]. => Live ping, spelers, cvars en add-ons vereisen de [[desktop-app]].
+Web Lite: snapshot data. Live queries need the [[desktop app]]. => Web Lite: momentopnamegegevens. Live query's vereisen de [[desktop-app]].
+Web Lite only shows servers from the public snapshot. Direct IP:port queries require the [[desktop app]]. => Web Lite toont alleen servers uit de openbare momentopname. Directe IP:poort-query's vereisen de [[desktop-app]].
+Live ping requires the desktop app. => Live ping vereist de desktop-app.

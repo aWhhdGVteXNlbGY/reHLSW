@@ -2,7 +2,7 @@
 # Lines starting with # are comments. \n inside a text means a line break.
 # To change or add a language, copy this file to the folder lang of the data folder (a file with the same name overrides entries, a new name adds a language).
 @name = Lietuvių
-@version = 67
+@version = 68
 Create => Sukurti
 Connect => Prisijungti
 Exit reHLSW => Išeiti iš reHLSW
@@ -1112,3 +1112,8 @@ Matches ({n}): {list} => Atitikmenys ({n}): {list}
 RCON Console & Chat => RCON Konsolė ir Pokalbiai
 RCON Console & Chat - {server} => RCON Konsolė ir Pokalbiai - {server}
 Could not write {path}: {reason} => Nepavyko įrašyti {path}: {reason}
+Snapshot => Momentinė kopija
+Live ping, players, cvars, and add-ons require the [[desktop app]]. => Tiesioginiam pingui, žaidėjams, cvar ir priedams reikia [[kompiuterio programos]].
+Web Lite: snapshot data. Live queries need the [[desktop app]]. => Web Lite: momentinės kopijos duomenys. Tiesioginėms užklausoms reikia [[kompiuterio programos]].
+Web Lite only shows servers from the public snapshot. Direct IP:port queries require the [[desktop app]]. => Web Lite rodo tik viešosios momentinės kopijos serverius. Tiesioginėms IP:prievado užklausoms reikia [[kompiuterio programos]].
+Live ping requires the desktop app. => Tiesioginiam pingui reikia kompiuterio programos.

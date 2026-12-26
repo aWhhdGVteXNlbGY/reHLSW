@@ -19,6 +19,18 @@ const String needsDesktopText = 'Live server queries require the desktop app.';
 /// The same in the player and cvar tables of a server out of a feed. The part in `[[ ]]` is the link to the desktop app.
 const String needsDesktopQueriesNote = 'Live server queries require the [[desktop app]].';
 
+/// Shown below snapshot detail fields in Web Lite detail views.
+const String snapshotDetailsDesktopNote = 'Live ping, players, cvars, and add-ons require the [[desktop app]].';
+
+/// Dismissible Web Lite strip below the mobile and tablet top bar.
+const String webLiteStripNote = 'Web Lite: snapshot data. Live queries need the [[desktop app]].';
+
+/// Shown in the Add a server dialog on Web Lite.
+const String addServerWebLiteNote = 'Web Lite only shows servers from the public snapshot. Direct IP:port queries require the [[desktop app]].';
+
+/// Tooltip on the disabled Latency filter in Web Lite.
+const String livePingDesktopTip = 'Live ping requires the desktop app.';
+
 /// [note] as a window shows it.
 String shownNote(String note) => note == needsDesktopNote ? needsDesktopText : note;
 

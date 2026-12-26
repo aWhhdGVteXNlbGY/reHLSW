@@ -424,9 +424,13 @@ class DetailsController extends ChangeNotifier with WidgetsBindingObserver {
         r.setPlayers(res.players, reportedCount: info.players);
       } else {
         _cache.remove(r.key);
-        r.silent(at: model.now(), mono: model.mono());
+        if (queries) {
+          r.silent(at: model.now(), mono: model.mono());
+        }
       }
-      model.touched();
+      if (info != null || queries) {
+        model.touched();
+      }
     } on Object {
       if (_disposed || gen != _refreshGen || !identical(r, row)) {
         return;
@@ -475,14 +479,16 @@ class DetailsController extends ChangeNotifier with WidgetsBindingObserver {
       }
       if (f != null) {
         r.answer(f.copyWith(game: d?.name ?? f.game), at: model.now(), mono: model.mono());
-      } else {
+      } else if (queries) {
         r.silent(at: model.now(), mono: model.mono());
       }
     } on Object {
       if (_disposed) {
         return;
       }
-      r.silent(at: model.now(), mono: model.mono());
+      if (queries) {
+        r.silent(at: model.now(), mono: model.mono());
+      }
     }
     model.touched();
     _notify();
@@ -621,16 +627,17 @@ class DetailsBand extends StatelessWidget {
                   SizedBox(width: m.px(4)),
                   Label('Live', style: t.secondary, color: c.textMuted),
                   SizedBox(width: m.px(10)),
-                ],
-                // next to Live, not alone in the corner
-                SkinButton(
-                  key: const ValueKey<String>('details:refresh'),
-                  label: 'Refresh',
-                  icon: RehlswIcon.refresh,
-                  height: 20,
-                  iconOnly: iconOnly,
-                  onTap: () => unawaited(controller.refresh()),
-                ),
+                  // next to Live, not alone in the corner
+                  SkinButton(
+                    key: const ValueKey<String>('details:refresh'),
+                    label: 'Refresh',
+                    icon: RehlswIcon.refresh,
+                    height: 20,
+                    iconOnly: iconOnly,
+                    onTap: () => unawaited(controller.refresh()),
+                  ),
+                ] else
+                  Label('Snapshot', key: const ValueKey<String>('details:snapshot'), style: t.secondary, color: c.textMuted),
               ],
             ],
           );
@@ -874,9 +881,13 @@ class _BodyState extends State<DetailsBody> {
     final live = controller.live;
     final f = r.rec;
     final family = d?.family ?? '';
-    final details = d != null && live != null && live.info != null
+    final wardogs = controller.model.isWardogsRow(r);
+    final hasLiveRules = controller.queries || wardogs;
+    final details = d != null && hasLiveRules && live != null && live.info != null
         ? detailLines(controller.model.catalog, d, live)
-        : (r.asked && r.online ? baselineDetailLines(controller.model.catalog, d, f) : const <(String, String)>[]);
+        : (live?.info != null || (r.asked && r.online)
+            ? baselineDetailLines(controller.model.catalog, d, live?.info ?? f)
+            : const <(String, String)>[]);
     String? detail(String k) => details.where((x) => x.$1 == k).map((x) => x.$2).firstOrNull;
     final rwBaseGame = (live?.rehldsWon ?? f.rehldsWon)?.baseVersionNormalized ?? '';
     final game = rwBaseGame.isNotEmpty
@@ -930,7 +941,7 @@ class _BodyState extends State<DetailsBody> {
         rows.add((k, value(v)));
       }
     }
-    if (d != null && live != null && live.info != null) {
+    if (d != null && hasLiveRules && live != null && live.info != null) {
       final rank = rankingOf(controller.model.catalog, d, live);
       if (rank.isNotEmpty) {
         rows.add(('Ranking', value(rank)));
@@ -969,7 +980,6 @@ class _BodyState extends State<DetailsBody> {
     final showMeta = cvars.isNotEmpty && metaRows.isNotEmpty;
     final totalCvarCount = cvars.length + (showMeta ? metaRows.length : 0);
     final metaNames = <String>{for (final mr in metaRows) mr.$1};
-    final wardogs = controller.model.isWardogsRow(r);
     // a page asked no server for its cvars: no count of them there
     final cvarsSub = totalCvarCount > 0
         ? counted(totalCvarCount, 'cvar')
@@ -1166,6 +1176,21 @@ class _BodyState extends State<DetailsBody> {
                                   ],
                                 ),
                               ),
+                            if (!controller.queries && !wardogs) ...<Widget>[
+                              if (rows.isNotEmpty)
+                                Container(
+                                  margin: EdgeInsets.only(top: lx(6), bottom: lx(6)),
+                                  height: 1,
+                                  color: c.separator,
+                                ),
+                              DesktopQueryHint(
+                                key: const ValueKey<String>('details:snapshot-hint'),
+                                text: snapshotDetailsDesktopNote,
+                                align: TextAlign.left,
+                                ground: c.sidebar,
+                                style: t.secondary.copyWith(color: c.kit != null ? c.text : c.textMuted),
+                              ),
+                            ],
                           ],
                         ),
                       ),
@@ -1389,6 +1414,21 @@ class _BodyState extends State<DetailsBody> {
                               ],
                             ),
                           ),
+                        if (!controller.queries && !wardogs) ...<Widget>[
+                          if (rows.isNotEmpty)
+                            Container(
+                              margin: EdgeInsets.only(top: lx(6), bottom: lx(6)),
+                              height: 1,
+                              color: c.separator,
+                            ),
+                          DesktopQueryHint(
+                            key: const ValueKey<String>('details:snapshot-hint'),
+                            text: snapshotDetailsDesktopNote,
+                            align: TextAlign.left,
+                            ground: c.sidebar,
+                            style: t.secondary.copyWith(color: c.kit != null ? c.text : c.textMuted),
+                          ),
+                        ],
                       ],
                     ),
                   ),

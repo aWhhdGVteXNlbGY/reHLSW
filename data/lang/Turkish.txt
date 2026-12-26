@@ -2,7 +2,7 @@
 # Lines starting with # are comments. \n inside a text means a line break.
 # To change or add a language, copy this file to the folder lang of the data folder (a file with the same name overrides entries, a new name adds a language).
 @name = Türkçe
-@version = 67
+@version = 68
 Create => Oluştur
 Connect => Bağlan
 Exit reHLSW => reHLSW'den çık
@@ -1112,3 +1112,8 @@ Matches ({n}): {list} => Eşleşmeler ({n}): {list}
 RCON Console & Chat => RCON Konsol ve Sohbet
 RCON Console & Chat - {server} => RCON Konsol ve Sohbet - {server}
 Could not write {path}: {reason} => {path} yazılamadı: {reason}
+Snapshot => Anlık görüntü
+Live ping, players, cvars, and add-ons require the [[desktop app]]. => Canlı ping, oyuncular, cvarlar ve eklentiler için [[masaüstü uygulaması]] gerekir.
+Web Lite: snapshot data. Live queries need the [[desktop app]]. => Web Lite: anlık görüntü verileri. Canlı sorgular için [[masaüstü uygulaması]] gerekir.
+Web Lite only shows servers from the public snapshot. Direct IP:port queries require the [[desktop app]]. => Web Lite yalnızca herkese açık anlık görüntüdeki sunucuları gösterir. Doğrudan IP:port sorguları için [[masaüstü uygulaması]] gerekir.
+Live ping requires the desktop app. => Canlı ping için masaüstü uygulaması gerekir.

@@ -2,7 +2,7 @@
 # Lines starting with # are comments. \n inside a text means a line break.
 # To change or add a language, copy this file to the folder lang of the data folder (a file with the same name overrides entries, a new name adds a language).
 @name = Svenska
-@version = 67
+@version = 68
 Create => Skapa
 Connect => Anslut
 Exit reHLSW => Avsluta reHLSW
@@ -1112,3 +1112,8 @@ Matches ({n}): {list} => Träffar ({n}): {list}
 RCON Console & Chat => RCON Konsol och Chatt
 RCON Console & Chat - {server} => RCON Konsol och Chatt - {server}
 Could not write {path}: {reason} => Kunde inte skriva {path}: {reason}
+Snapshot => Ögonblicksbild
+Live ping, players, cvars, and add-ons require the [[desktop app]]. => Liveping, spelare, cvars och tillägg kräver [[skrivbordsappen]].
+Web Lite: snapshot data. Live queries need the [[desktop app]]. => Web Lite: ögonblicksbildsdata. Liveförfrågningar kräver [[skrivbordsappen]].
+Web Lite only shows servers from the public snapshot. Direct IP:port queries require the [[desktop app]]. => Web Lite visar bara servrar från den publika ögonblicksbilden. Direkta IP:port-förfrågningar kräver [[skrivbordsappen]].
+Live ping requires the desktop app. => Liveping kräver skrivbordsappen.

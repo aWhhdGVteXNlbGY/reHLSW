@@ -46,6 +46,11 @@ List<(String, String)> detailLines(Catalog c, GameDef d, LiveResult r, {String r
   }
 
   var acFlag = false;
+  if (d.key == 'wardogs') {
+    add('Version', r.info?.version);
+    add('Mode', r.info?.mode);
+    return l;
+  }
   if (d.family != 'goldsrc' && rconVersion.isNotEmpty) add('Server version', rconVersion);
   switch (d.family) {
     case 'goldsrc':
@@ -321,7 +326,10 @@ Map<String, List<String>> addOnsOf(Catalog c, GameDef d, LiveResult r) {
       }
     }
   }
-  if (r.info?.raw?['vac'] == '1') {
+  final rawInfo = r.info?.raw;
+  if (rawInfo != null &&
+      (rawInfo['vac'] == '1' ||
+          (d.hasValveMaster && (rawInfo['secure'] == '1' || rawInfo['secure'] == 'true')))) {
     final acl = found.putIfAbsent('AntiCheatTool', () => []);
     if (!acl.contains('Valve Anti-Cheat')) acl.insert(0, 'Valve Anti-Cheat');
   }

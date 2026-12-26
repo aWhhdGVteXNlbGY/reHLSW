@@ -16,6 +16,7 @@ import '../../theme/theme.dart';
 import '../classic/old_parts.dart';
 import '../games/dialog_frame.dart';
 import '../widgets/controls.dart';
+import '../widgets/desktop_app.dart' show DesktopQueryHint;
 import '../widgets/field.dart';
 import '../widgets/kit_box.dart';
 import '../widgets/menus.dart';
@@ -629,7 +630,7 @@ List<String> addPreview(ServersModel m, String list, String text, {int max = 6})
 }
 
 /// Add a server: one or many addresses (typed or pasted) into the open list (Lists) or Favorites, with a preview.
-void showAddServer(BuildContext context, ServersModel m) {
+void showAddServer(BuildContext context, ServersModel m, {bool queries = hostHasQueries}) {
   final list = m.addList;
   final ctl = TextEditingController();
   // 05 L17b: the game to join the new entries with ('' = not set)
@@ -729,6 +730,20 @@ void showAddServer(BuildContext context, ServersModel m) {
                   );
                 },
               ),
+              if (!queries) ...<Widget>[
+                const SizedBox(height: 10),
+                Container(
+                  padding: const EdgeInsets.only(top: 8),
+                  decoration: BoxDecoration(border: Border(top: BorderSide(color: c.separator))),
+                  child: DesktopQueryHint(
+                    key: const ValueKey<String>('add:web-lite-note'),
+                    text: addServerWebLiteNote,
+                    align: TextAlign.left,
+                    ground: c.content,
+                    style: t.secondary.copyWith(color: c.kit != null ? c.text : c.textMuted),
+                  ),
+                ),
+              ],
             ],
           );
         },
