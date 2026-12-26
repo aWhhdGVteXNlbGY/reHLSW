@@ -70,6 +70,6 @@ Thanks to Timo Stripf for the original HLSW. Public community master servers and
 
 Licensed under `AGPL-3.0-or-later` ([LICENSE.txt](LICENSE.txt), [LICENSES/THIRD-PARTY-NOTICES.md](LICENSES/THIRD-PARTY-NOTICES.md)).
 
-See [PRIVACY.md](PRIVACY.md) for network and storage details, [SECURITY.md](SECURITY.md) for security reporting, and [Code signing policy](SECURITY.md#code-signing-policy).
+See [PRIVACY.md](PRIVACY.md) for network and storage details and [SECURITY.md](SECURITY.md) for security reporting and release verification.
 
 reHLSW is an independent community project and is not affiliated with Valve, id Software, Epic Games, EA, Activision, or any other game publisher.

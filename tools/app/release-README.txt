@@ -142,7 +142,7 @@
 
  Privacy, Security & Licenses:
    Network disclosure and privacy details: PRIVACY.md
-   Vulnerability reporting and code signing policy: SECURITY.md
+   Vulnerability reporting and release verification: SECURITY.md
    Full license text and third-party notices: LICENSE.txt,
    LICENSES/THIRD-PARTY-NOTICES.md, and in-app under
    Settings -> Interface -> Credits...

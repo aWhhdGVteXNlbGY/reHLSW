@@ -307,16 +307,16 @@ void main() {
     test('install enforces optional Authenticode publisher verification when configured', () async {
       final info = (await make().look(manual: true)).info!;
       // Missing verifier fails closed when expectedPublisher is configured.
-      final noCheck = make(expectedPublisher: 'SignPath Foundation');
+      final noCheck = make(expectedPublisher: 'Example Publisher');
       expect(await noCheck.install(info), contains('Publisher signature check is not available'));
       expect(exits, 0);
 
       // Wrong signer is rejected before guard.begin or launch.
       final wrong = make(
-        expectedPublisher: 'SignPath Foundation',
+        expectedPublisher: 'Example Publisher',
         verifyPublisher: (f, pub) => 'Signed by Untrusted, not by $pub.',
       );
-      expect(await wrong.install(info), 'Update failed: Signed by Untrusted, not by SignPath Foundation.');
+      expect(await wrong.install(info), 'Update failed: Signed by Untrusted, not by Example Publisher.');
       expect(launched, isEmpty);
       expect(exits, 0);
 
@@ -325,7 +325,7 @@ void main() {
       var held = false;
       String? verifiedPath;
       final ok = make(
-        expectedPublisher: 'SignPath Foundation',
+        expectedPublisher: 'Example Publisher',
         holdSetup: (f, _) {
           held = true;
           return HeldSetup('$f.canonical', () => held = false);
@@ -333,7 +333,7 @@ void main() {
         verifyPublisher: (f, pub) {
           heldDuringCheck = held;
           verifiedPath = f;
-          return pub == 'SignPath Foundation' ? null : 'wrong';
+          return pub == 'Example Publisher' ? null : 'wrong';
         },
       );
       expect(await ok.install(info), isNull);

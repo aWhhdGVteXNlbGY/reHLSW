@@ -78,4 +78,4 @@ External services that receive requests from reHLSW are governed by their own pr
 
 Questions or privacy reports: `rehlsw@proton.me`
 
-See also [SECURITY.md](SECURITY.md) for vulnerability reporting and the code signing policy.
+See also [SECURITY.md](SECURITY.md) for vulnerability reporting and release verification.

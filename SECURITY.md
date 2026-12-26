@@ -15,30 +15,23 @@ Report vulnerabilities privately through either channel:
 
 Include the affected version, steps to reproduce, and any relevant proof of concept or log output. The desktop app, Linux packages, `master.rehlsw.workers.dev`, and `lite.rehlsw.workers.dev` are all in scope for security reports.
 
-## Code signing policy
+## Release verification
 
-An application for free open-source code signing by SignPath Foundation is currently pending. Until that application is approved, Windows releases are unsigned, so Windows SmartScreen may show a warning on first run. Verify downloaded files against `SHA256SUMS.txt` and GitHub build provenance attestations before running them.
+Official releases are built from source by `.github/workflows/release.yml` from tagged commits on `main`.
 
-Once approved, Windows release artifacts will be signed with the following notice:
+Windows releases are not Authenticode-signed, so Windows SmartScreen may show a warning on first run. Verify downloaded files against `SHA256SUMS.txt` and GitHub build provenance attestations before running them.
 
-Free code signing provided by [SignPath.io](https://about.signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).
+Every release includes:
 
-### Signing scope
+- `SHA256SUMS.txt` covering all Windows and Linux release archives, installers, and packages.
+- GitHub build provenance attestations (`actions/attest-build-provenance`) for all published release artifacts.
+- An ECDSA P-256 signed `update.json` manifest verified by the desktop updater before downloading or launching an update.
 
-Only first-party Windows binaries built directly from `https://github.com/triple030/reHLSW` by `.github/workflows/release.yml` are signed with the project certificate:
+### Release controls
 
-- `rehlsw.exe`
-- `rehlsw-<version>-setup.exe` (Windows installer)
-
-Downloaded third-party game clients, third-party runtime DLLs, and game data are never signed with the project certificate.
-
-### Governance and release controls
-
-- Committers and reviewers: `triple030`
-- Approvers: `triple030`
-- Two-factor authentication (2FA) is enforced on GitHub and SignPath accounts.
-- Releases require manual approval in the protected GitHub `release` environment before signing and publishing.
-- `.github/workflows/release.yml` pins all GitHub Actions to full commit SHAs, enforces Dart and Flutter dependency lockfiles (`--enforce-lockfile`), and publishes GitHub build provenance attestations (`actions/attest-build-provenance`) alongside `SHA256SUMS.txt`.
+- Two-factor authentication (2FA) is enforced on the maintainer GitHub account (`triple030`).
+- Releases require manual approval in the protected GitHub `release` environment before signing `update.json` and publishing.
+- `.github/workflows/release.yml` pins all GitHub Actions to full commit SHAs and enforces Dart and Flutter dependency lockfiles (`--enforce-lockfile`).
 
 ## Related documents
 

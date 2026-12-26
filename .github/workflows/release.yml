@@ -1,9 +1,6 @@
 # Release: a tag vN.N.N equal to the program's version builds Windows + Linux (x64, arm64),
 # checks, packs (.exe, .zip, .tar.gz, .deb, .rpm), signs update.json, and publishes.
 # Secret: REHLSW_UPDATE_KEY (PEM, the private release key, never in the repository).
-# Windows code signing (SignPath Foundation): once approved, SignPath pulls the unsigned release
-# artifact from this workflow, signs first-party binaries (rehlsw.exe and
-# rehlsw-*-setup.exe) with RFC 3161 timestamps, and returns the signed output before checksums.
 name: release
 
 on:
@@ -113,8 +110,6 @@ jobs:
           }
 
       - name: Pack (zip, installer, package check)
-        # Once SignPath Foundation approval is active, SignPath pulls the unsigned Windows release
-        # artifact from this workflow and signs first-party binaries (rehlsw.exe and rehlsw-*-setup.exe).
         shell: pwsh
         run: pwsh -NoProfile -ExecutionPolicy Bypass -File tools/app/pack.ps1 -Build -Installer
 
@@ -323,9 +318,6 @@ jobs:
         with:
           path: dist/release
           merge-multiple: true
-
-      # Once SignPath Foundation approval is active, SignPath signs the Windows release artifact
-      # before checksums and update.json are generated here.
 
       - name: Signed update list
         shell: pwsh
