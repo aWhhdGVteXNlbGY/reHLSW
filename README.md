@@ -9,7 +9,10 @@ Game server browser, game launcher & server admin utility for Windows and Linux.
 ## Features
 
 ### Server Browser
-Support for 172 games. Scan Steam master servers, community master servers, or your LAN for game servers. Steam listings come from our master server (or locally with your own Steam Web API key). Fake server filtering, LAN/VPN scanner, custom host lists, and built-in traceroute (Ctrl+T).
+Support for 172 games. Scan Steam master servers, community master servers, or your LAN for game servers. Steam listings come from our master server (or locally with your own Steam Web API key). LAN/VPN scanner, custom host lists, and built-in traceroute (Ctrl+T).
+
+### Fake Server Filter
+Steam server lists for older games are flooded with fake player counts, clone farms and redirect servers. Our backend probes Steam master lists continuously and ships a live banlist that hides 400,000+ fake listings across 16 games by default (over 90% in Counter-Strike 1.6, Counter-Strike: Source, DayZ and Half-Life). You can toggle the filter off at any time and inspect hidden entries. See the [fake server writeup](https://triple030.github.io/reHLSW/fake-servers.html) for the full numbers.
 
 ### Live Info & Filters
 Click any server to preview players, scores, play time, server variables, and server add-ons. Filter by region, server name, map, ping, game mode, version, password, bots, and free slots. Auto-retry joins when a slot opens on a full server.
