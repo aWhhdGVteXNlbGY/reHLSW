@@ -1,4 +1,4 @@
-/// Web Lite stub for [MapPreviewLoader]: zero `dart:io`, always returns null.
+/// Web Lite stub for [MapPreviewLoader]: zero `dart:io`, always returns null unless a test loader is set.
 library;
 
 import 'dart:ui' as ui;
@@ -11,7 +11,11 @@ bool hasLocalMapPreviewAssets(String game) => false;
 
 ui.Image? cachedMapPreview(String game, String map) => null;
 
-Future<ui.Image?> loadMapPreview(String game, String map) async {
+Future<ui.Image?> loadMapPreview(
+  String game,
+  String map, {
+  List<String> candidateDirs = const <String>[],
+}) async {
   final loader = _testLoader;
   if (loader == null) return null;
   return loader(game, map);

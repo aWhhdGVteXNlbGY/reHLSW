@@ -16,6 +16,7 @@ import '../../core/found_server.dart';
 import '../../core/geo_service.dart';
 import '../../core/host_bridge.dart';
 import '../../core/lang.dart';
+import '../../core/map_preview.dart' show libraryInstallDirsFor;
 import '../../core/mono.dart';
 import '../../core/rows.dart';
 import '../../core/server_net.dart' show feedUrlFrom;
@@ -2915,6 +2916,7 @@ class _ServersWindowState extends State<ServersWindow> with WidgetsBindingObserv
               onResizeEnd: () => _endBand(Band.info),
               onCollapse: () => _setInfo(false),
               onJoin: _connect,
+              gameDirs: widget.library == null ? null : (k) => libraryInstallDirsFor(widget.library!.lib.entries, k),
             ),
             Band.rcon => RconBand(
               controller: _rcon,

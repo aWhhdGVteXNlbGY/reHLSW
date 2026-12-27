@@ -4,6 +4,10 @@ library;
 
 import 'dart:typed_data';
 
+import 'image_decode.dart' show decodeDxt1Blocks, decodeDxt3Blocks, decodeDxt5Blocks;
+
+export 'image_decode.dart';
+
 /// Decoded RGBA8888 image produced by [decodeVtf].
 class DecodedVtf {
   const DecodedVtf({
@@ -174,11 +178,11 @@ DecodedVtf? decodeVtf(Uint8List bytes) {
     case _vtfFmtBgrx8888:
       _decodeBgrx8888(bytes, mip0Offset, width * height, rgba);
     case _vtfFmtDxt1 || _vtfFmtDxt1OneBitAlpha:
-      _decodeDxt1(bytes, mip0Offset, width, height, rgba);
+      decodeDxt1Blocks(bytes, mip0Offset, width, height, rgba);
     case _vtfFmtDxt3:
-      _decodeDxt3(bytes, mip0Offset, width, height, rgba);
+      decodeDxt3Blocks(bytes, mip0Offset, width, height, rgba);
     case _vtfFmtDxt5:
-      _decodeDxt5(bytes, mip0Offset, width, height, rgba);
+      decodeDxt5Blocks(bytes, mip0Offset, width, height, rgba);
     default:
       return null;
   }
@@ -234,226 +238,5 @@ void _decodeBgrx8888(Uint8List src, int offset, int pixelCount, Uint8List dst) {
     dst[di + 3] = 255;
     si += 4;
     di += 4;
-  }
-}
-
-void _decodeDxt1(Uint8List src, int offset, int width, int height, Uint8List dst) {
-  final blocksX = (width + 3) >> 2;
-  final blocksY = (height + 3) >> 2;
-  var p = offset;
-  final cr = Uint8List(4);
-  final cg = Uint8List(4);
-  final cb = Uint8List(4);
-  final ca = Uint8List(4)
-    ..[0] = 255
-    ..[1] = 255
-    ..[2] = 255;
-
-  for (var by = 0; by < blocksY; by++) {
-    final yBase = by << 2;
-    for (var bx = 0; bx < blocksX; bx++) {
-      final xBase = bx << 2;
-      final c0 = _u16le(src, p);
-      final c1 = _u16le(src, p + 2);
-      final bits = _u32le(src, p + 4);
-      p += 8;
-
-      final r0 = ((c0 >> 11) & 0x1F);
-      final g0 = ((c0 >> 5) & 0x3F);
-      final b0 = (c0 & 0x1F);
-      cr[0] = (r0 << 3) | (r0 >> 2);
-      cg[0] = (g0 << 2) | (g0 >> 4);
-      cb[0] = (b0 << 3) | (b0 >> 2);
-
-      final r1 = ((c1 >> 11) & 0x1F);
-      final g1 = ((c1 >> 5) & 0x3F);
-      final b1 = (c1 & 0x1F);
-      cr[1] = (r1 << 3) | (r1 >> 2);
-      cg[1] = (g1 << 2) | (g1 >> 4);
-      cb[1] = (b1 << 3) | (b1 >> 2);
-
-      if (c0 > c1) {
-        cr[2] = (2 * cr[0] + cr[1] + 1) ~/ 3;
-        cg[2] = (2 * cg[0] + cg[1] + 1) ~/ 3;
-        cb[2] = (2 * cb[0] + cb[1] + 1) ~/ 3;
-        cr[3] = (cr[0] + 2 * cr[1] + 1) ~/ 3;
-        cg[3] = (cg[0] + 2 * cg[1] + 1) ~/ 3;
-        cb[3] = (cb[0] + 2 * cb[1] + 1) ~/ 3;
-        ca[3] = 255;
-      } else {
-        cr[2] = (cr[0] + cr[1]) >> 1;
-        cg[2] = (cg[0] + cg[1]) >> 1;
-        cb[2] = (cb[0] + cb[1]) >> 1;
-        cr[3] = 0;
-        cg[3] = 0;
-        cb[3] = 0;
-        ca[3] = 0;
-      }
-
-      for (var py = 0; py < 4; py++) {
-        final y = yBase + py;
-        if (y >= height) break;
-        final rowOff = y * width;
-        final rowBits = bits >> (py * 8);
-        for (var px = 0; px < 4; px++) {
-          final x = xBase + px;
-          if (x >= width) break;
-          final idx = (rowBits >> (px * 2)) & 0x03;
-          final di = (rowOff + x) << 2;
-          dst[di] = cr[idx];
-          dst[di + 1] = cg[idx];
-          dst[di + 2] = cb[idx];
-          dst[di + 3] = ca[idx];
-        }
-      }
-    }
-  }
-}
-
-void _decodeDxt3(Uint8List src, int offset, int width, int height, Uint8List dst) {
-  final blocksX = (width + 3) >> 2;
-  final blocksY = (height + 3) >> 2;
-  var p = offset;
-  final cr = Uint8List(4);
-  final cg = Uint8List(4);
-  final cb = Uint8List(4);
-
-  for (var by = 0; by < blocksY; by++) {
-    final yBase = by << 2;
-    for (var bx = 0; bx < blocksX; bx++) {
-      final xBase = bx << 2;
-      final aBase = p;
-      final c0 = _u16le(src, p + 8);
-      final c1 = _u16le(src, p + 10);
-      final cBits = _u32le(src, p + 12);
-      p += 16;
-
-      final r0 = ((c0 >> 11) & 0x1F);
-      final g0 = ((c0 >> 5) & 0x3F);
-      final b0 = (c0 & 0x1F);
-      cr[0] = (r0 << 3) | (r0 >> 2);
-      cg[0] = (g0 << 2) | (g0 >> 4);
-      cb[0] = (b0 << 3) | (b0 >> 2);
-
-      final r1 = ((c1 >> 11) & 0x1F);
-      final g1 = ((c1 >> 5) & 0x3F);
-      final b1 = (c1 & 0x1F);
-      cr[1] = (r1 << 3) | (r1 >> 2);
-      cg[1] = (g1 << 2) | (g1 >> 4);
-      cb[1] = (b1 << 3) | (b1 >> 2);
-
-      cr[2] = (2 * cr[0] + cr[1] + 1) ~/ 3;
-      cg[2] = (2 * cg[0] + cg[1] + 1) ~/ 3;
-      cb[2] = (2 * cb[0] + cb[1] + 1) ~/ 3;
-      cr[3] = (cr[0] + 2 * cr[1] + 1) ~/ 3;
-      cg[3] = (cg[0] + 2 * cg[1] + 1) ~/ 3;
-      cb[3] = (cb[0] + 2 * cb[1] + 1) ~/ 3;
-
-      for (var py = 0; py < 4; py++) {
-        final y = yBase + py;
-        if (y >= height) break;
-        final rowOff = y * width;
-        final rowCBits = cBits >> (py * 8);
-        for (var px = 0; px < 4; px++) {
-          final x = xBase + px;
-          if (x >= width) break;
-          final k = py * 4 + px;
-          final aByte = src[aBase + (k >> 1)];
-          final aNibble = (k & 1) == 0 ? (aByte & 0x0F) : ((aByte >> 4) & 0x0F);
-          final cIdx = (rowCBits >> (px * 2)) & 0x03;
-          final di = (rowOff + x) << 2;
-          dst[di] = cr[cIdx];
-          dst[di + 1] = cg[cIdx];
-          dst[di + 2] = cb[cIdx];
-          dst[di + 3] = (aNibble << 4) | aNibble;
-        }
-      }
-    }
-  }
-}
-
-void _decodeDxt5(Uint8List src, int offset, int width, int height, Uint8List dst) {
-  final blocksX = (width + 3) >> 2;
-  final blocksY = (height + 3) >> 2;
-  var p = offset;
-  final alphas = Uint8List(8);
-  final cr = Uint8List(4);
-  final cg = Uint8List(4);
-  final cb = Uint8List(4);
-
-  for (var by = 0; by < blocksY; by++) {
-    final yBase = by << 2;
-    for (var bx = 0; bx < blocksX; bx++) {
-      final xBase = bx << 2;
-      final a0 = src[p];
-      final a1 = src[p + 1];
-      alphas[0] = a0;
-      alphas[1] = a1;
-      if (a0 > a1) {
-        alphas[2] = (6 * a0 + 1 * a1 + 3) ~/ 7;
-        alphas[3] = (5 * a0 + 2 * a1 + 3) ~/ 7;
-        alphas[4] = (4 * a0 + 3 * a1 + 3) ~/ 7;
-        alphas[5] = (3 * a0 + 4 * a1 + 3) ~/ 7;
-        alphas[6] = (2 * a0 + 5 * a1 + 3) ~/ 7;
-        alphas[7] = (1 * a0 + 6 * a1 + 3) ~/ 7;
-      } else {
-        alphas[2] = (4 * a0 + 1 * a1 + 2) ~/ 5;
-        alphas[3] = (3 * a0 + 2 * a1 + 2) ~/ 5;
-        alphas[4] = (2 * a0 + 3 * a1 + 2) ~/ 5;
-        alphas[5] = (1 * a0 + 4 * a1 + 2) ~/ 5;
-        alphas[6] = 0;
-        alphas[7] = 255;
-      }
-      // 48-bit alpha index table split into two 24-bit ints (safe on both VM and JS).
-      final aBitsLo = src[p + 2] | (src[p + 3] << 8) | (src[p + 4] << 16);
-      final aBitsHi = src[p + 5] | (src[p + 6] << 8) | (src[p + 7] << 16);
-
-      final c0 = _u16le(src, p + 8);
-      final c1 = _u16le(src, p + 10);
-      final cBits = _u32le(src, p + 12);
-      p += 16;
-
-      final r0 = ((c0 >> 11) & 0x1F);
-      final g0 = ((c0 >> 5) & 0x3F);
-      final b0 = (c0 & 0x1F);
-      cr[0] = (r0 << 3) | (r0 >> 2);
-      cg[0] = (g0 << 2) | (g0 >> 4);
-      cb[0] = (b0 << 3) | (b0 >> 2);
-
-      final r1 = ((c1 >> 11) & 0x1F);
-      final g1 = ((c1 >> 5) & 0x3F);
-      final b1 = (c1 & 0x1F);
-      cr[1] = (r1 << 3) | (r1 >> 2);
-      cg[1] = (g1 << 2) | (g1 >> 4);
-      cb[1] = (b1 << 3) | (b1 >> 2);
-
-      cr[2] = (2 * cr[0] + cr[1] + 1) ~/ 3;
-      cg[2] = (2 * cg[0] + cg[1] + 1) ~/ 3;
-      cb[2] = (2 * cb[0] + cb[1] + 1) ~/ 3;
-      cr[3] = (cr[0] + 2 * cr[1] + 1) ~/ 3;
-      cg[3] = (cg[0] + 2 * cg[1] + 1) ~/ 3;
-      cb[3] = (cb[0] + 2 * cb[1] + 1) ~/ 3;
-
-      for (var py = 0; py < 4; py++) {
-        final y = yBase + py;
-        if (y >= height) break;
-        final rowOff = y * width;
-        final rowCBits = cBits >> (py * 8);
-        for (var px = 0; px < 4; px++) {
-          final x = xBase + px;
-          if (x >= width) break;
-          final bitIdx = (py * 4 + px) * 3;
-          final aIdx = bitIdx < 24
-              ? (aBitsLo >> bitIdx) & 0x07
-              : (aBitsHi >> (bitIdx - 24)) & 0x07;
-          final cIdx = (rowCBits >> (px * 2)) & 0x03;
-          final di = (rowOff + x) << 2;
-          dst[di] = cr[cIdx];
-          dst[di + 1] = cg[cIdx];
-          dst[di + 2] = cb[cIdx];
-          dst[di + 3] = alphas[aIdx];
-        }
-      }
-    }
   }
 }

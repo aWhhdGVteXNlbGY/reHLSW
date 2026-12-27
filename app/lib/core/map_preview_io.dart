@@ -1,5 +1,6 @@
-/// Desktop implementation of [MapPreviewLoader]: locates local L4D2 via [SteamLibrary], indexes VPKs and decodes VTFs
-/// in a single reusable background worker isolate, and LRU-caches [ui.Image] by resolved VTF source key.
+/// Desktop implementation of [MapPreviewLoader]: locates local game installs via library candidate dirs and
+/// [SteamLibrary], indexes VPK/PK3/IWD/loose map assets and decodes textures in a single reusable background worker
+/// isolate, and LRU-caches [ui.Image] by resolved asset key.
 library;
 
 import 'dart:async';
@@ -10,19 +11,41 @@ import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:rehlsw_core/io.dart' show IoLibFs, WinRegistry;
-import 'package:rehlsw_core/rehlsw_core.dart' show NoRegistry, SteamLibrary, isL4d2GameName, normL4d2MapName;
+import 'package:rehlsw_core/rehlsw_core.dart'
+    show
+        DecodedImage,
+        NoRegistry,
+        SteamLibrary,
+        decodeDds,
+        decodeIwi,
+        decodeTga,
+        decodeVtf,
+        downsampleRgba,
+        encodedImageDimensions,
+        extractPngFromVtexC,
+        l4d2VtfCandidates;
 
+import 'map_preview_catalog.dart';
+import 'pk3_io.dart';
 import 'vpk_io.dart';
 
 const int _maxCachedImages = 24;
-const int _maxCachedMisses = 64;
+const int _maxCachedMisses = 128;
 const int _maxReqKeyMap = 128;
 const int _maxQueuedJobs = 4;
+const int _maxPreviewEdge = 640;
+const int _maxEncodedDim = 4096;
+const int _maxWorkerGameIndexes = 12;
 const Duration _rootRetryTtl = Duration(seconds: 30);
 
+const int _payloadNone = 0;
+const int _payloadRgba = 1;
+const int _payloadEncoded = 2;
+
 Future<ui.Image?> Function(String game, String map)? _testLoader;
-String? _l4d2RootOverride;
-bool _hasLocalL4d2Assets = false;
+final Map<String, String> _gameRootOverrides = <String, String>{};
+final Set<String> _gamesWithAssets = <String>{};
+final Map<String, String> _lastCandidateSig = <String, String>{};
 int _cacheGen = 0;
 int _nextReqId = 1;
 
@@ -39,24 +62,44 @@ SendPort? _workerSendPort;
 Future<SendPort?>? _workerSpawnFuture;
 
 final class _DecodeJob {
-  _DecodeJob({required this.reqId, required this.reqKey, required this.map, required this.gen});
+  _DecodeJob({
+    required this.reqId,
+    required this.gameKey,
+    required this.reqKey,
+    required this.map,
+    required this.candidateDirs,
+    required this.rootOverride,
+    required this.gen,
+  });
 
   final int reqId;
+  final String gameKey;
   final String reqKey;
   final String map;
+  final List<String> candidateDirs;
+  final String? rootOverride;
   final int gen;
 }
 
-bool supportsMapPreviewGame(String game) => _testLoader != null || isL4d2GameName(game);
+bool supportsMapPreviewGame(String game) => _testLoader != null || normalizeMapPreviewGameKey(game) != null;
 
-bool hasLocalMapPreviewAssets(String game) => isL4d2GameName(game) && _hasLocalL4d2Assets;
+bool hasLocalMapPreviewAssets(String game) {
+  final key = normalizeMapPreviewGameKey(game);
+  return key != null && _gamesWithAssets.contains(key);
+}
 
-String _requestKey(String game, String map) {
-  if (isL4d2GameName(game)) {
-    final norm = normL4d2MapName(map);
-    if (norm.isNotEmpty) return 'l4d2:$norm';
-  }
-  return '${game.trim().toLowerCase()}:${map.trim().toLowerCase()}';
+String _requestKey(String gameKey, String map) {
+  final norm = normalizePreviewMapName(map);
+  return '$gameKey:${norm.isNotEmpty ? norm : map.trim().toLowerCase()}';
+}
+
+String _dirsSignature(List<String> dirs) {
+  if (dirs.isEmpty) return '';
+  final clean = <String>[
+    for (final d in dirs)
+      if (d.trim().isNotEmpty) d.trim().replaceAll(r'\', '/').toLowerCase(),
+  ]..sort();
+  return clean.join('|');
 }
 
 ui.Image? _lookupCachedClone(String reqKey) {
@@ -69,21 +112,34 @@ ui.Image? _lookupCachedClone(String reqKey) {
 
 ui.Image? cachedMapPreview(String game, String map) {
   if (_testLoader != null) return null;
-  if (!isL4d2GameName(game) || map.trim().isEmpty) return null;
-  final reqKey = _requestKey(game, map);
+  final gameKey = normalizeMapPreviewGameKey(game);
+  if (gameKey == null || map.trim().isEmpty) return null;
+  final reqKey = _requestKey(gameKey, map);
   return _lookupCachedClone(reqKey);
 }
 
-Future<ui.Image?> loadMapPreview(String game, String map) {
+Future<ui.Image?> loadMapPreview(
+  String game,
+  String map, {
+  List<String> candidateDirs = const <String>[],
+}) {
   final test = _testLoader;
   if (test != null) {
     return test(game, map);
   }
-  if (!isL4d2GameName(game) || map.trim().isEmpty) {
+  final gameKey = normalizeMapPreviewGameKey(game);
+  if (gameKey == null || map.trim().isEmpty) {
     return Future<ui.Image?>.value(null);
   }
 
-  final reqKey = _requestKey(game, map);
+  final dirSig = _dirsSignature(candidateDirs);
+  if (dirSig.isNotEmpty && _lastCandidateSig[gameKey] != dirSig) {
+    _lastCandidateSig[gameKey] = dirSig;
+    final prefix = '$gameKey:';
+    _missCache.removeWhere((k) => k.startsWith(prefix));
+  }
+
+  final reqKey = _requestKey(gameKey, map);
   final cached = _lookupCachedClone(reqKey);
   if (cached != null) {
     return Future<ui.Image?>.value(cached);
@@ -100,7 +156,15 @@ Future<ui.Image?> loadMapPreview(String game, String map) {
   }
 
   _waiters[reqKey] = <Completer<ui.Image?>>[completer];
-  final job = _DecodeJob(reqId: _nextReqId++, reqKey: reqKey, map: map, gen: _cacheGen);
+  final job = _DecodeJob(
+    reqId: _nextReqId++,
+    gameKey: gameKey,
+    reqKey: reqKey,
+    map: map,
+    candidateDirs: List<String>.unmodifiable(candidateDirs),
+    rootOverride: _gameRootOverrides[gameKey],
+    gen: _cacheGen,
+  );
   while (_queue.length >= _maxQueuedJobs) {
     final dropped = _queue.removeFirst();
     _completeWaiters(dropped.reqKey, null);
@@ -200,12 +264,12 @@ Future<void> _pumpWorker() async {
     if (_queue.isNotEmpty) unawaited(_pumpWorker());
     return;
   }
-  sendPort.send(('decode', job.reqId, job.map, _l4d2RootOverride));
+  sendPort.send(('decode', job.reqId, job.gameKey, job.map, job.candidateDirs, job.rootOverride));
 }
 
 void _onWorkerReply(Object? msg) {
-  if (msg is! (int, bool, String?, int, int, TransferableTypedData?)) return;
-  final (reqId, hasAssets, resolvedVtfName, width, height, ttd) = msg;
+  if (msg is! (int, String, bool, String?, int, int, int, TransferableTypedData?)) return;
+  final (reqId, gameKey, hasAssets, resolvedName, payloadKind, width, height, ttd) = msg;
   final job = _activeJob;
   if (job == null || job.reqId != reqId) {
     return;
@@ -218,9 +282,13 @@ void _onWorkerReply(Object? msg) {
     return;
   }
 
-  _hasLocalL4d2Assets = hasAssets;
+  if (hasAssets) {
+    _gamesWithAssets.add(gameKey);
+  } else {
+    _gamesWithAssets.remove(gameKey);
+  }
 
-  if (resolvedVtfName == null || ttd == null || width <= 0 || height <= 0) {
+  if (resolvedName == null || payloadKind == _payloadNone || ttd == null || width <= 0 || height <= 0) {
     if (hasAssets) {
       _recordMiss(job.reqKey);
     }
@@ -229,7 +297,7 @@ void _onWorkerReply(Object? msg) {
     return;
   }
 
-  final resolvedKey = 'l4d2:$resolvedVtfName';
+  final resolvedKey = '$gameKey:$resolvedName';
   final existing = _imageCache.remove(resolvedKey);
   if (existing != null) {
     _imageCache[resolvedKey] = existing;
@@ -240,9 +308,9 @@ void _onWorkerReply(Object? msg) {
     return;
   }
 
-  final rgba = ttd.materialize().asUint8List();
+  final bytes = ttd.materialize().asUint8List();
   unawaited(
-    _finishImageDecode(job, resolvedKey, width, height, rgba),
+    _finishImageDecode(job, resolvedKey, payloadKind, width, height, bytes),
   );
   if (_queue.isNotEmpty) {
     unawaited(_pumpWorker());
@@ -252,13 +320,20 @@ void _onWorkerReply(Object? msg) {
 Future<void> _finishImageDecode(
   _DecodeJob job,
   String resolvedKey,
+  int payloadKind,
   int width,
   int height,
-  Uint8List rgba,
+  Uint8List bytes,
 ) async {
   ui.Image? img;
   try {
-    img = await _rgbaToImage(width, height, rgba);
+    if (payloadKind == _payloadRgba) {
+      img = await _rgbaToImage(width, height, bytes);
+    } else if (payloadKind == _payloadEncoded) {
+      img = await _encodedToImage(width, height, bytes);
+    } else {
+      return;
+    }
   } on Object {
     if (job.gen == _cacheGen) {
       _completeWaiters(job.reqKey, null);
@@ -284,6 +359,29 @@ Future<ui.Image> _rgbaToImage(int width, int height, Uint8List rgba) {
     c.complete,
   );
   return c.future;
+}
+
+Future<ui.Image> _encodedToImage(int width, int height, Uint8List encoded) async {
+  int? targetW;
+  int? targetH;
+  if (width > _maxPreviewEdge || height > _maxPreviewEdge) {
+    if (width >= height) {
+      targetW = _maxPreviewEdge;
+    } else {
+      targetH = _maxPreviewEdge;
+    }
+  }
+  final codec = await ui.instantiateImageCodec(
+    encoded,
+    targetWidth: targetW,
+    targetHeight: targetH,
+  );
+  try {
+    final frame = await codec.getNextFrame();
+    return frame.image;
+  } finally {
+    codec.dispose();
+  }
 }
 
 void _rememberResolved(String reqKey, String resolvedKey) {
@@ -338,11 +436,26 @@ void setTestMapPreviewLoader(Future<ui.Image?> Function(String game, String map)
   clearMapPreviewCache();
 }
 
-/// Optional test hook to point the VPK loader at a custom L4D2 directory.
-void setL4d2RootForTest(String? dir) {
-  _l4d2RootOverride = dir;
+/// Optional test hook to point the loader for [game] at a custom root directory.
+void setGameRootForTest(String game, String? dir) {
+  final key = normalizeMapPreviewGameKey(game);
+  if (key == null) return;
+  if (dir == null) {
+    _gameRootOverrides.remove(key);
+  } else {
+    _gameRootOverrides[key] = dir;
+  }
   clearMapPreviewCache();
 }
+
+/// Clears all per-game test root overrides.
+void clearGameRootsForTest() {
+  _gameRootOverrides.clear();
+  clearMapPreviewCache();
+}
+
+/// Backwards-compatible test hook to point the VPK loader at a custom L4D2 directory.
+void setL4d2RootForTest(String? dir) => setGameRootForTest('left4dead2', dir);
 
 void clearMapPreviewCache() {
   _cacheGen++;
@@ -359,102 +472,500 @@ void clearMapPreviewCache() {
   _imageCache.clear();
   _reqToResolved.clear();
   _missCache.clear();
-  _hasLocalL4d2Assets = false;
+  _gamesWithAssets.clear();
+  _lastCandidateSig.clear();
   _disposeWorker();
 }
 
-/// Entrypoint for the persistent background worker isolate: resolves Steam root, builds [L4d2VtfIndex] once,
-/// and decodes requested maps with zero cross-isolate index copying.
+// ---------------------------------------------------------------------------
+// Background worker isolate: multi-game provider registry and asset decoding
+// ---------------------------------------------------------------------------
+
+final class _WorkerPayload {
+  const _WorkerPayload({
+    required this.resolvedKey,
+    required this.kind,
+    required this.width,
+    required this.height,
+    required this.bytes,
+  });
+
+  final String resolvedKey;
+  final int kind;
+  final int width;
+  final int height;
+  final Uint8List bytes;
+}
+
+abstract final class _GamePreviewProvider {
+  bool get isEmpty;
+  _WorkerPayload? decode(String rawMap);
+}
+
+final class _GameIndexState {
+  String rootSig = '';
+  DateTime? lastRootMissAt;
+  _GamePreviewProvider? provider;
+  bool hasAssets = false;
+}
+
+/// Entrypoint for the persistent background worker isolate: resolves game roots, caches per-game asset
+/// indexes lazily, and decodes requested map previews without copying indexes across isolates.
 void _previewWorkerMain(SendPort replyPort) {
   final cmdPort = ReceivePort();
   replyPort.send(cmdPort.sendPort);
 
-  String? activeOverride;
-  bool overrideSet = false;
-  String? l4d2Root;
-  DateTime? lastRootMissAt;
-  L4d2VtfIndex? index;
-  bool hasAssets = false;
+  final states = <String, _GameIndexState>{};
+  SteamLibrary? steam;
 
-  void resetIndex() {
-    l4d2Root = null;
-    lastRootMissAt = null;
-    index = null;
-    hasAssets = false;
-  }
-
-  cmdPort.listen((Object? msg) {
-    if (msg is! (String, int, String, String?)) return;
-    final (op, reqId, map, rootOverride) = msg;
-    if (op != 'decode') return;
-
-    if (!overrideSet || rootOverride != activeOverride) {
-      overrideSet = true;
-      activeOverride = rootOverride;
-      resetIndex();
-    }
-
-    if (index == null) {
-      if (activeOverride != null) {
-        l4d2Root = activeOverride!.isEmpty ? null : activeOverride;
-      } else {
-        final missAt = lastRootMissAt;
-        if (missAt != null && DateTime.now().difference(missAt) < _rootRetryTtl) {
-          replyPort.send((reqId, false, null, 0, 0, null));
-          return;
-        }
-        l4d2Root = _discoverL4d2RootInWorker();
-      }
-
-      if (l4d2Root == null || l4d2Root!.isEmpty) {
-        lastRootMissAt = DateTime.now();
-        hasAssets = false;
-        replyPort.send((reqId, false, null, 0, 0, null));
-        return;
-      }
-
-      try {
-        final built = L4d2VtfIndex.build(l4d2Root!);
-        if (built.isEmpty) {
-          lastRootMissAt = DateTime.now();
-          l4d2Root = null;
-          hasAssets = false;
-          replyPort.send((reqId, false, null, 0, 0, null));
-          return;
-        }
-        index = built;
-        hasAssets = true;
-        lastRootMissAt = null;
-      } on Object {
-        index = null;
-        l4d2Root = null;
-        hasAssets = false;
-        lastRootMissAt = DateTime.now();
-        replyPort.send((reqId, false, null, 0, 0, null));
-        return;
-      }
-    }
-
-    final decoded = index!.decodeMapWithKey(map);
-    if (decoded == null) {
-      replyPort.send((reqId, hasAssets, null, 0, 0, null));
-      return;
-    }
-    final ttd = TransferableTypedData.fromList(<TypedData>[decoded.vtf.rgba]);
-    replyPort.send((reqId, hasAssets, decoded.resolvedKey, decoded.vtf.width, decoded.vtf.height, ttd));
-  });
-}
-
-String? _discoverL4d2RootInWorker() {
-  try {
-    final steam = SteamLibrary(
+  SteamLibrary getSteam() {
+    return steam ??= SteamLibrary(
       const IoLibFs(),
       registry: Platform.isWindows ? WinRegistry() : const NoRegistry(),
       windows: Platform.isWindows,
       home: Platform.environment['HOME'] ?? '',
     );
-    return steam.appInstallDir(550, verifyDir: true);
-  } on Object {
+  }
+
+  List<String> resolveRoots(MapPreviewSpec spec, List<String> candidateDirs, String? rootOverride) {
+    if (rootOverride != null) {
+      return rootOverride.isEmpty ? const <String>[] : <String>[rootOverride];
+    }
+    final out = <String>[];
+    final seen = <String>{};
+    void add(String? dir) {
+      if (dir == null || dir.trim().isEmpty) return;
+      final trimmed = dir.trim();
+      final norm = trimmed.replaceAll(r'\', '/').toLowerCase();
+      if (seen.add(norm)) out.add(trimmed);
+    }
+
+    for (final d in candidateDirs) {
+      add(d);
+    }
+    if (spec.steamAppIds.isNotEmpty) {
+      try {
+        final s = getSteam();
+        for (final appId in spec.steamAppIds) {
+          add(s.appInstallDir(appId, verifyDir: true));
+        }
+      } on Object {
+        // ignore steam discovery failure
+      }
+    }
+    return out;
+  }
+
+  void sendMiss(int reqId, String gameKey, bool hasAssets) {
+    replyPort.send((reqId, gameKey, hasAssets, null, _payloadNone, 0, 0, null));
+  }
+
+  cmdPort.listen((Object? msg) {
+    if (msg is! (String, int, String, String, List<String>, String?)) return;
+    final (op, reqId, gameKey, map, candidateDirs, rootOverride) = msg;
+    if (op != 'decode') return;
+
+    final spec = mapPreviewSpecs[gameKey];
+    if (spec == null) {
+      sendMiss(reqId, gameKey, false);
+      return;
+    }
+
+    final state = states.remove(gameKey) ?? _GameIndexState();
+    while (states.length >= _maxWorkerGameIndexes) {
+      states.remove(states.keys.first);
+    }
+    states[gameKey] = state;
+
+    final reqSig = '${rootOverride ?? ''}\x00${_dirsSignature(candidateDirs)}';
+    if (state.rootSig != reqSig) {
+      state.rootSig = reqSig;
+      state.lastRootMissAt = null;
+      state.provider = null;
+      state.hasAssets = false;
+    }
+
+    if (state.provider == null) {
+      final missAt = state.lastRootMissAt;
+      if (rootOverride == null && missAt != null && DateTime.now().difference(missAt) < _rootRetryTtl) {
+        sendMiss(reqId, gameKey, false);
+        return;
+      }
+
+      final roots = resolveRoots(spec, candidateDirs, rootOverride);
+      if (roots.isEmpty) {
+        state.lastRootMissAt = DateTime.now();
+        state.hasAssets = false;
+        sendMiss(reqId, gameKey, false);
+        return;
+      }
+
+      try {
+        final built = _buildProviderForSpec(spec, roots);
+        if (built == null || built.isEmpty) {
+          state.lastRootMissAt = DateTime.now();
+          state.hasAssets = false;
+          sendMiss(reqId, gameKey, false);
+          return;
+        }
+        state.provider = built;
+        state.hasAssets = true;
+        state.lastRootMissAt = null;
+      } on Object {
+        state.provider = null;
+        state.hasAssets = false;
+        state.lastRootMissAt = DateTime.now();
+        sendMiss(reqId, gameKey, false);
+        return;
+      }
+    }
+
+    final payload = state.provider!.decode(map);
+    if (payload == null) {
+      sendMiss(reqId, gameKey, state.hasAssets);
+      return;
+    }
+    final ttd = TransferableTypedData.fromList(<TypedData>[payload.bytes]);
+    replyPort.send((
+      reqId,
+      gameKey,
+      state.hasAssets,
+      payload.resolvedKey,
+      payload.kind,
+      payload.width,
+      payload.height,
+      ttd,
+    ));
+  });
+}
+
+_WorkerPayload _rgbaPayload(String key, DecodedImage img) {
+  final scaled = downsampleRgba(img, maxEdge: _maxPreviewEdge);
+  return _WorkerPayload(
+    resolvedKey: key,
+    kind: _payloadRgba,
+    width: scaled.width,
+    height: scaled.height,
+    bytes: scaled.rgba,
+  );
+}
+
+_WorkerPayload? _encodedPayload(String key, Uint8List bytes) {
+  final dims = encodedImageDimensions(bytes);
+  if (dims == null || dims.width > _maxEncodedDim || dims.height > _maxEncodedDim) {
     return null;
+  }
+  return _WorkerPayload(
+    resolvedKey: key,
+    kind: _payloadEncoded,
+    width: dims.width,
+    height: dims.height,
+    bytes: bytes,
+  );
+}
+
+_GamePreviewProvider? _buildProviderForSpec(MapPreviewSpec spec, List<String> roots) {
+  switch (spec.kind) {
+    case MapPreviewKind.l4d2:
+      final idx = VpkAssetIndex.build(
+        roots,
+        subdirs: l4d2VpkSubdirs,
+        targets: const <VpkAssetTarget>[
+          VpkAssetTarget(dir: 'materials/vgui/maps', ext: 'vtf'),
+        ],
+        vpkFiles: const <String>['pak01_dir.vpk'],
+        scanAddons: true,
+        addonsSubdir: 'left4dead2',
+      );
+      return _VpkVtfProvider(idx, candidatesOf: l4d2VtfCandidates);
+
+    case MapPreviewKind.l4d1:
+      final idx = VpkAssetIndex.build(
+        roots,
+        subdirs: spec.subdirs,
+        targets: const <VpkAssetTarget>[
+          VpkAssetTarget(dir: 'materials/vgui/maps', ext: 'vtf'),
+        ],
+        vpkFiles: const <String>['pak01_dir.vpk'],
+        scanAddons: true,
+        addonsSubdir: 'left4dead',
+      );
+      return _VpkVtfProvider(
+        idx,
+        candidatesOf: (m) {
+          final norm = normalizePreviewMapName(m);
+          return norm.isEmpty ? const <String>[] : <String>[norm];
+        },
+      );
+
+    case MapPreviewKind.cs2:
+      final idx = VpkAssetIndex.build(
+        roots,
+        subdirs: spec.subdirs,
+        vpkFiles: const <String>['pak01_dir.vpk'],
+        targets: const <VpkAssetTarget>[
+          VpkAssetTarget(dir: 'panorama/images/map_icons/screenshots/360p', ext: 'vtex_c', keyPrefix: '360p/'),
+          VpkAssetTarget(dir: 'panorama/images/map_icons/screenshots/360p', ext: 'png', keyPrefix: '360p_png/'),
+          VpkAssetTarget(dir: 'panorama/images/map_icons/screenshots/720p', ext: 'vtex_c', keyPrefix: '720p/'),
+          VpkAssetTarget(dir: 'panorama/images/map_icons/screenshots/720p', ext: 'png', keyPrefix: '720p_png/'),
+          VpkAssetTarget(dir: 'panorama/images/map_icons/screenshots/1080p', ext: 'vtex_c', keyPrefix: '1080p/'),
+        ],
+      );
+      return _Cs2PreviewProvider(idx);
+
+    case MapPreviewKind.csgo:
+      final idx = VpkAssetIndex.build(
+        roots,
+        subdirs: spec.subdirs,
+        vpkFiles: const <String>['pak01_dir.vpk'],
+        targets: const <VpkAssetTarget>[
+          VpkAssetTarget(dir: 'materials/panorama/images/map_icons/screenshots/360p', ext: 'png', keyPrefix: '360p/'),
+          VpkAssetTarget(dir: 'materials/panorama/images/map_icons/screenshots/720p', ext: 'png', keyPrefix: '720p/'),
+          VpkAssetTarget(dir: 'materials/panorama/images/map_icons/screenshots/1080p', ext: 'png', keyPrefix: '1080p/'),
+        ],
+      );
+      return _VpkEncodedProvider(
+        idx,
+        candidatesOf: (m) {
+          final norm = normalizePreviewMapName(m);
+          if (norm.isEmpty) return const <String>[];
+          return <String>['360p/$norm', '720p/$norm', '1080p/$norm'];
+        },
+      );
+
+    case MapPreviewKind.tf2:
+      final idx = VpkAssetIndex.build(
+        roots,
+        subdirs: spec.subdirs,
+        vpkFiles: const <String>['tf2_textures_dir.vpk', 'tf2_misc_dir.vpk'],
+        scanCustom: true,
+        scanDownload: true,
+        targets: const <VpkAssetTarget>[
+          VpkAssetTarget(dir: 'materials/vgui/maps', ext: 'vtf'),
+        ],
+      );
+      return _VpkVtfProvider(
+        idx,
+        candidatesOf: (m) {
+          final norm = normalizePreviewMapName(m);
+          if (norm.isEmpty) return const <String>[];
+          return <String>['menu_photos_$norm', 'menu_thumb_$norm', norm];
+        },
+      );
+
+    case MapPreviewKind.dods:
+      final idx = VpkAssetIndex.build(
+        roots,
+        subdirs: spec.subdirs,
+        vpkFiles: const <String>['dod_pak_dir.vpk'],
+        scanCustom: true,
+        scanDownload: true,
+        targets: const <VpkAssetTarget>[
+          VpkAssetTarget(dir: 'materials/overviews', ext: 'vtf', keyPrefix: 'overviews/'),
+          VpkAssetTarget(dir: 'materials/vgui/maps', ext: 'vtf', keyPrefix: 'vgui/'),
+        ],
+      );
+      return _VpkVtfProvider(
+        idx,
+        candidatesOf: (m) {
+          final norm = normalizePreviewMapName(m);
+          if (norm.isEmpty) return const <String>[];
+          return <String>['overviews/$norm', 'vgui/menu_thumb_$norm', 'vgui/$norm'];
+        },
+      );
+
+    case MapPreviewKind.css:
+      final idx = VpkAssetIndex.build(
+        roots,
+        subdirs: spec.subdirs,
+        vpkFiles: const <String>['cstrike_pak_dir.vpk'],
+        scanCustom: true,
+        scanDownload: true,
+        targets: const <VpkAssetTarget>[
+          VpkAssetTarget(dir: 'materials/overviews', ext: 'vtf'),
+        ],
+      );
+      return _VpkVtfProvider(
+        idx,
+        candidatesOf: (m) {
+          final norm = normalizePreviewMapName(m);
+          return norm.isEmpty ? const <String>[] : <String>[norm];
+        },
+      );
+
+    case MapPreviewKind.gmod:
+      final idx = VpkAssetIndex.build(
+        roots,
+        subdirs: spec.subdirs,
+        targets: const <VpkAssetTarget>[
+          VpkAssetTarget(dir: 'maps/thumb', ext: 'png', keyPrefix: 'png/'),
+          VpkAssetTarget(dir: 'maps/thumb', ext: 'jpg', keyPrefix: 'jpg/'),
+        ],
+      );
+      return _VpkEncodedProvider(
+        idx,
+        candidatesOf: (m) {
+          final norm = normalizePreviewMapName(m);
+          if (norm.isEmpty) return const <String>[];
+          return <String>['png/$norm', 'jpg/$norm'];
+        },
+      );
+
+    case MapPreviewKind.pk3:
+    case MapPreviewKind.iwd:
+      final idx = Pk3LevelshotIndex.build(
+        roots,
+        subdirs: spec.subdirs,
+        prefixes: spec.pk3Prefixes,
+        iwdMode: spec.kind == MapPreviewKind.iwd,
+        tryCcSuffix: spec.tryCcSuffix,
+      );
+      return _Pk3PreviewProvider(idx);
+
+    case MapPreviewKind.bf2:
+      final idx = Bf2LevelshotIndex.build(roots, preferredModSubdirs: spec.subdirs);
+      return _Bf2PreviewProvider(idx);
+  }
+}
+
+final class _VpkVtfProvider implements _GamePreviewProvider {
+  _VpkVtfProvider(this._index, {required this.candidatesOf});
+
+  final VpkAssetIndex _index;
+  final List<String> Function(String rawMap) candidatesOf;
+
+  @override
+  bool get isEmpty => _index.isEmpty;
+
+  @override
+  _WorkerPayload? decode(String rawMap) {
+    for (final candidate in candidatesOf(rawMap)) {
+      for (final src in _index.sourcesFor(candidate)) {
+        final bytes = src.read();
+        if (bytes == null || bytes.isEmpty) continue;
+        final vtf = decodeVtf(bytes);
+        if (vtf != null) {
+          return _rgbaPayload(
+            candidate,
+            DecodedImage(width: vtf.width, height: vtf.height, rgba: vtf.rgba),
+          );
+        }
+      }
+    }
+    return null;
+  }
+}
+
+final class _VpkEncodedProvider implements _GamePreviewProvider {
+  _VpkEncodedProvider(this._index, {required this.candidatesOf});
+
+  final VpkAssetIndex _index;
+  final List<String> Function(String rawMap) candidatesOf;
+
+  @override
+  bool get isEmpty => _index.isEmpty;
+
+  @override
+  _WorkerPayload? decode(String rawMap) {
+    for (final candidate in candidatesOf(rawMap)) {
+      for (final src in _index.sourcesFor(candidate)) {
+        final bytes = src.read();
+        if (bytes == null || bytes.isEmpty) continue;
+        final payload = _encodedPayload(candidate, bytes);
+        if (payload != null) return payload;
+      }
+    }
+    return null;
+  }
+}
+
+final class _Cs2PreviewProvider implements _GamePreviewProvider {
+  _Cs2PreviewProvider(this._index);
+
+  final VpkAssetIndex _index;
+
+  @override
+  bool get isEmpty => _index.isEmpty;
+
+  @override
+  _WorkerPayload? decode(String rawMap) {
+    final norm = normalizePreviewMapName(rawMap);
+    if (norm.isEmpty) return null;
+    final candidates = <String>[
+      '360p/${norm}_png',
+      '360p_png/$norm',
+      '360p/${norm}_1_png',
+      '360p/${norm}_0_png',
+      '720p/${norm}_png',
+      '720p_png/$norm',
+      '720p/${norm}_1_png',
+      '720p/${norm}_0_png',
+      '1080p/${norm}_png',
+      '1080p/${norm}_1_png',
+    ];
+    for (final candidate in candidates) {
+      for (final src in _index.sourcesFor(candidate)) {
+        final bytes = src.read();
+        if (bytes == null || bytes.isEmpty) continue;
+        final png = src.ext == 'vtex_c' ? extractPngFromVtexC(bytes, maxDimension: _maxEncodedDim) : bytes;
+        if (png == null) continue;
+        final payload = _encodedPayload(candidate, png);
+        if (payload != null) return payload;
+      }
+    }
+    return null;
+  }
+}
+
+final class _Pk3PreviewProvider implements _GamePreviewProvider {
+  _Pk3PreviewProvider(this._index);
+
+  final Pk3LevelshotIndex _index;
+
+  @override
+  bool get isEmpty => _index.isEmpty;
+
+  @override
+  _WorkerPayload? decode(String rawMap) {
+    final norm = normalizePreviewMapName(rawMap);
+    if (norm.isEmpty) return null;
+    for (final (key, src) in _index.candidatesFor(norm)) {
+      final bytes = src.read();
+      if (bytes == null || bytes.isEmpty) continue;
+      switch (src.format) {
+        case Pk3AssetFormat.jpg:
+        case Pk3AssetFormat.png:
+          final payload = _encodedPayload(key, bytes);
+          if (payload != null) return payload;
+        case Pk3AssetFormat.tga:
+          final img = decodeTga(bytes);
+          if (img != null) return _rgbaPayload(key, img);
+        case Pk3AssetFormat.dds:
+          final img = decodeDds(bytes);
+          if (img != null) return _rgbaPayload(key, img);
+        case Pk3AssetFormat.iwi:
+          final img = decodeIwi(bytes);
+          if (img != null) return _rgbaPayload(key, img);
+      }
+    }
+    return null;
+  }
+}
+
+final class _Bf2PreviewProvider implements _GamePreviewProvider {
+  _Bf2PreviewProvider(this._index);
+
+  final Bf2LevelshotIndex _index;
+
+  @override
+  bool get isEmpty => _index.isEmpty;
+
+  @override
+  _WorkerPayload? decode(String rawMap) {
+    final norm = normalizePreviewMapName(rawMap);
+    if (norm.isEmpty) return null;
+    final bytes = _index.readPng(norm);
+    if (bytes == null || bytes.isEmpty) return null;
+    return _encodedPayload('bf2/$norm', bytes);
   }
 }

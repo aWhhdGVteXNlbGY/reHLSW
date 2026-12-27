@@ -581,6 +581,7 @@ class DetailsBand extends StatelessWidget {
     required this.onCollapse,
     this.onJoin,
     this.rcon,
+    this.gameDirs,
   });
 
   final DetailsController controller;
@@ -595,6 +596,9 @@ class DetailsBand extends StatelessWidget {
 
   /// Optional explicit [RconController] (defaults to active controller for the selected server).
   final RconController? rcon;
+
+  /// Optional resolver returning configured local install directories for a game key.
+  final List<String> Function(String gameKey)? gameDirs;
 
   @override
   Widget build(BuildContext context) {
@@ -664,6 +668,7 @@ class DetailsBand extends StatelessWidget {
                     ui: ui,
                     onJoin: onJoin,
                     rcon: rcon,
+                    gameDirs: gameDirs,
                     header: FitFirst(key: ValueKey<Object>((live, Lang.changes.value)), wide: header(), narrow: header(iconOnly: true)),
                   ),
                 ),
@@ -699,7 +704,7 @@ String bandGameText(Catalog c, GameDef? d, String game, String mod, String mode,
 }
 
 class DetailsBody extends StatefulWidget {
-  const DetailsBody({super.key, required this.controller, required this.ui, this.onJoin, this.rcon, this.header});
+  const DetailsBody({super.key, required this.controller, required this.ui, this.onJoin, this.rcon, this.gameDirs, this.header});
 
   final DetailsController controller;
   final UiSettings ui;
@@ -709,6 +714,9 @@ class DetailsBody extends StatefulWidget {
 
   /// Optional explicit [RconController] for inline CVAR editing and RCON players fallback.
   final RconController? rcon;
+
+  /// Optional resolver returning configured local install directories for a game key.
+  final List<String> Function(String gameKey)? gameDirs;
 
   /// The band's header over the info column: never wider than it, so it ends before the Players panel.
   final Widget? header;
@@ -725,12 +733,19 @@ class _BodyState extends State<DetailsBody> {
   ui.Image? _previewImage;
   String _previewKey = '';
   int _previewGen = 0;
+  bool _previewLoading = false;
   bool _canFitMap = false;
   bool _mapSyncScheduled = false;
   String _pendingMapGame = '';
   String _pendingMapName = '';
 
   UiSettings get _ui => widget.ui;
+
+  String _previewGameId() {
+    final d = widget.controller.game;
+    if (d != null && d.key.isNotEmpty) return d.key;
+    return widget.controller.row?.rec.game ?? '';
+  }
 
   @override
   void initState() {
@@ -756,12 +771,12 @@ class _BodyState extends State<DetailsBody> {
     if (!mounted) return;
     final rec = widget.controller.row?.rec;
     if (rec == null || !_canFitMap || !_ui.mapPreviewPanel) {
-      if (_previewKey.isNotEmpty || _previewImage != null) {
+      if (_previewKey.isNotEmpty || _previewImage != null || _previewLoading) {
         _syncMapPreview('', '');
       }
       return;
     }
-    _syncMapPreview(rec.game, rec.map);
+    _syncMapPreview(_previewGameId(), rec.map);
   }
 
   void _setPreviewImage(ui.Image? next) {
@@ -794,34 +809,54 @@ class _BodyState extends State<DetailsBody> {
     _previewKey = key;
     final gen = ++_previewGen;
     if (!eligible) {
-      if (_previewImage != null) {
-        setState(() => _setPreviewImage(null));
+      if (_previewImage != null || _previewLoading) {
+        setState(() {
+          _previewLoading = false;
+          _setPreviewImage(null);
+        });
       }
       return;
     }
     final hit = MapPreviewLoader.cached(game, map);
     if (hit != null) {
-      setState(() => _setPreviewImage(hit));
+      setState(() {
+        _previewLoading = false;
+        _setPreviewImage(hit);
+      });
       return;
     }
-    if (_previewImage != null) {
-      setState(() => _setPreviewImage(null));
+    final keepLoadingSlot = MapPreviewLoader.hasLocalAssets(game);
+    if (_previewImage != null || _previewLoading != keepLoadingSlot) {
+      setState(() {
+        _previewLoading = keepLoadingSlot;
+        _setPreviewImage(null);
+      });
     }
+    final canonical = normalizeMapPreviewGameKey(game) ?? game;
+    final dirs = widget.gameDirs?.call(canonical) ?? const <String>[];
     unawaited(
-      MapPreviewLoader.load(game, map).then(
+      MapPreviewLoader.load(game, map, candidateDirs: dirs).then(
         (img) {
           if (!mounted || gen != _previewGen) {
             img?.dispose();
             return;
           }
           if (img != null) {
-            setState(() => _setPreviewImage(img));
-          } else if (MapPreviewLoader.hasLocalAssets(game)) {
-            setState(() {});
+            setState(() {
+              _previewLoading = false;
+              _setPreviewImage(img);
+            });
+          } else if (_previewLoading || _previewImage != null) {
+            setState(() {
+              _previewLoading = false;
+              _setPreviewImage(null);
+            });
           }
         },
         onError: (Object _) {
-          // ignore transient preview decode errors
+          if (mounted && gen == _previewGen && _previewLoading) {
+            setState(() => _previewLoading = false);
+          }
         },
       ),
     );
@@ -937,7 +972,7 @@ class _BodyState extends State<DetailsBody> {
 
   void _panelMenu(Offset at) {
     final p = _ui.playersPanel, cv = _ui.cvarsPanel, mp = _ui.mapPreviewPanel;
-    final game = widget.controller.row?.rec.game ?? '';
+    final game = _previewGameId();
     final showMapToggle = hostHasGames && MapPreviewLoader.supportsGame(game);
     showMenuAt(context, at, <MenuEntry>[
       MenuEntry('Players', key: const ValueKey<String>('panel:Players'), checked: p, enabled: !p || cv, onTap: () => _ui.setPlayersPanel(!p)),
@@ -1393,9 +1428,10 @@ class _BodyState extends State<DetailsBody> {
         final mapPreviewMin = lx(200);
         final mapPreviewDesign = lx(212);
         final mapPreviewMax = lx(256);
-        final mapSupported = hostHasGames && _ui.mapPreviewPanel && f.map.isNotEmpty && MapPreviewLoader.supportsGame(f.game);
+        final previewGame = (d != null && d.key.isNotEmpty) ? d.key : f.game;
+        final mapSupported = hostHasGames && _ui.mapPreviewPanel && f.map.isNotEmpty && MapPreviewLoader.supportsGame(previewGame);
         final previewImg = mapSupported ? _previewImage : null;
-        final wantMapSlot = mapSupported && (previewImg != null || MapPreviewLoader.hasLocalAssets(f.game));
+        final wantMapSlot = mapSupported && (previewImg != null || _previewLoading);
         final probeCols = mapSupported && !wantMapSlot
             ? bandColumns(
                 w,
@@ -1436,7 +1472,7 @@ class _BodyState extends State<DetailsBody> {
           infoMax: bandGraphWidth(double.infinity),
         );
         final canFitMap = mapSupported && (wantMapSlot ? cols.mapPreview > 2 : (probeCols?.mapPreview ?? 0) > 2);
-        _scheduleMapPreviewSync(f.game, f.map, canFit: canFitMap);
+        _scheduleMapPreviewSync(previewGame, f.map, canFit: canFitMap);
         final activeCvarsMin = cols.mapPreview > 0 ? math.min(cvarsMin, lx(180)) : cvarsMin;
         final activeParts = 1 + (showP ? 1 : 0) + (showC ? 1 : 0) + (cols.mapPreview > 0 ? 1 : 0);
         final activeAvail = w - gap * (activeParts - 1);
@@ -1490,7 +1526,7 @@ class _BodyState extends State<DetailsBody> {
             ),
           ),
         );
-        final mapInfo = wantMapSlot && cols.mapPreview > 2 && isL4d2GameName(f.game) ? l4d2MapInfo(f.map) : null;
+        final mapInfo = wantMapSlot && cols.mapPreview > 2 && isL4d2GameName(previewGame) ? l4d2MapInfo(f.map) : null;
         final mapInnerW = math.max(0.0, cols.mapPreview - 2);
         final mapWellH = wantMapSlot && cols.mapPreview > 2
             ? math.min(

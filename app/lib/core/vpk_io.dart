@@ -1,4 +1,4 @@
-/// Desktop VPK v1/v2 reader and lazy L4D2 `materials/vgui/maps/*.vtf` index.
+/// Desktop VPK v1/v2 reader and lazy Source / Source 2 map preview asset indexes.
 library;
 
 import 'dart:io';
@@ -10,10 +10,10 @@ import 'package:rehlsw_core/rehlsw_core.dart' show DecodedVtf, decodeVtf, l4d2Vt
 const int _vpkSignature = 0x55AA1234;
 const int _vpkInlineArchive = 0x7FFF;
 const int _vpkTerminator = 0xFFFF;
-const int _maxVtfBytes = 6 * 1024 * 1024;
+const int _maxVpkAssetBytes = 8 * 1024 * 1024;
 const int _maxTreeBytes = 32 * 1024 * 1024;
 const int _maxAddonVpks = 200;
-const int _maxIndexedEntries = 4096;
+const int _maxIndexedEntries = 8192;
 const int _maxSourcesPerKey = 8;
 
 /// Mount priority order matching Left 4 Dead 2's `gameinfo.txt` (highest priority first).
@@ -27,13 +27,18 @@ const List<String> l4d2VpkSubdirs = <String>[
 
 final RegExp _vpkChunkSuffixRx = RegExp(r'_\d{3}\.vpk$', caseSensitive: false);
 
-abstract final class _VtfSource {
+/// One readable map preview asset source (either loose on disk or inside a VPK v1/v2 archive).
+abstract final class VpkAssetSource {
+  String get ext;
   Uint8List? read();
 }
 
-final class _LooseVtfSource implements _VtfSource {
-  const _LooseVtfSource(this.path);
+final class _LooseVpkAssetSource implements VpkAssetSource {
+  const _LooseVpkAssetSource(this.path, this.ext);
+
   final String path;
+  @override
+  final String ext;
 
   @override
   Uint8List? read() {
@@ -41,7 +46,7 @@ final class _LooseVtfSource implements _VtfSource {
     try {
       raf = File(path).openSync();
       final len = raf.lengthSync();
-      if (len <= 0 || len > _maxVtfBytes) return null;
+      if (len <= 0 || len > _maxVpkAssetBytes) return null;
       final out = raf.readSync(len);
       return out.isEmpty ? null : out;
     } on FileSystemException {
@@ -56,8 +61,9 @@ final class _LooseVtfSource implements _VtfSource {
   }
 }
 
-final class _VpkVtfSource implements _VtfSource {
-  const _VpkVtfSource({
+final class _ArchiveVpkAssetSource implements VpkAssetSource {
+  const _ArchiveVpkAssetSource({
+    required this.ext,
     required this.dirPath,
     required this.dirVpkPath,
     required this.archivePrefix,
@@ -70,6 +76,8 @@ final class _VpkVtfSource implements _VtfSource {
     required this.preloadLength,
   });
 
+  @override
+  final String ext;
   final String dirPath;
   final String dirVpkPath;
   final String archivePrefix;
@@ -84,7 +92,7 @@ final class _VpkVtfSource implements _VtfSource {
   @override
   Uint8List? read() {
     final total = preloadLength + entryLength;
-    if (total <= 0 || total > _maxVtfBytes) return null;
+    if (total <= 0 || total > _maxVpkAssetBytes) return null;
 
     Uint8List? preload;
     RandomAccessFile? dirRaf;
@@ -146,71 +154,187 @@ final class _VpkVtfSource implements _VtfSource {
   }
 }
 
-/// Lightweight index of `materials/vgui/maps/*.vtf` across loose files, `pak01_dir.vpk`, and addon VPKs.
-class L4d2VtfIndex {
-  L4d2VtfIndex._(this._entries);
+/// Directory + extension target for [VpkAssetIndex].
+class VpkAssetTarget {
+  const VpkAssetTarget({
+    required this.dir,
+    required this.ext,
+    this.keyPrefix = '',
+  });
 
-  final Map<String, List<_VtfSource>> _entries;
+  /// Normalized forward-slash directory path inside the VPK or loose tree (e.g. `materials/overviews`).
+  final String dir;
+
+  /// Lowercase extension without leading dot (e.g. `vtf`, `vtex_c`, `png`).
+  final String ext;
+
+  /// Optional prefix prepended to the indexed stem key (e.g. `360p/` or `overviews/`).
+  final String keyPrefix;
+}
+
+/// General lightweight index of map preview assets across loose directories and VPK v1/v2 archives.
+class VpkAssetIndex {
+  VpkAssetIndex._(this._entries);
+
+  final Map<String, List<VpkAssetSource>> _entries;
 
   bool get isEmpty => _entries.isEmpty;
   int get length => _entries.length;
 
-  /// Scans [l4d2Root] once and builds an index of all map preview VTFs without loading archive bodies or preload bytes.
-  static L4d2VtfIndex build(String l4d2Root) {
-    final entries = <String, List<_VtfSource>>{};
-    if (l4d2Root.isEmpty || !Directory(l4d2Root).existsSync()) {
-      return L4d2VtfIndex._(entries);
-    }
+  /// Returns all indexed sources for [key] in mount priority order.
+  List<VpkAssetSource> sourcesFor(String key) => _entries[key] ?? const <VpkAssetSource>[];
+
+  /// Scans [roots] and builds an index for all [targets] without loading archive payloads into memory.
+  static VpkAssetIndex build(
+    List<String> roots, {
+    required List<String> subdirs,
+    required List<VpkAssetTarget> targets,
+    List<String> vpkFiles = const <String>[],
+    bool scanAddons = false,
+    bool scanCustom = false,
+    bool scanDownload = false,
+    String addonsSubdir = '',
+  }) {
+    final entries = <String, List<VpkAssetSource>>{};
+    final compiled = <_CompiledTarget>[
+      for (final t in targets) _CompiledTarget.from(t),
+    ];
+    if (compiled.isEmpty) return VpkAssetIndex._(entries);
+
     var totalSources = 0;
-    bool addSource(String key, _VtfSource src) {
+    final seenContentDirs = <String>{};
+
+    bool addSource(String key, VpkAssetSource src) {
       if (totalSources >= _maxIndexedEntries) return false;
       final list = entries[key];
       if (list != null) {
         if (list.length >= _maxSourcesPerKey) return true;
         list.add(src);
       } else {
-        entries[key] = <_VtfSource>[src];
+        entries[key] = <VpkAssetSource>[src];
       }
       totalSources++;
       return true;
     }
 
-    String? baseL4d2Dir;
-    for (final sub in l4d2VpkSubdirs) {
-      final subDir = _findChildDir(l4d2Root, sub);
-      if (subDir == null) continue;
-      if (sub == 'left4dead2') baseL4d2Dir = subDir;
-      final mapsDir = _findNestedDir(subDir, const <String>['materials', 'vgui', 'maps']);
-      if (mapsDir != null) {
-        _indexLooseDir(mapsDir, addSource);
-      }
-      final vpk = _findChildFile(subDir, 'pak01_dir.vpk');
-      if (vpk != null) {
-        _indexVpkDir(subDir, vpk, addSource);
+    void indexLooseForBase(String baseDir) {
+      for (final ct in compiled) {
+        if (totalSources >= _maxIndexedEntries) return;
+        final dirPath = _findNestedDir(baseDir, ct.dirSegments);
+        if (dirPath == null) continue;
+        _indexLooseDirForTarget(dirPath, ct, addSource);
       }
     }
 
-    if (baseL4d2Dir != null && totalSources < _maxIndexedEntries) {
-      final addonsDir = _findChildDir(baseL4d2Dir, 'addons');
-      if (addonsDir != null) {
-        var addonCount = 0;
-        addonCount = _indexAddonVpkDir(addonsDir, addSource, addonCount);
-        final workshopDir = _findChildDir(addonsDir, 'workshop');
-        if (workshopDir != null && addonCount < _maxAddonVpks) {
-          _indexAddonVpkDir(workshopDir, addSource, addonCount);
+    void scanContentDir(String contentDir, {required bool allowAddons}) {
+      final norm = contentDir.replaceAll(r'\', '/').toLowerCase();
+      if (!seenContentDirs.add(norm)) return;
+      if (!Directory(contentDir).existsSync()) return;
+
+      // Custom mods and downloaded server assets take priority over base VPKs.
+      if (scanCustom) {
+        final customDir = _findChildDir(contentDir, 'custom');
+        if (customDir != null) {
+          var customVpks = 0;
+          try {
+            final children = Directory(customDir).listSync(followLinks: false);
+            children.sort((a, b) => _baseNameOf(a.path).toLowerCase().compareTo(_baseNameOf(b.path).toLowerCase()));
+            for (final entity in children) {
+              if (totalSources >= _maxIndexedEntries) break;
+              if (entity is Directory) {
+                indexLooseForBase(entity.path);
+              } else if (entity is File && customVpks < _maxAddonVpks) {
+                final name = _baseNameOf(entity.path).toLowerCase();
+                if (name.endsWith('.vpk') && !_vpkChunkSuffixRx.hasMatch(name)) {
+                  customVpks++;
+                  _indexVpkTargets(customDir, entity.path, compiled, addSource);
+                }
+              }
+            }
+          } on FileSystemException {
+            // ignore unreadable custom dir
+          }
+        }
+      }
+
+      if (scanDownload) {
+        final dlDir = _findChildDir(contentDir, 'download');
+        if (dlDir != null) {
+          indexLooseForBase(dlDir);
+        }
+      }
+
+      indexLooseForBase(contentDir);
+
+      for (final vpkName in vpkFiles) {
+        if (totalSources >= _maxIndexedEntries) break;
+        final vpkPath = _findChildFile(contentDir, vpkName);
+        if (vpkPath != null) {
+          _indexVpkTargets(contentDir, vpkPath, compiled, addSource);
+        }
+      }
+
+      if (allowAddons && scanAddons && totalSources < _maxIndexedEntries) {
+        final addonsDir = _findChildDir(contentDir, 'addons');
+        if (addonsDir != null) {
+          var addonCount = 0;
+          addonCount = _indexAddonVpkDirTargets(addonsDir, compiled, addSource, addonCount);
+          final workshopDir = _findChildDir(addonsDir, 'workshop');
+          if (workshopDir != null && addonCount < _maxAddonVpks) {
+            _indexAddonVpkDirTargets(workshopDir, compiled, addSource, addonCount);
+          }
         }
       }
     }
 
-    return L4d2VtfIndex._(entries);
+    for (final root in roots) {
+      if (root.isEmpty || !Directory(root).existsSync()) continue;
+      for (final sub in subdirs) {
+        final segs = sub.split('/').where((s) => s.isNotEmpty).toList();
+        final subDir = segs.isEmpty ? root : _findNestedDir(root, segs);
+        if (subDir == null) continue;
+        final allowAddons = addonsSubdir.isEmpty || sub.toLowerCase() == addonsSubdir.toLowerCase();
+        scanContentDir(subDir, allowAddons: allowAddons);
+      }
+      // Also allow a root that already points directly to the game's content subdir (e.g. `dod/` or `game/csgo/`).
+      scanContentDir(root, allowAddons: true);
+    }
+
+    return VpkAssetIndex._(entries);
+  }
+}
+
+/// Lightweight index of `materials/vgui/maps/*.vtf` across loose files, `pak01_dir.vpk`, and addon VPKs for L4D2.
+class L4d2VtfIndex {
+  L4d2VtfIndex._(this._inner);
+
+  final VpkAssetIndex _inner;
+
+  bool get isEmpty => _inner.isEmpty;
+  int get length => _inner.length;
+
+  /// Scans [l4d2Root] once and builds an index of all map preview VTFs without loading archive bodies or preload bytes.
+  static L4d2VtfIndex build(String l4d2Root) {
+    if (l4d2Root.isEmpty || !Directory(l4d2Root).existsSync()) {
+      return L4d2VtfIndex._(VpkAssetIndex._(const <String, List<VpkAssetSource>>{}));
+    }
+    final inner = VpkAssetIndex.build(
+      <String>[l4d2Root],
+      subdirs: l4d2VpkSubdirs,
+      targets: const <VpkAssetTarget>[
+        VpkAssetTarget(dir: 'materials/vgui/maps', ext: 'vtf'),
+      ],
+      vpkFiles: const <String>['pak01_dir.vpk'],
+      scanAddons: true,
+      addonsSubdir: 'left4dead2',
+    );
+    return L4d2VtfIndex._(inner);
   }
 
   /// Reads raw VTF bytes for [mapName] using [l4d2VtfCandidates] fallback order.
   Uint8List? readVtfBytes(String mapName) {
     for (final candidate in l4d2VtfCandidates(mapName)) {
-      final sources = _entries[candidate];
-      if (sources == null) continue;
-      for (final src in sources) {
+      for (final src in _inner.sourcesFor(candidate)) {
         final bytes = src.read();
         if (bytes != null && bytes.isNotEmpty) return bytes;
       }
@@ -222,9 +346,7 @@ class L4d2VtfIndex {
   /// Falls through lower-priority sources if a higher-priority file or archive is corrupt or unreadable.
   ({String resolvedKey, DecodedVtf vtf})? decodeMapWithKey(String mapName) {
     for (final candidate in l4d2VtfCandidates(mapName)) {
-      final sources = _entries[candidate];
-      if (sources == null) continue;
-      for (final src in sources) {
+      for (final src in _inner.sourcesFor(candidate)) {
         final bytes = src.read();
         if (bytes == null || bytes.isEmpty) continue;
         final decoded = decodeVtf(bytes);
@@ -240,9 +362,72 @@ class L4d2VtfIndex {
   DecodedVtf? decodeMap(String mapName) => decodeMapWithKey(mapName)?.vtf;
 }
 
+final class _CompiledTarget {
+  _CompiledTarget({
+    required this.dirBytes,
+    required this.dirSegments,
+    required this.extBytes,
+    required this.ext,
+    required this.dotExt,
+    required this.keyPrefix,
+  });
+
+  factory _CompiledTarget.from(VpkAssetTarget t) {
+    var d = t.dir.trim().replaceAll(r'\', '/').toLowerCase();
+    while (d.startsWith('/')) {
+      d = d.substring(1);
+    }
+    while (d.endsWith('/')) {
+      d = d.substring(0, d.length - 1);
+    }
+    final e = t.ext.trim().toLowerCase();
+    return _CompiledTarget(
+      dirBytes: Uint8List.fromList(d.codeUnits),
+      dirSegments: d.split('/').where((s) => s.isNotEmpty).toList(),
+      extBytes: Uint8List.fromList(e.codeUnits),
+      ext: e,
+      dotExt: '.$e',
+      keyPrefix: t.keyPrefix.toLowerCase(),
+    );
+  }
+
+  final Uint8List dirBytes;
+  final List<String> dirSegments;
+  final Uint8List extBytes;
+  final String ext;
+  final String dotExt;
+  final String keyPrefix;
+
+  bool matchesExt(Uint8List buf, int start, int end) {
+    if (end - start != extBytes.length) return false;
+    for (var i = 0; i < extBytes.length; i++) {
+      if (_asciiLower(buf[start + i]) != extBytes[i]) return false;
+    }
+    return true;
+  }
+
+  bool matchesDir(Uint8List buf, int start, int end) {
+    var s = start;
+    var e = end;
+    while (s < e && (buf[s] == 0x2F || buf[s] == 0x5C)) {
+      s++;
+    }
+    while (e > s && (buf[e - 1] == 0x2F || buf[e - 1] == 0x5C)) {
+      e--;
+    }
+    if (e - s != dirBytes.length) return false;
+    for (var i = 0; i < dirBytes.length; i++) {
+      var ch = _asciiLower(buf[s + i]);
+      if (ch == 0x5C) ch = 0x2F;
+      if (ch != dirBytes[i]) return false;
+    }
+    return true;
+  }
+}
+
 String _baseNameOf(String path) {
   final slash = path.lastIndexOf('/');
-  final bslash = path.lastIndexOf('\\');
+  final bslash = path.lastIndexOf(r'\');
   final cut = slash > bslash ? slash : bslash;
   return cut >= 0 ? path.substring(cut + 1) : path;
 }
@@ -289,9 +474,10 @@ String? _findChildFile(String parent, String targetName) {
   return null;
 }
 
-int _indexAddonVpkDir(
+int _indexAddonVpkDirTargets(
   String dirPath,
-  bool Function(String key, _VtfSource src) addSource,
+  List<_CompiledTarget> targets,
+  bool Function(String key, VpkAssetSource src) addSource,
   int countSoFar,
 ) {
   if (countSoFar >= _maxAddonVpks) return countSoFar;
@@ -311,21 +497,27 @@ int _indexAddonVpkDir(
   for (final vpk in vpks) {
     if (count >= _maxAddonVpks) break;
     count++;
-    _indexVpkDir(dirPath, vpk, addSource);
+    _indexVpkTargets(dirPath, vpk, targets, addSource);
   }
   return count;
 }
 
-void _indexLooseDir(String mapsDir, bool Function(String key, _VtfSource src) addSource) {
-  final dir = Directory(mapsDir);
+void _indexLooseDirForTarget(
+  String dirPath,
+  _CompiledTarget target,
+  bool Function(String key, VpkAssetSource src) addSource,
+) {
+  final dir = Directory(dirPath);
   if (!dir.existsSync()) return;
   try {
     for (final entity in dir.listSync(followLinks: false)) {
       if (entity is! File) continue;
       final name = _baseNameOf(entity.path).toLowerCase();
-      if (!name.endsWith('.vtf') || name.length <= 4) continue;
-      final base = name.substring(0, name.length - 4);
-      if (!addSource(base, _LooseVtfSource(entity.path))) return;
+      if (!name.endsWith(target.dotExt) || name.length <= target.dotExt.length) continue;
+      final stem = name.substring(0, name.length - target.dotExt.length);
+      if (!addSource('${target.keyPrefix}$stem', _LooseVpkAssetSource(entity.path, target.ext))) {
+        return;
+      }
     }
   } on FileSystemException {
     // ignore unreadable loose directory
@@ -334,46 +526,10 @@ void _indexLooseDir(String mapsDir, bool Function(String key, _VtfSource src) ad
 
 int _u16le(Uint8List b, int o) => b[o] | (b[o + 1] << 8);
 
-int _u32le(Uint8List b, int o) => b[o] | (b[o + 1] << 8) | (b[o + 2] << 16) | (b[o + 3] << 24);
+int _u32le(Uint8List b, int o) =>
+    b[o] | (b[o + 1] << 8) | (b[o + 2] << 16) | (b[o + 3] << 24);
 
 int _asciiLower(int c) => (c >= 0x41 && c <= 0x5A) ? (c | 0x20) : c;
-
-// "materials/vgui/maps" ASCII code units
-const List<int> _vguiMapsPath = <int>[
-  0x6D, 0x61, 0x74, 0x65, 0x72, 0x69, 0x61, 0x6C, 0x73, 0x2F,
-  0x76, 0x67, 0x75, 0x69, 0x2F,
-  0x6D, 0x61, 0x70, 0x73,
-];
-
-// "vtf" ASCII code units
-const List<int> _vtfExt = <int>[0x76, 0x74, 0x66];
-
-bool _matchesVtfExt(Uint8List buf, int start, int end) {
-  if (end - start != 3) return false;
-  return _asciiLower(buf[start]) == _vtfExt[0] &&
-      _asciiLower(buf[start + 1]) == _vtfExt[1] &&
-      _asciiLower(buf[start + 2]) == _vtfExt[2];
-}
-
-/// Zero-alloc comparison of a VPK directory path against `materials/vgui/maps`, normalizing `\` and `/`
-/// and ignoring optional leading/trailing slashes.
-bool _matchesVguiMapsDir(Uint8List buf, int start, int end) {
-  var s = start;
-  var e = end;
-  while (s < e && (buf[s] == 0x2F || buf[s] == 0x5C)) {
-    s++;
-  }
-  while (e > s && (buf[e - 1] == 0x2F || buf[e - 1] == 0x5C)) {
-    e--;
-  }
-  if (e - s != _vguiMapsPath.length) return false;
-  for (var i = 0; i < _vguiMapsPath.length; i++) {
-    var ch = _asciiLower(buf[s + i]);
-    if (ch == 0x5C) ch = 0x2F;
-    if (ch != _vguiMapsPath[i]) return false;
-  }
-  return true;
-}
 
 String _archivePrefixOf(String vpkPath) {
   final base = _baseNameOf(vpkPath);
@@ -383,10 +539,11 @@ String _archivePrefixOf(String vpkPath) {
   return '';
 }
 
-void _indexVpkDir(
+void _indexVpkTargets(
   String subDir,
   String vpkPath,
-  bool Function(String key, _VtfSource src) addSource,
+  List<_CompiledTarget> targets,
+  bool Function(String key, VpkAssetSource src) addSource,
 ) {
   RandomAccessFile? raf;
   try {
@@ -404,7 +561,7 @@ void _indexVpkDir(
       return;
     }
     final dataStart = headerLen + treeSize;
-    int dataEnd = fileLen;
+    var dataEnd = fileLen;
     if (ver == 2) {
       final hdr2 = raf.readSync(16);
       if (hdr2.length < 16) return;
@@ -419,7 +576,6 @@ void _indexVpkDir(
     final archivePrefix = _archivePrefixOf(vpkPath);
 
     var pos = 0;
-    // Returns (start, end) of next null-terminated C-string without allocating a Dart String, or null on EOF/error.
     (int, int)? skipCStr() {
       if (pos >= tree.length) return null;
       final start = pos;
@@ -428,18 +584,33 @@ void _indexVpkDir(
       }
       if (pos >= tree.length) return null;
       final end = pos;
-      pos++; // skip null terminator
+      pos++;
       return (start, end);
     }
 
+    final extMatches = <_CompiledTarget>[];
+    final dirMatches = <_CompiledTarget>[];
+
     while (true) {
-      final ext = skipCStr();
-      if (ext == null || ext.$1 == ext.$2) break;
-      final isVtf = _matchesVtfExt(tree, ext.$1, ext.$2);
+      final extSpan = skipCStr();
+      if (extSpan == null || extSpan.$1 == extSpan.$2) break;
+      extMatches.clear();
+      for (final t in targets) {
+        if (t.matchesExt(tree, extSpan.$1, extSpan.$2)) {
+          extMatches.add(t);
+        }
+      }
       while (true) {
-        final dir = skipCStr();
-        if (dir == null || dir.$1 == dir.$2) break;
-        final isMapDir = isVtf && _matchesVguiMapsDir(tree, dir.$1, dir.$2);
+        final dirSpan = skipCStr();
+        if (dirSpan == null || dirSpan.$1 == dirSpan.$2) break;
+        dirMatches.clear();
+        if (extMatches.isNotEmpty) {
+          for (final t in extMatches) {
+            if (t.matchesDir(tree, dirSpan.$1, dirSpan.$2)) {
+              dirMatches.add(t);
+            }
+          }
+        }
         while (true) {
           final nameSpan = skipCStr();
           if (nameSpan == null || nameSpan.$1 == nameSpan.$2) break;
@@ -451,24 +622,27 @@ void _indexVpkDir(
           final terminator = _u16le(tree, pos + 16);
           pos += 18;
           if (terminator != _vpkTerminator || pos + preloadBytes > tree.length) return;
-          if (isMapDir) {
-            final key = String.fromCharCodes(tree, nameSpan.$1, nameSpan.$2).toLowerCase();
-            final ok = addSource(
-              key,
-              _VpkVtfSource(
-                dirPath: subDir,
-                dirVpkPath: vpkPath,
-                archivePrefix: archivePrefix,
-                archiveIndex: archiveIndex,
-                entryOffset: entryOffset,
-                entryLength: entryLength,
-                dataStart: dataStart,
-                dataEnd: dataEnd,
-                preloadOffset: headerLen + pos,
-                preloadLength: preloadBytes,
-              ),
-            );
-            if (!ok) return;
+          if (dirMatches.isNotEmpty) {
+            final stem = String.fromCharCodes(tree, nameSpan.$1, nameSpan.$2).toLowerCase();
+            for (final t in dirMatches) {
+              final ok = addSource(
+                '${t.keyPrefix}$stem',
+                _ArchiveVpkAssetSource(
+                  ext: t.ext,
+                  dirPath: subDir,
+                  dirVpkPath: vpkPath,
+                  archivePrefix: archivePrefix,
+                  archiveIndex: archiveIndex,
+                  entryOffset: entryOffset,
+                  entryLength: entryLength,
+                  dataStart: dataStart,
+                  dataEnd: dataEnd,
+                  preloadOffset: headerLen + pos,
+                  preloadLength: preloadBytes,
+                ),
+              );
+              if (!ok) return;
+            }
           }
           pos += preloadBytes;
         }
