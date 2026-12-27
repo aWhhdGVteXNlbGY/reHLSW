@@ -38,10 +38,10 @@ String _effectivePasswordMode(GameDef? d) {
   return 'plus';
 }
 
-/// The server password in the game's form (`password-mode` when set, else family fallback); Arma 3 also gets `-mod=...`.
+/// The server password in the game's form (`password-mode` when set, else family fallback); Arma 3 and DayZ also get `-mod=...`.
 List<String>? withPassword(GameDef? d, List<String>? args, String? pw, {String armaMods = ''}) {
   if (args == null) return null;
-  final base = (d?.key == 'arma3' && armaMods.isNotEmpty) ? [...args, armaMods] : args;
+  final base = ((d?.key == 'arma3' || d?.key == 'dayz') && armaMods.isNotEmpty) ? [...args, armaMods] : args;
   if (pw == null || pw.isEmpty || base.isEmpty) return base;
   final mode = _effectivePasswordMode(d);
   if (mode == 'none') return base;
@@ -372,7 +372,7 @@ List<String>? mta05Note(GameDef? d, String version, String host, int port) => d?
     ? ['This is a Multi Theft Auto 0.5 server (GTA III / Vice City).', 'Start the MTA 0.5 client and connect to:', '$host:$port']
     : null;
 
-const Set<String> launcherGames = {'arma3', 'battlefield1942'};
+const Set<String> launcherGames = {'arma3', 'dayz', 'battlefield1942'};
 bool isLauncherGame(GameDef? d) => d != null && launcherGames.contains(d.key);
 
 /// Launcher games without direct-connect CLI arguments always open the launcher and copy the server address.

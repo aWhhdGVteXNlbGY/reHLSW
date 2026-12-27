@@ -366,7 +366,7 @@ class JoinFlow {
         mode = b == 'Launcher' ? 'launcher' : 'direct';
       }
       if (mode == 'launcher') {
-        if (def!.key == 'arma3') {
+        if (def!.key == 'arma3' || def.key == 'dayz') {
           final pw = await resolvePassword();
           if (pw == null) return const JoinOutcome('cancel');
           return _arma3Launcher(r, def, password: pw);
@@ -384,7 +384,7 @@ class JoinFlow {
     final resolvedPw = await resolvePassword();
     if (resolvedPw == null) return const JoinOutcome('cancel');
     password = resolvedPw;
-    if (launcherDirect && def!.key == 'arma3') {
+    if (launcherDirect && (def!.key == 'arma3' || def.key == 'dayz')) {
       final a = await (armaMods?.call(r) ?? Future<String?>.value(''));
       if (a == null) return const JoinOutcome('cancel');
       armaArg = a;
@@ -492,7 +492,7 @@ class JoinFlow {
   }
 
   Future<JoinOutcome> _arma3Launcher(JoinRow r, GameDef def, {String password = ''}) async {
-    final app = def.steamApp > 0 ? def.steamApp : 107410;
+    final app = def.steamApp > 0 ? def.steamApp : (def.key == 'dayz' ? 221100 : 107410);
     final ip = await _ipv4(r.host);
     final args = arma3LauncherArgs(ip ?? r.host, r.port, password: password);
     final steamBin = findSteamExe?.call()?.trim() ?? '';

@@ -140,6 +140,7 @@ ServerRecord? parseSourceInfo(GameDef d, Uint8List r, Endpoint from, int pingMs)
   if (tvPort > 0) raw['tvport'] = '$tvPort';
   if (tvName.isNotEmpty) raw['tvname'] = tvName;
   if (keywords.isNotEmpty) raw['keywords'] = keywords;
+  final queue = (d.key == 'dayz' || real == 221100) && keywords.isNotEmpty ? dayzQueueFromKeywords(keywords) : 0;
   return ServerRecord(
     name: name,
     game: d.name,
@@ -156,6 +157,7 @@ ServerRecord? parseSourceInfo(GameDef d, Uint8List r, Endpoint from, int pingMs)
     desc: desc,
     appId: real,
     bots: bots,
+    queue: queue,
     raw: raw,
     mode: d.match != null ? Rules.modeFrom(d.match, raw) ?? '' : '',
     noExtra: noExtra,
@@ -704,14 +706,15 @@ class GoldsrcFamily extends QueryFamily {
     if (pl != null) _players(pl, res);
     final ru = _firstWhere(pk, (b) => b.length > 7 && b[4] == 0x45);
     if (ru != null) _rules(ru, res);
-    // rule 26: Arma 3's binary mod block shown as readable lines instead of the raw rules
-    if (ru != null && d.key == 'arma3') {
+    // rule 26: Arma 3 and DayZ binary mod blocks shown as readable lines instead of raw chunk rules
+    if (ru != null && (d.key == 'arma3' || d.key == 'dayz')) {
+      final isDayz = d.key == 'dayz';
       final block = arma3Block(ru);
       if (block != null) {
-        final info = arma3Read(block);
+        final info = arma3Read(block, dayz: isDayz);
         res.arma3 = info;
         res.rules.removeWhere((r) => r.$1.length < 3 || r.$1.codeUnits.any((ch) => ch < 0x20));
-        res.rules.addAll(arma3Lines(info, have: arma3Have));
+        res.rules.addAll(arma3Lines(info, have: isDayz ? dayzHave : arma3Have, dayz: isDayz));
       }
     }
     if (res.info != null && res.rule('sv_password') == '1') res.info = res.info!.copyWith(password: true);

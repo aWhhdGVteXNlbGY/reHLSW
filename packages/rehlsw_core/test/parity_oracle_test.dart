@@ -63,13 +63,14 @@ const String _xash3d = 'Half-Life (Xash3D) has its own XASH3D template, default 
 const String _paramLabels = 'Parameter checkbox labels unified to plain English across all 20 lists; flags are shown in tooltips';
 const String _paramNamesBuildAll = 'Oracle defaultParams uses legacy flag names that no longer match unified plain-English parameter labels';
 const String _joinArgFix = 'All-Games join audit: fixed broken CLI connect syntax and executable paths';
+const String _dayzLauncher = 'DayZ supports Direct vs official Launcher mode for modded servers';
 
 const Map<String, Map<String, String>> _deliberate = {
   'ageofchivalry': {'steamUrl': _steamModUrl},
   '7daystodie': {'joinArgs': _steamRunFix, 'joinArgsPw': _pwModeFix, 'withPassword': _pwModeFix, 'withPasswordSemicolon': _pwModeFix, 'steamRuns': _steamRunFix, 'steamRunUrl': _steamRunFix},
   'ark_evolved': {'joinArgsPw': _pwModeFix, 'withPassword': _pwModeFix, 'withPasswordSemicolon': _pwModeFix, 'steamRuns': _steamRunFix, 'steamRunUrl': _steamRunFix, 'steamUrl': _steamRunFix},
   'barotrauma': {'joinArgsPw': _pwModeFix, 'withPassword': _pwModeFix, 'withPasswordSemicolon': _pwModeFix, 'steamRunUrl': _pwModeFix},
-  'dayz': {'joinArgs': _steamRunFix, 'joinArgsPw': _pwModeFix, 'withPassword': _pwModeFix, 'withPasswordSemicolon': _pwModeFix, 'steamRuns': _steamRunFix, 'steamRunUrl': _steamRunFix},
+  'dayz': {'joinArgs': _steamRunFix, 'joinArgsPw': _pwModeFix, 'withPassword': _pwModeFix, 'withPasswordSemicolon': _pwModeFix, 'steamRuns': _steamRunFix, 'steamRunUrl': _steamRunFix, 'launcherGame': _dayzLauncher, 'launcherOnly': _dayzLauncher},
   'killingfloor2': {'joinArgs': _steamRunFix, 'joinArgsPw': _pwModeFix, 'withPassword': _pwModeFix, 'withPasswordSemicolon': _pwModeFix, 'steamRuns': _steamRunFix, 'steamRunUrl': _steamRunFix},
   'kingpin': {'joinArgsPw': _pwModeFix, 'withPassword': _pwModeFix, 'withPasswordSemicolon': _pwModeFix, 'steamRunUrl': _pwModeFix},
   'mordhau': {'joinArgs': _steamRunFix, 'joinArgsPw': _pwModeFix, 'withPassword': _pwModeFix, 'withPasswordSemicolon': _pwModeFix, 'steamRuns': _steamRunFix, 'steamRunUrl': _steamRunFix},
@@ -220,8 +221,9 @@ void main() {
     ));
     // + arma2: its family became goldsrc (03 rule 13a), the old app ran it through steam://run by its gs3 family (07 J5)
     test('games Steam starts with run:// (SteamRunGames)', () => expect(steamRunGames.toList()..sort(), ['arma2', ..._ls(tables['steamRunGames'])!]));
+    // + dayz: supports Direct vs official Launcher mode for modded servers (same flow as Arma 3)
     test('games with a launcher question (LauncherGames)',
-        () => expect(launcherGames.toList()..sort(), _ls(tables['launcherGames'])!..sort()));
+        () => expect(launcherGames.toList()..sort(), ['dayz', ..._ls(tables['launcherGames'])!]..sort()));
     test('built in template keys (JoinTemplates.BuiltIn)', () {
       final want = tables['builtInTemplates']! as Map<String, Object?>;
       for (final e in want.entries) {

@@ -38,6 +38,7 @@ Future<Joined> joinOf(Catalog c, List<JoinEntry> entries, JoinRow r, {String? pa
     passwords: SavedPasswords(MemStore()),
     settings: settings ?? <String, String>{
       'join.mode.arma3': 'direct',
+      'join.mode.dayz': 'direct',
       'join.mode.battlefield1942': 'direct',
       'join.mode.palworld': 'direct',
     },

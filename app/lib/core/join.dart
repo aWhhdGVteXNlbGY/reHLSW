@@ -373,6 +373,18 @@ class JoinController {
        clock = clock ?? SystemClock() {
     logRedactors.add(log.redact); // errors.log hides the passwords of this join log too
     _unregisterShutdown = ShutdownHooks.register(_onAppShutdown);
+    if (library != null) {
+      _prevArma3Have = arma3Have;
+      _prevDayzHave = dayzHave;
+      _ownArma3Have = (Arma3Mod m) => m.dlc
+          ? (library!.steamInstalled(m.id) || _arma3DlcFolder(m.id) != null)
+          : (m.id > 0 && library!.steam.workshopItem(107410, m.id) != null);
+      _ownDayzHave = (Arma3Mod m) => m.dlc
+          ? library!.steamInstalled(m.id)
+          : (m.id > 0 && library!.steam.workshopItem(221100, m.id) != null);
+      arma3Have = _ownArma3Have;
+      dayzHave = _ownDayzHave;
+    }
   }
 
   final JoinSystem system;
@@ -475,9 +487,10 @@ class JoinController {
     windows: windows ?? Platform.isWindows,
   )..notice = (text) => _said = text;
 
-  /// 07 J7b: the server's mods, 4 s; -mod= with the installed ones (incl. Creator DLCs), a question when some are missing.
+  /// 07 J7b: the server's mods, 4 s; -mod= with the installed ones (incl. Creator DLCs for Arma 3), a question when some are missing.
   Future<String?> _armaMods(JoinRow r) async {
-    final d = model.catalog.byKey('arma3');
+    final isDayz = model.catalog.byName(r.game)?.key == 'dayz';
+    final d = model.catalog.byKey(isDayz ? 'dayz' : 'arma3');
     Arma3Info? info;
     if (d != null) {
       try {
@@ -486,19 +499,26 @@ class JoinController {
         info = null;
       }
     }
-    final arma3Dir = _findArma3Dir();
-    String? dlcFolder(int app) {
-      final name = arma3CreatorDlcFolders[app];
-      if (name == null) return null;
-      if (arma3Dir.isNotEmpty && library!.fs.dirExists(pjoin(arma3Dir, name))) return name;
-      return library!.steamInstalled(app) ? name : null;
+    if (isDayz) {
+      return arma3JoinArg(
+        info?.mods,
+        folder: (id) => library!.steam.workshopItem(221100, id),
+        owned: (app) => library!.steamInstalled(app),
+        cut: info?.cut ?? false,
+        missingTail: 'Without them you cannot join this server.',
+        onNotice: (msg) {
+          log.log('DayZ: $msg');
+          flow.notice?.call(msg);
+        },
+        ask: _Ui(this).ask,
+      );
     }
 
     return arma3JoinArg(
       info?.mods,
       folder: (id) => library!.steam.workshopItem(107410, id),
-      owned: (app) => library!.steamInstalled(app) || dlcFolder(app) != null,
-      dlcFolder: dlcFolder,
+      owned: (app) => library!.steamInstalled(app) || _arma3DlcFolder(app) != null,
+      dlcFolder: _arma3DlcFolder,
       cut: info?.cut ?? false,
       onNotice: (msg) {
         log.log('Arma 3: $msg');
@@ -506,6 +526,14 @@ class JoinController {
       },
       ask: _Ui(this).ask,
     );
+  }
+
+  String? _arma3DlcFolder(int app) {
+    final name = arma3CreatorDlcFolders[app];
+    if (name == null) return null;
+    final arma3Dir = _findArma3Dir();
+    if (arma3Dir.isNotEmpty && library!.fs.dirExists(pjoin(arma3Dir, name))) return name;
+    return library!.steamInstalled(app) ? name : null;
   }
 
   String _findArma3Dir() {
@@ -1185,6 +1213,10 @@ class JoinController {
   final List<_StopJob> _tracks = <_StopJob>[];
   bool _disposed = false;
   void Function()? _unregisterShutdown;
+  bool? Function(Arma3Mod m)? _prevArma3Have;
+  bool? Function(Arma3Mod m)? _prevDayzHave;
+  bool? Function(Arma3Mod m)? _ownArma3Have;
+  bool? Function(Arma3Mod m)? _ownDayzHave;
 
   void _onAppShutdown() {
     if (_disposed) {
@@ -1204,6 +1236,12 @@ class JoinController {
     _disposed = true;
     _unregisterShutdown?.call();
     _unregisterShutdown = null;
+    if (identical(arma3Have, _ownArma3Have)) {
+      arma3Have = _prevArma3Have;
+    }
+    if (identical(dayzHave, _ownDayzHave)) {
+      dayzHave = _prevDayzHave;
+    }
     logRedactors.remove(log.redact);
     stopRetry();
     for (final t in _tracks) {

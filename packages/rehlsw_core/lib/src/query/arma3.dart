@@ -1,8 +1,8 @@
-/// Arma 3 required mods (02 rule 26): the rules answer (A2S_RULES) holds a binary block cut into
-/// chunks; a chunk's name is two bytes (number, count), its value a piece of the block with 0, 1 and 255 escaped as
-/// 01 03, 01 01 and 01 02. Block version 3: version, cut flag, 2 bytes DLC flags, difficulty byte, crosshair byte, a 4 byte
+/// Arma 3 and DayZ required mods (02 rule 26): the rules answer (A2S_RULES) holds a binary block cut into
+/// chunks; a chunk's name is two bytes (number, count), its value a piece of the block with 1, 0 and 255 escaped as
+/// 01 01, 01 02 and 01 03. Arma 3 version 3: version, cut flag, 2 bytes DLC flags, difficulty byte, crosshair byte, a 4 byte
 /// hash per set DLC flag, then the mods: count, per mod hash (4), a byte (low 4 bits the id length, 0x10 a creator DLC),
-/// the id (little endian), the name length, the name. Other versions: the mod table is looked for by its structure.
+/// the id (little endian), the name length, the name. DayZ version 2 omits the 2 difficulty/crosshair bytes.
 /// Bounded: 64 KiB block, 200 mods, names 80.
 library;
 
@@ -15,7 +15,7 @@ class Arma3Mod {
   const Arma3Mod(this.hash, this.id, this.name, {this.dlc = false});
   final int hash;
 
-  /// The Workshop id, or the Steam app id of a creator DLC.
+  /// The Workshop id, or the Steam app id of a creator DLC (0 for private/local mods).
   final int id;
   final String name;
   final bool dlc;
@@ -28,24 +28,46 @@ class Arma3Info {
   final List<Arma3Mod> mods;
 }
 
-/// Official DLCs: flag, name, Steam app id (0: free or part of another).
+/// Official Arma 3 DLCs: flag, name, Steam app id (0: free or part of another).
 const List<(int, String, int)> arma3Dlcs = [
   (0x001, 'Karts', 288520), (0x002, 'Marksmen', 332350), (0x004, 'Helicopters', 304380), (0x008, 'Zeus', 0), //
   (0x010, 'Apex', 395180), (0x020, 'Jets', 601670), (0x040, 'Laws of War', 571710), (0x080, 'Argo', 0), //
-  (0x100, 'Tac-Ops', 744950), (0x200, 'Tanks', 798390), (0x400, 'Contact', 1021790), (0x800, 'Livonia', 0),
+  (0x100, 'Tac-Ops', 744950), (0x200, 'Tanks', 798390), (0x400, 'Contact', 1021790), (0x800, 'Livonia', 0), //
+  (0x1000, 'Art of War', 1325500),
 ];
 
-/// Whether a mod is on this computer (the app sets it from the Steam Workshop folders); null: not known.
+/// Official DayZ DLCs: flag, name, Steam app id.
+const List<(int, String, int)> dayzDlcs = [
+  (0x001, 'Livonia', 1151700), (0x002, 'Frostline', 2968040), (0x004, 'Badlands', 3816030), (0x008, 'Survivor GameZ', 830660),
+];
+
+/// Whether an Arma 3 mod is on this computer (the app sets it from the Steam Workshop folders); null: not known.
 bool? Function(Arma3Mod m)? arma3Have;
 
+/// Whether a DayZ mod is on this computer (the app sets it from the Steam Workshop folders); null: not known.
+bool? Function(Arma3Mod m)? dayzHave;
+
 const int _maxBlock = 64 * 1024, _maxMods = 200;
+
+/// Extracts the DayZ player queue length (`lqsN`) from the `A2S_INFO` keywords string, or 0 when absent.
+int dayzQueueFromKeywords(String keywords) {
+  if (keywords.isEmpty) return 0;
+  for (final rawTag in keywords.split(',')) {
+    final tag = rawTag.trim();
+    if (tag.length > 3 && tag.startsWith('lqs')) {
+      final n = int.tryParse(tag.substring(3));
+      if (n != null && n > 0) return n.clamp(0, 999);
+    }
+  }
+  return 0;
+}
 
 List<int> _unescape(List<int> b) {
   final o = <int>[];
   for (var i = 0; i < b.length; i++) {
     if (b[i] == 1 && i + 1 < b.length) {
       i++;
-      o.add(switch (b[i]) { 1 => 1, 2 => 0xFF, 3 => 0, _ => b[i] });
+      o.add(switch (b[i]) { 1 => 1, 2 => 0, 3 => 0xFF, _ => b[i] });
     } else {
       o.add(b[i]);
     }
@@ -87,18 +109,26 @@ bool _readable(Uint8List b, int at, int len) {
   return len > 0;
 }
 
-List<Arma3Mod>? _modsAt(Uint8List b, int i) {
+List<Arma3Mod>? _modsAt(Uint8List b, int i, {bool dayz = false}) {
   if (i >= b.length) return null;
   final count = b[i];
   if (count > _maxMods) return null;
   final res = <Arma3Mod>[];
   var p = i + 1;
   for (var m = 0; m < count; m++) {
-    if (p + 6 > b.length) return null;
+    if (p + 5 > b.length) return null;
     final hash = b[p] | b[p + 1] << 8 | b[p + 2] << 16 | b[p + 3] << 24;
-    final idLen = b[p + 4] & 0x0F;
-    final dlc = (b[p + 4] & 0x10) != 0;
-    if (idLen < 1 || idLen > 7 || p + 5 + idLen + 1 > b.length) return null;
+    final idByte = b[p + 4];
+    if (!dayz && idByte == 0x13) {
+      if (p + 9 > b.length) return null;
+      final id = b[p + 5] | (b[p + 6] << 8) | (b[p + 7] << 16) | (b[p + 8] << 24);
+      res.add(Arma3Mod(hash, id, 'DLC $id', dlc: true));
+      p += 9;
+      continue;
+    }
+    final idLen = idByte & 0x0F;
+    final dlc = !dayz && (idByte & 0x10) != 0;
+    if (idLen > 8 || (!dayz && idLen == 0) || p + 5 + idLen + 1 > b.length) return null;
     var id = 0;
     for (var k = idLen - 1; k >= 0; k--) {
       id = id * 256 + b[p + 5 + k];
@@ -113,9 +143,20 @@ List<Arma3Mod>? _modsAt(Uint8List b, int i) {
   return res;
 }
 
-/// Header and mods of a block. Version 3 field by field; otherwise only the mods (looked for).
-Arma3Info arma3Read(Uint8List b) {
-  if (b.length >= 6 && b[0] == 3) {
+/// Header and mods of a block. Arma 3 version 3 and DayZ version 2 field by field; otherwise the mods are looked for.
+Arma3Info arma3Read(Uint8List b, {bool dayz = false}) {
+  if (dayz && b.length >= 4 && b[0] == 2) {
+    final dlc = b[2] | b[3] << 8;
+    var bits = 0;
+    for (var x = dlc; x != 0; x >>= 1) {
+      bits += x & 1;
+    }
+    final mods = _modsAt(b, 4 + 4 * bits, dayz: true);
+    if (mods != null) {
+      return Arma3Info(2, b[1] != 0, dlc, false, false, false, 0, 0, mods);
+    }
+  }
+  if (!dayz && b.length >= 6 && b[0] == 3) {
     final dlc = b[2] | b[3] << 8;
     var bits = 0;
     for (var x = dlc; x != 0; x >>= 1) {
@@ -128,7 +169,7 @@ Arma3Info arma3Read(Uint8List b) {
   }
   var found = const <Arma3Mod>[];
   for (var i = 0; i < b.length; i++) {
-    final m = _modsAt(b, i);
+    final m = _modsAt(b, i, dayz: dayz);
     if (m != null && m.isNotEmpty) {
       found = m;
       break;
@@ -138,8 +179,8 @@ Arma3Info arma3Read(Uint8List b) {
 }
 
 /// The readable lines that replace the binary rules (old `Arma3.Lines`): "mod 0" the summary, one line per mod with its
-/// state when [have] knows it, the Workshop and DLC ids; version 3 also the DLCs and the settings.
-List<(String, String)> arma3Lines(Arma3Info info, {bool? Function(Arma3Mod m)? have}) {
+/// state when [have] knows it, the Workshop and DLC ids; version 3 (Arma 3) and version 2 (DayZ) also the DLCs.
+List<(String, String)> arma3Lines(Arma3Info info, {bool? Function(Arma3Mod m)? have, bool dayz = false}) {
   final l = <(String, String)>[];
   var missing = 0;
   final mods = info.mods;
@@ -150,11 +191,15 @@ List<(String, String)> arma3Lines(Arma3Info info, {bool? Function(Arma3Mod m)? h
     l.add(('${mods[i].dlc ? 'dlc' : 'mod'} ${i + 1}$state', mods[i].name));
   }
   l.insert(0, ('mod 0', mods.isEmpty ? 'none required' : have == null ? '${mods.length} required' : '${mods.length} required, $missing missing'));
-  final ws = [for (final m in mods) if (!m.dlc) m.id];
-  final dl = [for (final m in mods) if (m.dlc) m.id];
+  final ws = [for (final m in mods) if (!m.dlc && m.id > 0) m.id];
+  final dl = [for (final m in mods) if (m.dlc && m.id > 0) m.id];
   if (ws.isNotEmpty) l.add(('workshop ids', ws.join(' ')));
   if (dl.isNotEmpty) l.add(('dlc app ids', dl.join(' ')));
-  if (info.version == 3) {
+  if (dayz && info.version == 2) {
+    final names = [for (final d in dayzDlcs) if (info.dlcFlags & d.$1 != 0) d.$2];
+    l.add(('dlc on server', names.isEmpty ? 'none' : names.join(', ')));
+    if (info.cut) l.add(('note', 'the server cut its list (too long for one packet)'));
+  } else if (info.version == 3) {
     final names = [for (final d in arma3Dlcs) if (info.dlcFlags & d.$1 != 0) d.$2];
     l.add(('dlc on server', names.isEmpty ? 'none' : names.join(', ')));
     l.add((
@@ -178,7 +223,7 @@ const Map<int, String> arma3CreatorDlcFolders = <int, String>{
   2647830: 'EF',
 };
 
-/// Status notice when an Arma 3 server truncated its A2S_RULES mod list.
+/// Status notice when an Arma 3 or DayZ server truncated its A2S_RULES mod list.
 const String arma3CutModsNotice =
     'This server cut its mod list (too long for one query packet). Some required mods may be missing.';
 
@@ -192,6 +237,7 @@ Future<String?> arma3JoinArg(
   required Future<String> Function(String title, String text, List<String> buttons) ask,
   String? Function(int app)? dlcFolder,
   bool cut = false,
+  String missingTail = 'Without them the mission will not load.',
   void Function(String text)? onNotice,
 }) async {
   if (cut) onNotice?.call(arma3CutModsNotice);
@@ -207,7 +253,7 @@ Future<String?> arma3JoinArg(
         missing.add(m);
       }
     } else {
-      final p = folder(m.id);
+      final p = m.id > 0 ? folder(m.id) : null;
       if (p != null && p.isNotEmpty) {
         paths.add(p);
       } else {
@@ -219,7 +265,7 @@ Future<String?> arma3JoinArg(
   if (missing.isEmpty) return arg;
   final names = missing.take(4).map((m) => m.name).join(', ') + (missing.length > 4 ? ', ...' : '');
   final b = await ask('Mods missing',
-      '${missing.length} of ${mods.length} mods of this server are not installed: $names. Without them the mission will not load.',
+      '${missing.length} of ${mods.length} mods of this server are not installed: $names. $missingTail',
       const ['Join anyway', 'Cancel']);
   return b == 'Join anyway' ? arg : null;
 }
