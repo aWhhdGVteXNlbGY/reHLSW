@@ -137,8 +137,7 @@
    DAXS - Dachschaden, @xcausxn for Wardog Servers, @inch for
    WARDOGS Server List, schuh, w0000tz, huetchentraeger,
    ScreaMisKing, nonni, Chrizhype, Holly, Bzdelnick, croniXs, $ilver$oldier, Marcus (hl.la10cy.net), hypE,
-   Froop, the old Warsow community, LOKI (LOKIDEATHMATCH), and
-   DM17*ELITE'Z*.
+   Froop, the old Warsow community, and DM17*ELITE'Z*.
 
  Privacy, Security & Licenses:
    Network disclosure and privacy details: PRIVACY.md

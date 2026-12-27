@@ -109,7 +109,6 @@ Marcus for hl.la10cy.net
 hypE
 Froop
 The old Warsow community
-LOKI for his LOKIDEATHMATCH servers
 DM17*ELITE'Z* server
 ''';
 
