@@ -4,9 +4,9 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Over 90% of CS 1.6 and DayZ servers on Steam are fake - reHLSW</title>
-  <meta name="description" content="What turned up after scanning the Steam Web API and probing 565,000 game servers over UDP.">
+  <meta name="description" content="What turns up when you pull the entire Steam Web API and probe 565,000 game servers directly over UDP.">
   <meta property="og:title" content="Over 90% of CS 1.6 and DayZ servers on Steam are fake">
-  <meta property="og:description" content="What turned up after scanning the Steam Web API and probing 565,000 game servers over UDP.">
+  <meta property="og:description" content="What turns up when you pull the entire Steam Web API and probe 565,000 game servers directly over UDP.">
   <meta property="og:type" content="article">
   <link rel="alternate" hreflang="de" href="fake-servers-de.html">
   <link rel="icon" type="image/png" href="assets/favicon.png">
@@ -396,14 +396,14 @@
     <article>
       <header class="article-header">
         <h1>Over 90% of CS 1.6 and DayZ servers on Steam are fake</h1>
-        <p class="subtitle">What turned up after scanning the Steam Web API and probing 565,000 game servers over UDP</p>
-        <div class="meta">2026-12-27 | triple | 3 min read</div>
+        <p class="subtitle">What happens when you watch the Steam server lists for a week and probe 565,000 game servers directly over UDP</p>
+        <div class="meta">2026-12-27 | triple | 4 min read</div>
       </header>
 
       <div class="prose">
-        <p>Tried to play some CS 1.6 a while back through the normal Steam server browser and pretty much every "full" server I clicked either bounced me to some paid VIP server, dumped me into an empty lobby, or just timed out.</p>
+        <p>I just wanted to play a round of CS 1.6 again. Through the in-game or Steam server browser that was barely possible anymore: almost every server that looked active immediately bounced me to some paid server trying to sell a VIP package, dropped me into an empty server, or straight up timed out. It actually takes some effort just to find a server with real players on it.</p>
 
-        <p>Everyone knows old Valve server lists are full of junk, so I got curious how bad it actually is and started pulling the Steam Web API lists and probing the IPs over UDP. Honestly expected maybe 30 or 40% fake, not 90%.</p>
+        <p>Everyone knows Steam's server lists are full of junk. By gut feeling I would have guessed around 40% fake. Instead of guessing, I pulled the full Steam Web API lists and probed 565,000 listed servers directly over UDP for a week.</p>
       </div>
 
       <figure class="wide">
@@ -476,37 +476,47 @@
       </figure>
 
       <div class="prose">
-        <h2>Why the lists look like this</h2>
+        <h2>The hustle behind it</h2>
 
-        <p>Most of this is paid boosting and redirect networks. Running a real server and keeping players on it takes effort, so people rent cheap boxes, spin up hundreds of fake ports on one IP, and spam the Steam master list with full-looking lobbies. When someone tries to join, the fake port redirects them to a real server selling VIP slots or showing ads.</p>
+        <p>Behind most of these servers are paid boosting and redirect networks. Building a real community of people who still take the time to play CS 1.6 today takes months, if not years. A $5 VPS is way cheaper: spin up hundreds of fake ports on one IP and flood the master list with supposedly full lobbies. The moment someone clicks, the fake port silently redirects them to a paying destination server pushing VIP slots or ads.</p>
 
-        <p>Steam's <code>GetServerList</code> API makes this pretty easy because it mostly trusts whatever heartbeats a server sends. You do not need to run an actual game engine to show up in the list, so one tiny script can drown out real community servers.</p>
+        <p>Steam's <code>GetServerList</code> API makes this pretty easy because it basically swallows whatever heartbeat a server sends. No real game engine has to run at all. One small script is enough to feed a 25-year-old UDP protocol and make the master servers almost useless.</p>
 
-        <h2>Filtering them out</h2>
+        <p>In raw numbers, DayZ sits right at the top with over 140,000 hidden entries. Ghost farms spam made-up players and bots so every server looks packed to the last slot. Since real DayZ servers can also be quite large, simply filtering by slot count does not cut it there.</p>
 
-        <p>Keyword blacklists and port rules break way too easily, so instead a small background worker actually talks to the listed servers over UDP. Real game engines behave quite differently from lightweight fake-query scripts once you poke them directly instead of just trusting the master list.</p>
+        <h2>How the emulators give themselves away</h2>
 
-        <p>Not going to spell out the exact checks or thresholds here for obvious reasons, since farm operators would just patch around them in a week. The main thing I spent time on was avoiding false positives on shared hosters, so a legit server never gets collateral-banned just because some farm happens to sit on the same IP.</p>
+        <p>Word filters or static port rules survive maybe one weekend in a cat-and-mouse game like this. Instead, a small worker probes the servers directly over UDP. Real game engines behave pretty differently on the wire than cheap fake scripts that only exist to stuff the browser list.</p>
+
+        <p>A good example are the player timers in <code>A2S_PLAYER</code>. A real GoldSrc or Source engine returns each player's session time as a 32-bit float that ticks forward independently with fractional seconds. Fake daemons often spit out synthetic player lists whose timestamps stop making physical sense once you compare two queries spaced apart in time.</p>
+
+        <p>The same thing happens with the handshake and engine rules. Many redirect farms only mimic the bare minimum browser reply (<code>A2S_INFO</code>). Once you also check the handshake via <code>getchallenge</code> or the rules via <code>A2S_RULES</code>, hundreds of ports on the same IP immediately give themselves away as simple emulators.</p>
+
+        <p>I am deliberately keeping the exact rules, tolerances, and thresholds out of this post. No desire to basically write the farm operators' next changelog for them.</p>
+
+        <h2>Shared hosters and false positives</h2>
+
+        <p>In the end, the tricky part was not finding the farms, it was avoiding legit servers as collateral damage. Throwing away whole IP ranges blindly is risky with game servers because on shared hosters normal community servers often sit right next to fake instances on the exact same IP.</p>
+
+        <p>Because of that, the filter never bans an IP blindly. First the worker checks whether real, verified engines are running on the same address. Only when an IP is cleanly confirmed as a pure farm does it get an IP ban. If a real server lives on the same IP, only the individual fake ports get dropped.</p>
       </div>
 
       <figure class="wide">
-        <img class="shot-frame" src="assets/shots/feat-fake-filter.png" alt="reHLSW hidden servers dialog showing Counter-Strike 1.6 fake servers and the reasons each entry was hidden" width="1220" height="744">
-        <figcaption>Inspecting flagged servers in reHLSW, showing why each entry was hidden.</figcaption>
+        <img class="shot-frame" src="assets/shots/feat-fake-filter.png" alt="Hidden servers in reHLSW with the ban reason for each entry" width="1220" height="744">
+        <figcaption>Hidden servers in reHLSW with the ban reason for each entry.</figcaption>
       </figure>
 
       <div class="prose">
-        <h2>How it runs and where the clean lists go</h2>
+        <h2>Simple setup, completely optional</h2>
 
-        <p>The whole backend is just one small worker polling Steam, probing over UDP, and writing static gzipped server lists plus a coarse blocklist (<code>fake server</code>, <code>mirror</code>, <code>farm</code>, or <code>clone</code> only, no raw signatures) to Cloudflare R2 behind a read-only Worker. Keeps the hosting dirt cheap since clients only pull small static files.</p>
+        <p>The backend behind it is kept as plain as possible: one small worker polls Steam, runs paced UDP probes, and pushes static gzip snapshots plus a coarse blocklist into Cloudflare R2 behind a read-only Worker. The blocklist only carries broad labels like <code>fake server</code>, <code>mirror</code>, <code>farm</code>, or <code>clone</code>, no internal signatures. Because clients only pull small static files, hosting and traffic cost next to nothing.</p>
 
-        <p>You also do not have to trust my mirror or blocklist at all. In the desktop app you can turn off the shared blocklist, plug in your own Steam Web API key to query Valve directly, and open the hidden list anytime to check what got filtered.</p>
-
-        <p>I wired all of this into <a href="https://triple030.github.io/reHLSW/">reHLSW</a>, an open-source (AGPL-3.0) server browser for Windows and Linux inspired by old HLSW. If you just want to look at the clean lists in your browser without installing anything, there is also <a href="https://lite.rehlsw.workers.dev">Web Lite</a>, and the code is on <a href="https://github.com/triple030/reHLSW">GitHub</a>. Anyway that is pretty much it, if you still play CS 1.6, CS:Source, DayZ, or Half-Life it is night and day compared to the raw Steam list.</p>
+        <p>All of this lives in <a href="https://triple030.github.io/reHLSW/">reHLSW</a>, an open-source server browser (AGPL-3.0) for Win/Linux inspired by old HLSW. If you want to look at the filtered lists without downloading anything, they are right in the browser in <a href="https://lite.rehlsw.workers.dev">Web Lite</a>.</p>
       </div>
 
       <figure class="wide">
-        <img class="shot-frame" src="assets/shots/skin-2003.png" alt="reHLSW desktop client in the classic 2003 skin displaying WON Half-Life and Counter-Strike 1.5 servers" width="1587" height="808">
-        <figcaption>reHLSW desktop client in the classic 2003 skin, showing WON Half-Life and Counter-Strike 1.5 servers.</figcaption>
+        <img class="shot-frame" src="assets/shots/skin-2003.png" alt="reHLSW desktop client in the 2003 look" width="1587" height="808">
+        <figcaption>reHLSW desktop client in the 2003 look.</figcaption>
       </figure>
 
       <footer class="article-footer">

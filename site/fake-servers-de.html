@@ -4,9 +4,9 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>&Uuml;ber 90% der CS 1.6- und DayZ-Server auf Steam sind Fake - reHLSW</title>
-  <meta name="description" content="Was rauskam, nachdem ich die Steam Web API durchgegangen bin und 565.000 Gameserver direkt per UDP angefragt habe.">
+  <meta name="description" content="Was herauskommt, wenn man die Steam Web API vollst&auml;ndig ausliest und 565.000 Gameserver direkt per UDP anfragt.">
   <meta property="og:title" content="&Uuml;ber 90% der CS 1.6- und DayZ-Server auf Steam sind Fake">
-  <meta property="og:description" content="Was rauskam, nachdem ich die Steam Web API durchgegangen bin und 565.000 Gameserver direkt per UDP angefragt habe.">
+  <meta property="og:description" content="Was herauskommt, wenn man die Steam Web API vollst&auml;ndig ausliest und 565.000 Gameserver direkt per UDP anfragt.">
   <meta property="og:type" content="article">
   <link rel="alternate" hreflang="en" href="fake-servers.html">
   <link rel="icon" type="image/png" href="assets/favicon.png">
@@ -396,20 +396,20 @@
     <article>
       <header class="article-header">
         <h1>&Uuml;ber 90% der CS 1.6- und DayZ-Server auf Steam sind Fake</h1>
-        <p class="subtitle">Was rauskam, nachdem ich die Steam Web API durchgegangen bin und 565.000 Gameserver direkt per UDP angefragt habe</p>
-        <div class="meta">2026-12-27 | triple | ca. 3 Min.</div>
+        <p class="subtitle">Was passiert wenn man sich eine Woche mal die Steam-Server anschaut und 565.000 Gameserver direkt per UDP anfragt</p>
+        <div class="meta">2026-12-27 | triple | ca. 4 Min.</div>
       </header>
 
       <div class="prose">
-        <p>Hab neulich mal wieder eine Runde CS 1.6 zocken wollen und gemerkt, dass im normalen Steam-Server-Browser fast alles voller Fakeserver ist. Fast jeder angeblich volle Server, auf den ich geklickt habe, hat mich direkt auf irgendeinen bezahlten VIP-Server weitergeleitet, in eine leere Lobby geschmissen oder ist einfach in ein Timeout gelaufen.</p>
+        <p>Eigentlich wollte ich nur mal wieder eine Runde CS 1.6 spielen. &Uuml;ber den Ingame- oder Steam-Serverbrowser war das aber kaum noch m&ouml;glich: fast jeder angeblich gut besuchte Server schickte mich direkt auf irgendeinen bezahlten Server weiter, wo ich direkt noch ein VIP-Paket abschlie&szlig;en soll, oder man landete direkt auf einem leeren Server oder lief einfach direkt in einen Timeout. Das braucht schon ein bisschen Feingef&uuml;hl, da einen Server zu finden, der wirklich noch mit Spielern besetzt ist.</p>
 
-        <p>Dann habe ich mir das mal wirklich im Detail angeschaut. Stellt sich raus, &uuml;ber Steams Ingame-Server-Browser ist das einfach vollkommen nutzlos. Dass die alten Valve-Listen voller M&uuml;ll sind, wusste ich zwar, aber ich h&auml;tte eher mit 30 oder 40% Fake gerechnet, nicht mit &uuml;ber 90%.</p>
+        <p>Dass die Steam-Serverlisten alle zugem&uuml;llt sind, ist nichts Neues. Ich h&auml;tte nach Bauchgef&uuml;hl auf so 40% Fake-Anteil getippt. Statt weiter zu raten habe ich einmal die komplette Steam Web API ausgelesen und 565.000 gelistete Server eine Woche lang &uuml;ber UDP direkt abgefragt.</p>
       </div>
 
       <figure class="wide">
         <div class="chart-block" role="img" aria-label="Balkendiagramm zum Anteil an Fake-Servern auf Steam mit Stand 2026-12-27: CS:GO 97,1%, CS:Source 96,9%, DayZ 93,9%, CS 1.6 91,3%, Half-Life Steam 89,7%, Counter-Strike 2 44,7%.">
           <div class="chart-head">
-            <div class="chart-title">Anteil Fake-Server in Steams Master-Liste</div>
+            <div class="chart-title">Anteil an Fake-Servern in der Steam-Masterliste</div>
             <div class="chart-legend">
               <span class="legend-item"><span class="swatch swatch-fake"></span>Fake</span>
               <span class="legend-item"><span class="swatch swatch-real"></span>Echt</span>
@@ -472,41 +472,51 @@
             </div>
           </div>
         </div>
-        <figcaption>Live-Stand (2026-12-27). &Uuml;ber 16 aktiv gefilterte Steam-Spiele hinweg wurden 401.169 Fake-Eintr&auml;ge ausgeblendet. Einzelne Farm-IPs bei CS 1.6 melden bis zu 886 Fake-Ports gleichzeitig.</figcaption>
+        <figcaption>Momentaufnahme vom 2026-12-27. &Uuml;ber 16 aktiv gefilterte Steam-Titel hinweg wurden 401.169 Fake-Eintr&auml;ge aussortiert. Einzelne Farm-IPs bei CS 1.6 melden bis zu 886 Fake-Ports gleichzeitig.</figcaption>
       </figure>
 
       <div class="prose">
-        <h2>Warum die Listen so aussehen</h2>
+        <h2>Die Masche dahinter</h2>
 
-        <p>Das meiste davon sind bezahlte Boosting- und Redirect-Netzwerke. Einen echten Server aufzubauen und Spieler dort zu halten macht Arbeit, also mieten sich Leute billige Kisten, ziehen auf einer IP hunderte Fake-Ports hoch und fluten die Steam-Master-Liste mit angeblich vollen Lobbys. Sobald jemand draufklickt, leitet der Fake-Port direkt auf einen echten Server weiter, der VIP-Slots verkauft oder Werbung einblendet.</p>
+        <p>Hinter den meisten Servern stecken bezahlte Boosting- und Redirect-Netzwerke. Denn eine echte Community von Leuten aufzubauen, die sich heute noch die Zeit nehmen CS 1.6 zu spielen, dauert Monate, wenn nicht Jahre. Viel billiger ist ein 5-Euro-VPS, auf dem hunderte Fake-Ports &uuml;ber eine einzige IP laufen und die Masterliste mit angeblich vollen Lobbys fluten. Sobald jemand klickt, leitet der Fake-Port still auf einen zahlenden Zielserver um, der VIP-Slots oder Werbung dr&uuml;ckt.</p>
 
-        <p>Steams <code>GetServerList</code>-API macht das ziemlich einfach, weil sie im Grunde jeden Heartbeat frisst, den ein Server schickt. Man muss gar keine echte Game-Engine laufen lassen, um in der Liste aufzutauchen. Ein winziges Skript reicht aus, um echte Community-Server komplett zuzuspammen.</p>
+        <p>Steams <code>GetServerList</code>-API macht es einem ziemlich leicht, weil sie im Grunde jeden Heartbeat frisst, den ein Server schickt. Eine echte Game-Engine muss gar nicht laufen. Ein kleines Skript reicht aus, um ein 25 Jahre altes UDP-Protokoll zu f&uuml;ttern und die Masterserver damit fast komplett sinnlos zu machen.</p>
 
-        <h2>Wie ich den Kram rausfiltere</h2>
+        <p>Bei den absoluten Zahlen liegt DayZ ganz vorn mit &uuml;ber 140.000 ausgeblendeten Eintr&auml;gen. Dort spammen Ghost-Farmen mit erfundenen Spielern und Bots, die angeblich bis zum letzten Slot alle randvoll sind. Weil echte DayZ-Server aber ebenfalls sehr gro&szlig; sein k&ouml;nnen, reicht einfaches Aussortieren nach Slot-Zahl dort nicht.</p>
 
-        <p>Wortfilter oder starre Port-Regeln gehen viel zu schnell kaputt. Stattdessen fragt ein kleiner Worker im Hintergrund die gelisteten Server direkt per UDP ab. Echte Game-Engines verhalten sich nun mal ziemlich anders als leichtgewichtige Fake-Skripte, sobald man direkt mit ihnen redet und sich nicht blind auf die Master-Liste verl&auml;sst.</p>
+        <h2>Wie sich die Emulatoren verraten</h2>
 
-        <p>Die genauen Checks und Schwellenwerte lasse ich hier bewusst weg, sonst bauen die Farm-Betreiber in einer Woche einfach drum herum. Die meiste Arbeit ging am Ende sowieso daf&uuml;r drauf, False Positives bei Shared-Hostern zu vermeiden, damit kein echter Server versehentlich mit wegfliegt, nur weil auf derselben IP auch eine Farm sitzt.</p>
+        <p>Wortfilter oder feste Port-Regeln &uuml;berleben in so einem Katz/Maus-Spiel genau ein Wochenende. Stattdessen fragt ein kleiner Worker die Server direkt per UDP ab. Echte Game-Engines verhalten sich auf der Leitung n&auml;mlich ziemlich anders als billige Fake-Skripte, die nur die Browserliste f&uuml;llen wollen.</p>
+
+        <p>Ein gutes Beispiel sind die Player Timer in <code>A2S_PLAYER</code>. Eine echte GoldSrc- oder Source-Engine liefert die Spielzeit jedes Spielers als 32-Bit-Gleitkommazahl, die f&uuml;r jeden Slot einzeln und mit Nachkommastellen weiterl&auml;uft. Fake-Daemons spucken dagegen oft k&uuml;nstliche Spielerlisten aus, deren Zeitstempel &uuml;ber zwei zeitversetzte Abfragen physikalisch keinen Sinn mehr ergeben.</p>
+
+        <p>Beim Handshake und den Engine-Regeln passiert genau dasselbe. Viele Redirect-Farms bauen nur die minimale Browser-Antwort (<code>A2S_INFO</code>) nach. Sobald man zus&auml;tzlich den Handshake &uuml;ber <code>getchallenge</code> oder die Regeln per <code>A2S_RULES</code> pr&uuml;ft, fliegen hunderte Ports auf derselben IP direkt als simple Emulatoren auf.</p>
+
+        <p>Die genauen Regeln, Toleranzen und Schwellenwerte halte ich hier bewusst raus. Ich hab wenig Lust, den Farm-Betreibern das n&auml;chste Changelog quasi vorzuschreiben.</p>
+
+        <h2>Shared-Hoster und False Positives</h2>
+
+        <p>Der knifflige Teil war am Ende gar nicht das Finden der Farmen, sondern keine legitimen Server als Beifang zu haben. Ganze IP-Ranges blind wegzuwerfen ist bei Servern gef&auml;hrlich, weil auf Shared-Hostern oft normale Community-Server direkt neben Fake-Instanzen auf derselben IP sitzen.</p>
+
+        <p>Deshalb bannt der Filter keine IP pauschal. Erst checkt der Worker, ob auf derselben Adresse auch echte, verifizierte Engines laufen. Nur wenn eine IP sauber als reine Farm best&auml;tigt ist, gibt es einen IP-Ban. Liegt ein echter Server mit drauf, fliegen nur die einzelnen Fake-Ports raus.</p>
       </div>
 
       <figure class="wide">
-        <img class="shot-frame" src="assets/shots/feat-fake-filter.png" alt="Ausgeblendete Server in reHLSW mit Fake-Servern f&uuml;r Counter-Strike 1.6 und dem jeweiligen Grund" width="1220" height="744">
-        <figcaption>Blick in die Liste ausgeblendeter Server in reHLSW, mit dem jeweiligen Grund f&uuml;r jeden Eintrag.</figcaption>
+        <img class="shot-frame" src="assets/shots/feat-fake-filter.png" alt="Ausgeblendete Server in reHLSW mit dem jeweiligen Bangrund" width="1220" height="744">
+        <figcaption>Ausgeblendete Server in reHLSW mit dem jeweiligen Bangrund.</figcaption>
       </figure>
 
       <div class="prose">
-        <h2>Wie das l&auml;uft und wo die sauberen Listen landen</h2>
+        <h2>Simpel gehalten und komplett abschaltbar</h2>
 
-        <p>Das ganze Backend ist nur ein kleiner Worker, der Steam abfragt, per UDP gegenpr&uuml;ft und statische, per Gzip komprimierte Serverlisten plus eine grobe Blocklist (nur Kategorien wie <code>fake server</code>, <code>mirror</code>, <code>farm</code> oder <code>clone</code>, keine Details) in Cloudflare R2 hinter einem Read-only-Worker ablegt. H&auml;lt das Hosting spottbillig, weil Clients nur kleine statische Dateien ziehen.</p>
+        <p>Das Backend dahinter ist so schlicht wie m&ouml;glich: ein kleiner Worker pollt Steam, f&auml;hrt gedrosselte UDP-Probes und schiebt statische gzip-Snapshots plus eine grobe Blocklist in Cloudflare R2 hinter einen Read-only-Worker. In der Blocklist stehen nur grobe Labels wie <code>fake server</code>, <code>mirror</code>, <code>farm</code> oder <code>clone</code>, keine internen Signaturen. Weil die Clients nur kleine Static Files ziehen, kosten Hosting und Traffic praktisch nichts.</p>
 
-        <p>Man muss meinem Mirror oder der Blocklist aber auch nicht vertrauen. In der Desktop-App kann man die geteilte Blocklist einfach abschalten, seinen eigenen Steam Web API Key eintragen, Valve direkt abfragen und jederzeit in den ausgeblendeten Servern nachsehen, was gefiltert wurde.</p>
-
-        <p>Das Ganze steckt in <a href="https://triple030.github.io/reHLSW/">reHLSW</a>, einem Open-Source-Serverbrowser (AGPL-3.0) f&uuml;r Windows und Linux, angelehnt an das alte HLSW. Wer sich die sauberen Listen einfach ohne Installation im Browser anschauen will, kann <a href="https://lite.rehlsw.workers.dev">Web Lite</a> nutzen, der Code liegt auf <a href="https://github.com/triple030/reHLSW">GitHub</a>. Das war es im Grunde auch schon. Wer heute noch CS 1.6, CS:Source, DayZ oder Half-Life zockt, merkt den Unterschied zur rohen Steam-Liste sofort.</p>
+        <p>Das Ganze steckt in <a href="https://triple030.github.io/reHLSW/">reHLSW</a>, einem quelloffenen Server Browser (AGPL-3.0) f&uuml;r Win/Linux, angelehnt an das alte HLSW. Wer ohne Download reinschauen will, findet die gefilterten Listen direkt im Browser in <a href="https://lite.rehlsw.workers.dev">Web Lite</a>.</p>
       </div>
 
       <figure class="wide">
-        <img class="shot-frame" src="assets/shots/skin-2003.png" alt="reHLSW Desktop-Client im klassischen 2003-Skin mit WON Half-Life- und Counter-Strike-1.5-Servern" width="1587" height="808">
-        <figcaption>Der reHLSW Desktop-Client im klassischen 2003-Skin mit WON Half-Life- und Counter-Strike-1.5-Servern.</figcaption>
+        <img class="shot-frame" src="assets/shots/skin-2003.png" alt="reHLSW Desktop-Client im 2003 Look" width="1587" height="808">
+        <figcaption>reHLSW Desktop-Client im 2003 Look.</figcaption>
       </figure>
 
       <footer class="article-footer">
