@@ -119,7 +119,8 @@ Future<void> main() async {
         ..ignored = IgnoredServers()
         ..history = History(now: model.now)
         ..resetSessionState()
-        ..resetFilters();
+        ..resetFilters()
+        ..setFilters(fake: model.defaultHideFake);
       prevChanged?.call();
       store.reset();
       fs.clearUserStorage();

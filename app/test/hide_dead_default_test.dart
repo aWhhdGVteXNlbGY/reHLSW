@@ -3,6 +3,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:rehlsw/core/servers_model.dart';
 import 'package:rehlsw_platform/rehlsw_platform.dart' as plat;
 
+import 'model_test.dart' show q3Net;
 import 'support.dart';
 
 void main() {
@@ -111,5 +112,59 @@ void main() {
     expect(m.scanInstalledOnly, isFalse);
     expect(m.filtersAtReset, isTrue);
     m.dispose();
+  });
+
+  test('Web Lite defaults Hide fake servers to on, hides fake rows, persists opt-out, and resets back to on', () async {
+    final s = plat.Settings();
+    final m = ServersModel(
+      catalog: catalog,
+      net: q3Net(),
+      settings: s,
+      fs: plat.MemFs(),
+      userDir: '/u',
+      defaultHideFake: true,
+    );
+    addTearDown(m.dispose);
+    expect(m.hideFake, isTrue);
+    expect(m.hideDead, isFalse);
+    expect(m.filtersAtReset, isTrue);
+    expect(m.filtersNarrowing, isFalse);
+
+    m.chooseGame('Quake 3 Arena');
+    await pumpEventQueue();
+    final hiddenCount = m.view.length;
+    expect(hiddenCount, 20);
+    expect(m.counts.$2, greaterThan(0));
+
+    // User explicitly unticks Hide fake servers: fakes appear immediately and opt-out persists across reloads.
+    m.setFilters(fake: false);
+    expect(m.hideFake, isFalse);
+    expect(m.filtersAtReset, isFalse);
+    expect(m.view.length, greaterThan(hiddenCount));
+    expect(s.get('srv.hideFake'), '0');
+
+    final reloaded = ServersModel(
+      catalog: catalog,
+      net: q3Net(),
+      settings: s,
+      fs: plat.MemFs(),
+      userDir: '/u',
+      defaultHideFake: true,
+    );
+    addTearDown(reloaded.dispose);
+    expect(reloaded.hideFake, isFalse);
+    expect(reloaded.filtersAtReset, isFalse);
+
+    // Reset on non-Internet tab leaves Hide fake servers untouched.
+    reloaded.setTab(ServersTab.lists);
+    reloaded.resetFilters();
+    expect(reloaded.hideFake, isFalse);
+
+    // Reset on Internet tab restores Hide fake servers to Web Lite default (on).
+    reloaded.setTab(ServersTab.internet);
+    reloaded.resetFilters();
+    expect(reloaded.hideFake, isTrue);
+    expect(reloaded.filtersAtReset, isTrue);
+    expect(s.get('srv.hideFake'), '1');
   });
 }
