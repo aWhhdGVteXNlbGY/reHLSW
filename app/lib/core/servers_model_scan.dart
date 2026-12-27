@@ -182,6 +182,8 @@ mixin _ServersModelScan on _ServersModelBase {
     // Purge the previous ephemeral master list immediately so the user sees a clean fresh scan.
     final stream = _ScanStream(g);
     if (purge) {
+      _multi.remove(ServersTab.internet);
+      _anchor.remove(ServersTab.internet);
       g
         ..rows.clear()
         ..leftOut = 0
@@ -958,59 +960,73 @@ mixin _ServersModelScan on _ServersModelBase {
       }
       return refreshAll(purge: false);
     }
+    final filteredView = view;
+    final activeFilter = filter;
+    final scoped = !auto &&
+        (activeFilter.narrowing || hideDead || activeFilter.mod.isNotEmpty) &&
+        filteredView.isNotEmpty &&
+        filteredView.length < g.rows.length;
+    final bans = net.bans;
+    bool isConfirmedBan(ListRow r) {
+      if (bans == null) return false;
+      final rec = r.rec;
+      if (bans.isAllowed(rec.host, rec.port)) return false;
+      return bans.why(rec.host, rec.port, game: d.key, gamedir: rec.folder, appId: rec.appId) != null;
+    }
+
+    final candidates = <ListRow>[];
+    if (scoped) {
+      for (final r in filteredView) {
+        if (!hideFake || !isConfirmedBan(r)) {
+          candidates.add(r);
+        }
+      }
+    } else if (hideFake) {
+      final seen = Set<ListRow>.identity();
+      for (final r in filteredView) {
+        if (r.fake == null && !isConfirmedBan(r) && seen.add(r)) {
+          candidates.add(r);
+        }
+      }
+      for (final r in g.rows) {
+        if (r.fake == null && !isConfirmedBan(r) && seen.add(r)) {
+          candidates.add(r);
+        }
+      }
+      for (final r in g.rows) {
+        if (r.fake != null && !isConfirmedBan(r) && seen.add(r)) {
+          candidates.add(r);
+        }
+      }
+    } else {
+      candidates.addAll(g.rows);
+    }
+    final byQuery = <Endpoint, List<ListRow>>{};
+    var queued = 0;
+    for (final r in candidates) {
+      if (queued >= quickRefreshMax) {
+        break;
+      }
+      final group = byQuery[r.query];
+      if (group != null) {
+        group.add(r);
+      } else {
+        byQuery[r.query] = <ListRow>[r];
+        queued++;
+      }
+    }
+    if (byQuery.isEmpty) {
+      return;
+    }
     final gen = ++g.scanGen;
     bool cancelled() => _disposed || g.scanGen != gen;
     g
       ..scanning = true
-      ..status = auto ? 'Updating servers ...' : 'Asking ${counted(g.rows.length, 'server')}';
+      ..status = auto ? 'Updating servers ...' : 'Asking ${counted(byQuery.length, 'server')}'
+      ..asked = 0
+      ..answered = 0;
     _changed();
     try {
-      final bans = net.bans;
-      final candidates = <ListRow>[];
-      if (hideFake) {
-        final seen = Set<ListRow>.identity();
-        bool isConfirmedBan(ListRow r) {
-          if (bans == null) return false;
-          final rec = r.rec;
-          if (bans.isAllowed(rec.host, rec.port)) return false;
-          return bans.why(rec.host, rec.port, game: d.key, gamedir: rec.folder, appId: rec.appId) != null;
-        }
-
-        for (final r in view) {
-          if (r.fake == null && !isConfirmedBan(r) && seen.add(r)) {
-            candidates.add(r);
-          }
-        }
-        for (final r in g.rows) {
-          if (r.fake == null && !isConfirmedBan(r) && seen.add(r)) {
-            candidates.add(r);
-          }
-        }
-        for (final r in g.rows) {
-          if (r.fake != null && !isConfirmedBan(r) && seen.add(r)) {
-            candidates.add(r);
-          }
-        }
-      } else {
-        candidates.addAll(g.rows);
-      }
-      final byQuery = <Endpoint, List<ListRow>>{};
-      var queued = 0;
-      for (final r in candidates) {
-        if (queued >= quickRefreshMax) {
-          break;
-        }
-        final group = byQuery[r.query];
-        if (group != null) {
-          group.add(r);
-        } else {
-          byQuery[r.query] = <ListRow>[r];
-          queued++;
-        }
-      }
-      g
-        ..asked = 0
-        ..answered = 0;
       final got = await net.requery(d, byQuery.keys.toList(), progress: _progress(g, cancelled), cancelled: cancelled);
       if (cancelled()) {
         return;
@@ -1058,6 +1074,73 @@ mixin _ServersModelScan on _ServersModelBase {
     }
   }
 
+
+  /// Live single-row query on Desktop (click with Preview closed or row-menu Refresh).
+  @override
+  Future<void> refreshRow(ListRow r, {bool force = false}) async {
+    if (!hostHasDesktop || _disposed || (!force && isTrafficPaused)) {
+      return;
+    }
+    if (r.rec.invite.isNotEmpty || r.rec.host.isEmpty || r.rec.port <= 0) {
+      return;
+    }
+    final d = catalog.byName(r.rec.game);
+    if (d == null || d.family.isEmpty || !net.canAsk(d)) {
+      return;
+    }
+    final key = r.key;
+    if (!force) {
+      final g = _internet[d.name];
+      if ((g != null && g.scanning) || (tab == ServersTab.lan && lan.scanning)) {
+        return;
+      }
+      if ((_rowRefreshInFlight[key] ?? 0) > 0) {
+        return;
+      }
+      final asked = r.askedMono;
+      final answered = r.answeredMono;
+      final last = asked != null && answered != null
+          ? (asked > answered ? asked : answered)
+          : (asked ?? answered);
+      if (last != null) {
+        final elapsed = _mono() - last;
+        if (elapsed >= Duration.zero && elapsed < _ServersModelBase.rowRefreshCooldown) {
+          return;
+        }
+      }
+    }
+    final gen = _rowRefreshGen;
+    bool cancelled() => _disposed || _rowRefreshGen != gen;
+    final ask = _askSent(r);
+    _rowRefreshInFlight[key] = (_rowRefreshInFlight[key] ?? 0) + 1;
+    try {
+      final f = await net.probe(d, r.rec.host, r.rec.port, r.rec.queryPort);
+      if (cancelled() || !_askTaken(r, ask)) {
+        return;
+      }
+      final at = now();
+      final monoAt = _mono();
+      if (f != null) {
+        r.answer(f.copyWith(game: d.name), at: at, mono: monoAt);
+      } else {
+        r.silent(at: at, mono: monoAt);
+      }
+      rowTouched(r);
+    } on Object {
+      if (cancelled() || !_askTaken(r, ask)) {
+        return;
+      }
+      r.silent(at: now(), mono: _mono());
+      rowTouched(r);
+    } finally {
+      final left = (_rowRefreshInFlight[key] ?? 1) - 1;
+      if (left <= 0) {
+        _rowRefreshInFlight.remove(key);
+      } else {
+        _rowRefreshInFlight[key] = left;
+      }
+    }
+  }
 
   Future<void> _delayWardogsBatch(bool Function() cancelled) async {
     final totalMs = wardogsQuickRefreshBatchGap.inMilliseconds;

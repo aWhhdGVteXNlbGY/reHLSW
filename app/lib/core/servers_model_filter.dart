@@ -863,6 +863,9 @@ mixin _ServersModelFilter on _ServersModelBase {
       _geoCountries = null;
     }
     _changed(rows: false, narrow: narrows);
+    if ((_multi[tab]?.length ?? 0) > 1) {
+      _pruneMulti();
+    }
   }
 
   /// Filters that hide servers of the chosen game are set (05 L2a: Change filters gold).

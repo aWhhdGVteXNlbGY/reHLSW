@@ -390,6 +390,7 @@ class _ServersWindowState extends State<ServersWindow> with WidgetsBindingObserv
     _details.follow(_detailsShown);
     // Keep an active Rcon session alive while Refresh all purges and refills the Internet list.
     final sel = _m.selected;
+    _lastSelectedRow = sel;
     if (sel != null || !_m.scanning) {
       _rcon.follow(sel);
     }
@@ -463,6 +464,17 @@ class _ServersWindowState extends State<ServersWindow> with WidgetsBindingObserv
   }
 
   ServersTab? _lastTab;
+  ListRow? _lastSelectedRow;
+
+  void _maybeRefreshOnSelect(ListRow? row) {
+    if (!hostHasDesktop || row == null || _detailsShown) {
+      return;
+    }
+    if (_join.quiet(row) || _m.isTrafficPaused) {
+      return;
+    }
+    unawaited(_m.refreshRow(row));
+  }
 
   /// A tab change restores that tab's scroll position; the details follow the selection.
   plat.UpdateInfo? _offered;
@@ -488,6 +500,10 @@ class _ServersWindowState extends State<ServersWindow> with WidgetsBindingObserv
     _details.follow(_detailsShown);
     // Keep an active Rcon session alive while Refresh all purges and refills the Internet list.
     final sel = _m.selected;
+    if (!identical(sel, _lastSelectedRow)) {
+      _lastSelectedRow = sel;
+      _maybeRefreshOnSelect(sel);
+    }
     if (sel != null || !_m.scanning) {
       _rcon.follow(sel);
     }
@@ -2130,6 +2146,15 @@ class _ServersWindowState extends State<ServersWindow> with WidgetsBindingObserv
     final compat = _join.compatibleClients(r);
     // a WARDOGS row has a join code in the place of an address
     final codes = rows.every(_m.isWardogsRow);
+    bool canRefreshRow(ListRow x) {
+      if (!hostHasDesktop || x.rec.invite.isNotEmpty || x.rec.host.isEmpty || x.rec.port <= 0) {
+        return false;
+      }
+      final d = _m.catalog.byName(x.rec.game);
+      return d != null && d.family.isNotEmpty && _m.net.canAsk(d);
+    }
+
+    final canRefresh = rows.any(canRefreshRow);
     showMenuAt(
       context,
       at,
@@ -2154,6 +2179,13 @@ class _ServersWindowState extends State<ServersWindow> with WidgetsBindingObserv
         else if (hostHasGames)
           MenuEntry('Connect using other client...', key: const ValueKey<String>('row-menu:other-client'), enabled: _join.choices.length >= 2, onTap: () => unawaited(_join.otherClient(r))),
         const MenuEntry.separator(),
+        if (hostHasDesktop)
+          MenuEntry(
+            many ? 'Refresh ${rows.length} servers' : 'Refresh',
+            key: const ValueKey<String>('row-menu:refresh'),
+            enabled: canRefresh,
+            onTap: many ? () => unawaited(_m.refreshRows(rows)) : () => unawaited(_m.refreshRow(r, force: true)),
+          ),
         MenuEntry('Server info...', onTap: () => unawaited(_openInfo(r))),
         if (hostHasTraceroute) MenuEntry('Traceroute...', key: const ValueKey<String>('row-menu:traceroute'), shortcut: 'Ctrl+T', enabled: r.rec.host.isNotEmpty, onTap: () => _openTraceroute(r)),
         if (hostHasGames) MenuEntry(
@@ -2370,6 +2402,7 @@ class _ServersWindowState extends State<ServersWindow> with WidgetsBindingObserv
         }
         if (viewport == WebViewport.tablet) {
           final actions = ServerListActions(
+            onSelect: _maybeRefreshOnSelect,
             onOpen: _connect,
             onMenu: _rowMenu,
             onCopy: _copy,
@@ -2417,6 +2450,7 @@ class _ServersWindowState extends State<ServersWindow> with WidgetsBindingObserv
         // reHLSW Retro (13 S100b, S100e): the old Classic window around the shared list and bands, drawn by the theme's look
         if (RetroScope.of(context) != null) {
           final actions = ServerListActions(
+            onSelect: _maybeRefreshOnSelect,
             onOpen: _connect,
             onMenu: _rowMenu,
             onCopy: _copy,
@@ -2537,6 +2571,7 @@ class _ServersWindowState extends State<ServersWindow> with WidgetsBindingObserv
         }
         if (c.kit != null) {
           final actions = ServerListActions(
+            onSelect: _maybeRefreshOnSelect,
             onOpen: _connect,
             onMenu: _rowMenu,
             onCopy: _copy,
@@ -2629,6 +2664,7 @@ class _ServersWindowState extends State<ServersWindow> with WidgetsBindingObserv
                   _sideMin = sideMin;
                   _sideMax = sideMax;
                   final actions = ServerListActions(
+                    onSelect: _maybeRefreshOnSelect,
                     onOpen: _connect,
                     onMenu: _rowMenu,
                     onCopy: _copy,

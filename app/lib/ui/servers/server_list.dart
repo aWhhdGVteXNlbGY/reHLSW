@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'dart:math' as math;
 
-import 'package:flutter/foundation.dart' show ValueListenable;
+import 'package:flutter/foundation.dart' show TargetPlatform, ValueListenable, defaultTargetPlatform;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
@@ -1124,7 +1124,10 @@ class ServerListController extends ChangeNotifier {
 
 /// What the list asks the window to do.
 class ServerListActions {
-  const ServerListActions({this.onOpen, this.onMenu, this.onCopy, this.onPaste, this.onDelete, this.onUndo, this.onEmptyMenu});
+  const ServerListActions({this.onSelect, this.onOpen, this.onMenu, this.onCopy, this.onPaste, this.onDelete, this.onUndo, this.onEmptyMenu});
+
+  /// Primary click on a row (used on Desktop to refresh when Preview is closed).
+  final void Function(ListRow row)? onSelect;
 
   /// Right click below the rows (L19b): the list menu at the global position.
   final void Function(Offset at)? onEmptyMenu;
@@ -2191,8 +2194,9 @@ class _RowsState extends State<_Rows> {
                           return;
                         }
                         final keys = HardwareKeyboard.instance;
-                        if (i != null && (keys.isShiftPressed || commandPressed)) {
-                          // L31: Shift+click a range from the anchor, Ctrl+click one row in or out
+                        final togglePressed = commandPressed || (defaultTargetPlatform == TargetPlatform.macOS && keys.isMetaPressed);
+                        if (i != null && (keys.isShiftPressed || togglePressed)) {
+                          // L31: Shift+click a range from the anchor, Ctrl/Cmd+click one row in or out
                           if (keys.isShiftPressed) {
                             ctl.model.selectRange(rows[i]);
                           } else {
@@ -2226,6 +2230,9 @@ class _RowsState extends State<_Rows> {
                         _lastDown = again ? null : now;
                         ctl.model.select(row);
                         ctl.rememberAnchor();
+                        if (row != null) {
+                          widget.actions.onSelect?.call(row);
+                        }
                         if (again && row != null) {
                           widget.actions.onOpen?.call(row);
                         }
@@ -2296,6 +2303,9 @@ class _RowsState extends State<_Rows> {
                             _lastDown = again ? null : downTime;
                             ctl.model.select(liveRow);
                             ctl.rememberAnchor();
+                            if (liveRow != null) {
+                              widget.actions.onSelect?.call(liveRow);
+                            }
                             if (again && liveRow != null) {
                               widget.actions.onOpen?.call(liveRow);
                             }
