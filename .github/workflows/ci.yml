@@ -82,6 +82,72 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit 1 }
           Pop-Location
 
+      - name: Stage Windows portable build
+        if: github.event_name == 'push'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = (Select-String -Path app/lib/core/version.dart -Pattern "appVersion = '([0-9.]+)'").Matches[0].Groups[1].Value
+          $releaseDir = 'app/build/windows/x64/runner/Release'
+          $stage = 'dist/ci-portable/reHLSW'
+          if (Test-Path -LiteralPath 'dist/ci-portable') { Remove-Item -Recurse -Force -LiteralPath 'dist/ci-portable' }
+          New-Item -ItemType Directory -Force $stage | Out-Null
+          $leaveOut = @('*.pdb', 'crash', '*.dmp', '*.log', 'LICENSE', 'LICENSE.txt', 'THIRD-PARTY-NOTICES.md', 'LICENSES', 'native_assets.json')
+          foreach ($item in @(Get-ChildItem -LiteralPath $releaseDir -Force)) {
+            if (-not ($leaveOut | Where-Object { $item.Name -like $_ })) {
+              Copy-Item -Recurse -Force -LiteralPath $item.FullName $stage
+            }
+          }
+          foreach ($runtimeDir in @('data/user', 'data/games', 'data/usergames')) {
+            $p = Join-Path $stage $runtimeDir
+            if (Test-Path -LiteralPath $p) { Remove-Item -Recurse -Force -LiteralPath $p }
+          }
+          $readme = (Get-Content -Raw 'tools/app/release-README.txt').Replace('VERSION', $version)
+          [IO.File]::WriteAllText((Join-Path (Resolve-Path $stage).Path 'README.txt'), $readme.Replace("`r`n", "`n").Replace("`n", "`r`n"), [Text.UTF8Encoding]::new($false))
+          Copy-Item -Force 'LICENSE.txt' (Join-Path $stage 'LICENSE.txt')
+          Copy-Item -Recurse -Force 'LICENSES' (Join-Path $stage 'LICENSES')
+          $requiredFiles = @(
+            'rehlsw.exe',
+            'flutter_windows.dll',
+            'data/app.so',
+            'data/icudtl.dat',
+            'data/flutter_assets/AssetManifest.bin',
+            'data/flutter_assets/NOTICES.Z',
+            'data/shipped/games/index.yml',
+            'data/shipped/geo/geoip.rgeo.gz',
+            'data/shipped/lang/_template.txt',
+            'data/shipped/icons/flags_atlas.png',
+            'data/shipped/icons/flags_atlas.json',
+            'README.txt',
+            'LICENSE.txt',
+            'LICENSES/THIRD-PARTY-NOTICES.md'
+          )
+          foreach ($rel in $requiredFiles) {
+            if (-not (Test-Path -LiteralPath (Join-Path $stage $rel) -PathType Leaf)) {
+              Write-Error "missing $rel in Windows portable stage"
+              exit 1
+            }
+          }
+          if (-not (Test-Path -LiteralPath (Join-Path $stage 'data/shipped/icons/games') -PathType Container)) {
+            Write-Error 'missing data/shipped/icons/games in Windows portable stage'
+            exit 1
+          }
+          foreach ($unexpected in @('data/user', 'rehlsw.pdb', 'native_assets.json')) {
+            if (Test-Path -LiteralPath (Join-Path $stage $unexpected)) {
+              Write-Error "unexpected $unexpected in Windows portable stage"
+              exit 1
+            }
+          }
+
+      - name: Upload Windows portable build
+        if: github.event_name == 'push'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: rehlsw-windows-x64-ci
+          retention-days: 14
+          if-no-files-found: error
+          path: dist/ci-portable/reHLSW
+
   windows-core:
     runs-on: windows-2022
     timeout-minutes: 20
@@ -247,7 +313,7 @@ jobs:
 
       - name: Build Linux release
         run: |
-          (cd app && flutter build linux --release --no-pub)
+          (cd app && flutter build linux --release --no-pub --dart-define-from-file=release.json)
 
       - name: Smoke test Linux packaging and signed repo
         run: |
@@ -280,6 +346,50 @@ jobs:
           test -s "$REPO/rpm/rehlsw.repo"
           test -s "$REPO/rpm/x86_64/repodata/repomd.xml.asc"
           test ! -e "$REPO/index.html"
+
+      - name: Stage Linux portable build
+        if: github.event_name == 'push'
+        run: |
+          set -euo pipefail
+          VERSION=$(sed -n "s/.*appVersion = '\([0-9.]*\)'.*/\1/p" app/lib/core/version.dart | head -n 1)
+          STAGE="dist/ci-portable/reHLSW"
+          rm -rf dist/ci-portable
+          mkdir -p "$STAGE"
+          cp -a "app/build/linux/x64/release/bundle/." "$STAGE/"
+          rm -rf "$STAGE/data/user" "$STAGE/data/games" "$STAGE/data/usergames"
+          rm -f "$STAGE/native_assets.json" "$STAGE/lib/native_assets.json"
+          sed "s/VERSION/$VERSION/g" tools/app/release-README-linux.txt > "$STAGE/README.txt"
+          cp LICENSE.txt "$STAGE/LICENSE.txt"
+          cp -r LICENSES "$STAGE/LICENSES"
+          test -x "$STAGE/rehlsw"
+          test -f "$STAGE/lib/libapp.so"
+          test -f "$STAGE/lib/libflutter_linux_gtk.so"
+          test -f "$STAGE/data/icudtl.dat"
+          test -f "$STAGE/data/flutter_assets/AssetManifest.bin"
+          test -f "$STAGE/data/flutter_assets/NOTICES.Z"
+          test -f "$STAGE/data/shipped/games/index.yml"
+          test -f "$STAGE/data/shipped/geo/geoip.rgeo.gz"
+          test -f "$STAGE/data/shipped/lang/_template.txt"
+          test -d "$STAGE/data/shipped/icons/games"
+          test -f "$STAGE/data/shipped/icons/flags_atlas.png"
+          test -f "$STAGE/data/shipped/icons/flags_atlas.json"
+          test -f "$STAGE/data/rehlsw.png"
+          test -f "$STAGE/README.txt"
+          test -f "$STAGE/LICENSE.txt"
+          test -f "$STAGE/LICENSES/THIRD-PARTY-NOTICES.md"
+          test ! -e "$STAGE/data/user"
+          test ! -e "$STAGE/native_assets.json"
+          test ! -e "$STAGE/lib/native_assets.json"
+          tar -C dist/ci-portable -czf dist/ci-portable/rehlsw-linux-x64-ci.tar.gz reHLSW
+
+      - name: Upload Linux portable build
+        if: github.event_name == 'push'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: rehlsw-linux-x64-ci
+          retention-days: 14
+          if-no-files-found: error
+          path: dist/ci-portable/rehlsw-linux-x64-ci.tar.gz
 
   web:
     runs-on: ubuntu-24.04
