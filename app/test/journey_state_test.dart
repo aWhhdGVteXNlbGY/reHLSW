@@ -199,7 +199,7 @@ void main() {
       (m, ui) => (m.sortColumn, m.sortAsc),
     ),
     'filters': (
-      (m, ui) => m.setFilters(name: 'abc', map: 'dm', latency: 150, notFull: true, hasPlayers: true, noPassword: true, dead: true, fake: true),
+      (m, ui) => m.setFilters(name: 'abc', map: 'dm', latency: 150, notFull: true, hasPlayers: true, noPassword: true, dead: true, fake: false),
       (m, ui) => (m.fName, m.fMap, m.fLatency, m.fNotFull, m.fHasPlayers, m.fNoPassword, m.hideDead, m.hideFake),
     ),
     'pinned games': (

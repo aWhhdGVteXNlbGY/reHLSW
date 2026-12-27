@@ -13,8 +13,8 @@ import 'model_test.dart' show q3, q3Net;
 import 'support.dart';
 
 Future<ServersModel> listed(WidgetTester tester, {UiSettings? ui}) async {
-  // Hide fake servers on (off by default): the 20 servers of q3Net without its farm of 62, which copies their names
-  final m = model(net: q3Net())..setFilters(fake: true);
+  // Hide fake servers is on by default: the 20 servers of q3Net without its farm of 62, which copies their names
+  final m = model(net: q3Net());
   m.chooseGame(q3);
   await tester.runAsync(() => Future<void>.delayed(Duration.zero));
   await pumpApp(tester, m, ui: ui ?? (UiSettings(m.settings)..setInfo(false)));
@@ -25,8 +25,8 @@ Finder row(String name) => find.ancestor(of: find.text(name), matching: find.byW
 
 void main() {
   testWidgets('an empty server keeps the normal colour, only its players text is dim; a silent one is dim as a whole row (L1, owner 2026-11-27)', (tester) async {
-    // Hide fake servers on (off by default): the farm of q3Net copies the names of the 20 servers
-    final m = model(net: q3Net())..setFilters(fake: true);
+    // Hide fake servers is on by default: the farm of q3Net copies the names of the 20 servers
+    final m = model(net: q3Net());
     m.chooseGame(q3);
     await tester.runAsync(() => Future<void>.delayed(Duration.zero));
     final empty = m.view.firstWhere((r) => r.rec.name == 'Server 0');
@@ -227,8 +227,8 @@ void main() {
     await tester.pump();
     await tester.tap(find.byKey(const ValueKey<String>('filter:reset')));
     await tester.pump();
-    // Reset puts every box back to off, Hide fake servers too: the farm of 62 shows beside the 20 servers
-    expect((m.fName, m.fLatency, m.fNotFull, m.hideFake, m.view.length), ('', 0, false, false, 82));
+    // Reset puts every box back to default (Hide fake servers stays on, so the farm of 62 stays hidden)
+    expect((m.fName, m.fLatency, m.fNotFull, m.hideFake, m.view.length), ('', 0, false, true, 20));
   });
 
   testWidgets('game picker (sidebar): pinned first with a star, then every other game; typing filters; a pick enters the recent part (L28)', (tester) async {

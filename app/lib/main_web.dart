@@ -120,7 +120,7 @@ Future<void> main() async {
         ..history = History(now: model.now)
         ..resetSessionState()
         ..resetFilters()
-        ..setFilters(fake: model.defaultHideFake);
+        ..setFilters(fake: true);
       prevChanged?.call();
       store.reset();
       fs.clearUserStorage();

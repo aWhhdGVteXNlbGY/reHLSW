@@ -803,10 +803,10 @@ mixin _ServersModelFilter on _ServersModelBase {
       !fNoBots &&
       (!isWardogsGame || (!fWdLimitedGear && !fWdInfantryOnly && !fWdHardcore)) &&
       !hideDead &&
-      (hideFake == defaultHideFake || tab != ServersTab.internet) &&
+      (hideFake || tab != ServersTab.internet) &&
       (!scanInstalledOnly || tab == ServersTab.internet);
 
-  /// The filters the open tab shows back at their defaults (desktop: all off; Web Lite: Hide fake servers on).
+  /// The filters the open tab shows back at their defaults (Hide fake servers on on Internet, other checkboxes off, dropdowns All, text fields empty).
   void resetFilters() {
     if (tab != ServersTab.internet && scanInstalledOnly) {
       settings.setBool('lan.installedOnly', false);
@@ -827,7 +827,7 @@ mixin _ServersModelFilter on _ServersModelBase {
       wdInfantryOnly: false,
       wdHardcore: false,
       dead: false,
-      fake: tab == ServersTab.internet ? defaultHideFake : null,
+      fake: tab == ServersTab.internet ? true : null,
     );
   }
 

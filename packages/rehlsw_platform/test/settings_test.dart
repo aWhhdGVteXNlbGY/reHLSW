@@ -33,13 +33,13 @@ void main() {
     expect(isDroppedKey('lists.service'), isTrue);
   });
 
-  test('boolean keys have expected defaults (srv.hideDead/srv.hideFake off)', () {
+  test('boolean keys have expected defaults (srv.hideDead off, srv.hideFake on)', () {
     const expectedBools = <String, String>{
       'app.closeOnLaunch': '0',
       'ui.smooth': '0',
       'geo.enabled': '1',
       'srv.hideDead': '0',
-      'srv.hideFake': '0',
+      'srv.hideFake': '1',
       'srv.quickadd.fav': '1',
       'srv.ip': '1',
       'srv.f.noBots': '0',
@@ -60,7 +60,7 @@ void main() {
     }
     expect(wrong, isEmpty);
     expect(Settings().boolOf('srv.hideDead'), isFalse);
-    expect(Settings().boolOf('srv.hideFake'), isFalse);
+    expect(Settings().boolOf('srv.hideFake'), isTrue);
   });
 
   test('toolbar icon mode and the band panels (05 L0, 06 S0)', () {

@@ -183,7 +183,6 @@ abstract class _ServersModelBase extends ChangeNotifier {
     DateTime Function()? now,
     Duration Function()? mono,
     this.queryResolve,
-    this.defaultHideFake = !hostHasDesktop,
   }) : _save = save ?? (() {}),
        _mono = mono ?? _monoOf(now),
        now = now ?? DateTime.now,
@@ -223,9 +222,6 @@ abstract class _ServersModelBase extends ChangeNotifier {
 
   /// Host name to IPv4 for Steam joins (07 J5); null in tests.
   final Future<String?> Function(String host, int timeoutMs)? queryResolve;
-
-  /// Default state of "Hide fake servers" when `srv.hideFake` is unset: on in Web Lite, off on desktop.
-  final bool defaultHideFake;
 
   /// A server named by a link (J11): asked once (the game from the link or from its answer), shown selected in the
   /// Internet list of its game; null when it does not answer.
@@ -816,7 +812,7 @@ abstract class _ServersModelBase extends ChangeNotifier {
   /// The rows the filters choose from.
   int get sourceLength => _source.length;
   int fLatency = 0;
-  bool fNotFull = false, fHasPlayers = false, fNoPassword = false, fNoBots = false, hideDead = false, hideFake = false;
+  bool fNotFull = false, fHasPlayers = false, fNoPassword = false, fNoBots = false, hideDead = false, hideFake = true;
   bool fWdLimitedGear = false, fWdInfantryOnly = false, fWdHardcore = false;
 
   /// Cached live metadata (`Anti-Cheat`, `AddOns`, `Limits`) keyed by `ListRow.key`.
@@ -1286,9 +1282,9 @@ abstract class _ServersModelBase extends ChangeNotifier {
       _sel[x] = s.isEmpty ? null : s;
       scroll[x] = int.tryParse(settings.get('srv.scroll.${x.id}')) ?? 0;
     }
-    // Server-list filter checkboxes default to off on desktop; Web Lite defaults Hide fake servers to on.
+    // Hide fake servers defaults to on, and other server-list filter checkboxes default to off.
     hideDead = settings.getBool('srv.hideDead', false);
-    hideFake = settings.getBool('srv.hideFake', defaultHideFake);
+    hideFake = settings.getBool('srv.hideFake', true);
     fName = settings.get('srv.f.name');
     fMap = settings.get('srv.f.map');
     fVersion = settings.get('srv.f.version');
@@ -3741,7 +3737,6 @@ class ServersModel extends _ServersModelBase with _ServersModelFilter, _ServersM
     super.now,
     super.mono,
     super.queryResolve,
-    super.defaultHideFake,
   }) {
     _load();
   }

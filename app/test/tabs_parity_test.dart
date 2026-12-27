@@ -137,7 +137,7 @@ void main() {
         testWidgets('05 L2d Reset on Favorites, History and Lan leaves Hide fake servers, the Internet filter, alone', (t) async {
           final (m, ui, _) = await pumpSkin(t, skin, net: _net());
           ui.setFilters(true);
-          m.setFilters(dead: false, fake: true);
+          m.setFilters(dead: false, fake: false);
           for (final tab in <ServersTab>[ServersTab.lists, ServersTab.history, ServersTab.lan]) {
             await chooseTab(t, skin, tab);
             await _frames(t);
@@ -150,14 +150,14 @@ void main() {
             await t.tap(reset);
             await _frames(t);
             expect(m.fName, isEmpty, reason: '$skin $tab');
-            expect(m.hideFake, isTrue, reason: '$skin $tab: the hidden Internet box is not changed');
+            expect(m.hideFake, isFalse, reason: '$skin $tab: the hidden Internet box is not changed');
           }
           await chooseTab(t, skin, ServersTab.internet);
           await _frames(t);
-          expect(m.filtersAtReset, isFalse, reason: 'Internet shows Hide fake servers on');
+          expect(m.filtersAtReset, isFalse, reason: 'Internet shows Hide fake servers off');
           await t.tap(_key('filter:reset'));
           await _frames(t);
-          expect(m.hideFake, isFalse);
+          expect(m.hideFake, isTrue);
           await _end(t);
         });
       }

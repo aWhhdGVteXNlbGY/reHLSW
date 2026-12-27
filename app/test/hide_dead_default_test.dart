@@ -1,4 +1,4 @@
-// All server-list filter checkboxes default to off on fresh start and on Reset; explicit toggles persist.
+// Hide fake servers defaults to on and other filter checkboxes default to off on fresh start and Reset. Explicit toggles persist.
 import 'package:flutter_test/flutter_test.dart';
 import 'package:rehlsw/core/servers_model.dart';
 import 'package:rehlsw_platform/rehlsw_platform.dart' as plat;
@@ -7,14 +7,14 @@ import 'model_test.dart' show q3Net;
 import 'support.dart';
 
 void main() {
-  test('fresh profile and missing settings: all filter checkboxes are off and filtersAtReset is true', () {
+  test('fresh profile and missing settings: hideFake is on, other filter checkboxes are off, and filtersAtReset is true', () {
     final m = model(settings: plat.Settings());
     expect(m.fNotFull, isFalse);
     expect(m.fHasPlayers, isFalse);
     expect(m.fNoPassword, isFalse);
     expect(m.fNoBots, isFalse);
     expect(m.hideDead, isFalse);
-    expect(m.hideFake, isFalse);
+    expect(m.hideFake, isTrue);
     expect(m.fWdLimitedGear, isFalse);
     expect(m.fWdInfantryOnly, isFalse);
     expect(m.fWdHardcore, isFalse);
@@ -30,20 +30,20 @@ void main() {
     m.dispose();
   });
 
-  test('explicitly toggled on stays on over a restart', () {
+  test('explicit toggles persist over a restart', () {
     final s = plat.Settings()
       ..setBool('srv.hideDead', true)
-      ..setBool('srv.hideFake', true);
+      ..setBool('srv.hideFake', false);
     final m = model(settings: s);
     expect(m.hideDead, isTrue);
-    expect(m.hideFake, isTrue);
+    expect(m.hideFake, isFalse);
     m.dispose();
 
     final m2 = model(settings: plat.Settings());
-    m2.setFilters(dead: true, fake: true, notFull: true, hasPlayers: true, noPassword: true, noBots: true);
+    m2.setFilters(dead: true, fake: false, notFull: true, hasPlayers: true, noPassword: true, noBots: true);
     final again = model(settings: m2.settings);
     expect(again.hideDead, isTrue);
-    expect(again.hideFake, isTrue);
+    expect(again.hideFake, isFalse);
     expect(again.fNotFull, isTrue);
     expect(again.fHasPlayers, isTrue);
     expect(again.fNoPassword, isTrue);
@@ -67,7 +67,7 @@ void main() {
     m.dispose();
   });
 
-  test('Reset sets all filter checkboxes off and clears text/dropdown filters', () {
+  test('Reset restores hideFake on, other filter checkboxes off, and clears text/dropdown filters', () {
     final m = model(settings: plat.Settings());
     m.setFilters(
       name: 'pub',
@@ -84,7 +84,7 @@ void main() {
       wdInfantryOnly: true,
       wdHardcore: true,
       dead: true,
-      fake: true,
+      fake: false,
     );
     expect(m.filtersAtReset, isFalse);
     m.resetFilters();
@@ -102,7 +102,7 @@ void main() {
     expect(m.fWdInfantryOnly, isFalse);
     expect(m.fWdHardcore, isFalse);
     expect(m.hideDead, isFalse);
-    expect(m.hideFake, isFalse);
+    expect(m.hideFake, isTrue);
     expect(m.filtersAtReset, isTrue);
 
     m.setTab(ServersTab.lan);
@@ -114,7 +114,7 @@ void main() {
     m.dispose();
   });
 
-  test('Web Lite defaults Hide fake servers to on, hides fake rows, persists opt-out, and resets back to on', () async {
+  test('Hide fake servers defaults to on, hides fake rows, persists opt-out, and resets back to on on Internet only', () async {
     final s = plat.Settings();
     final m = ServersModel(
       catalog: catalog,
@@ -122,7 +122,6 @@ void main() {
       settings: s,
       fs: plat.MemFs(),
       userDir: '/u',
-      defaultHideFake: true,
     );
     addTearDown(m.dispose);
     expect(m.hideFake, isTrue);
@@ -149,7 +148,6 @@ void main() {
       settings: s,
       fs: plat.MemFs(),
       userDir: '/u',
-      defaultHideFake: true,
     );
     addTearDown(reloaded.dispose);
     expect(reloaded.hideFake, isFalse);
@@ -160,7 +158,7 @@ void main() {
     reloaded.resetFilters();
     expect(reloaded.hideFake, isFalse);
 
-    // Reset on Internet tab restores Hide fake servers to Web Lite default (on).
+    // Reset on Internet tab restores Hide fake servers to default (on).
     reloaded.setTab(ServersTab.internet);
     reloaded.resetFilters();
     expect(reloaded.hideFake, isTrue);

@@ -30,7 +30,7 @@ const List<KeyDef> keyTable = [
   KeyDef('geo.enabled', KeyKind.boolean, '1'),
   KeyDef('servers.refreshSeconds', KeyKind.integer, '180', min: 30, max: 3600),
   KeyDef('srv.hideDead', KeyKind.boolean, '0'),
-  KeyDef('srv.hideFake', KeyKind.boolean, '0'),
+  KeyDef('srv.hideFake', KeyKind.boolean, '1'),
   KeyDef('srv.tab', KeyKind.integer, '-1', min: -1, max: 1000),
   KeyDef('srv.game.', KeyKind.text, ''),
   KeyDef('srv.scroll.', KeyKind.text, ''), KeyDef('srv.sel.', KeyKind.text, ''),
