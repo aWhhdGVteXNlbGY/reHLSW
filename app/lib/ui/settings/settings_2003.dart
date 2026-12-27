@@ -225,6 +225,7 @@ class SettingsInterface2003 extends StatefulWidget {
       check('Smooth Window Rendering'),
       check('Close all windows when a game starts'),
       check('Offline GeoIP (Country & Region)'),
+      check('Split EU region into sub-regions'),
       Px.measure('APPEARANCE') + 8 + PxButton.widthOf('Reset', minWidth: 72),
       Px.measure('Reset to defaults') + 12,
       _labelColumn() + 120,
@@ -277,8 +278,8 @@ class _SettingsInterface2003State extends State<SettingsInterface2003> {
     Widget text(String t, double x, double baseline) => Positioned(left: x, top: baseline - 12, child: PxLabel(t));
     Widget button(String key, String label, double x, double y, double w, VoidCallback? on, {double h = 25}) =>
         Positioned(left: x, top: y, child: PxButton(label, key: ValueKey<String>(key), width: w, height: h, onTap: on));
-    Widget check(String key, String label, double x, double y, bool v, ValueChanged<bool> on) =>
-        Positioned(left: x, top: y, child: PxCheck(label, key: ValueKey<String>(key), checked: v, onChanged: on));
+    Widget check(String key, String label, double x, double y, bool v, ValueChanged<bool>? on, {bool enabled = true}) =>
+        Positioned(left: x, top: y, child: PxCheck(label, key: ValueKey<String>(key), checked: v, enabled: enabled, onChanged: on));
 
     return Stack(
       children: <Widget>[
@@ -420,6 +421,15 @@ class _SettingsInterface2003State extends State<SettingsInterface2003> {
         ],
         head(tr('GeoIP').toUpperCase(), rx, 434),
         check('settings:geoip-enabled', 'Offline GeoIP (Country & Region)', rx, 446, geoEnabled, _setGeoEnabled),
+        check(
+          'settings:split-eu-regions',
+          'Split EU region into sub-regions',
+          rx,
+          468,
+          ctl.splitEuRegions,
+          geoEnabled ? ctl.setSplitEuRegions : null,
+          enabled: geoEnabled,
+        ),
       ],
     );
   }

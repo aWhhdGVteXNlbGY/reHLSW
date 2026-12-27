@@ -714,7 +714,7 @@ mixin _ServersModelFilter on _ServersModelBase {
       out.sort((a, b) => keys[a]!.compareTo(keys[b]!));
       return <String>['All', ...out];
     }
-    return <String>['All', ...GeoService.regionLabels];
+    return <String>['All', ...GeoService.regionLabelsFor(splitEu: splitEuRegions)];
   }
 
   /// Active Region dropdown value, guaranteed to be present in [geoRegions].

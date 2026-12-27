@@ -64,11 +64,18 @@ void main() {
       expect(de?.countryName, 'Germany');
       expect(de?.regionKey, 'eu');
       expect(de?.regionLabel, 'EU');
+      expect(de?.subRegionKey, 'eu_central');
+      expect(de?.subRegionLabel, 'EU Central');
 
       // IPv4-mapped IPv6 works too.
       final gb = db.lookup('::ffff:194.0.0.10');
       expect(gb?.countryCode, 'GB');
       expect(gb?.regionLabel, 'EU');
+      expect(gb?.subRegionKey, 'eu_west');
+      expect(gb?.subRegionLabel, 'EU West');
+
+      expect(au.subRegionKey, isEmpty);
+      expect(usEnd?.subRegionLabel, isEmpty);
 
       // Gaps and private/unmapped ranges return null.
       expect(db.lookup('0.0.0.1'), isNull);
@@ -187,11 +194,18 @@ void main() {
     test('covers all 249 ISO-3166-1 alpha-2 codes and all target regions', () {
       expect(isoCountryTable.length, greaterThanOrEqualTo(249));
       final seenRegions = <String>{};
+      final seenEuSubRegions = <String>{};
       isoCountryTable.forEach((code, entry) {
         expect(code.length, 2);
         expect(code, code.toUpperCase());
         expect(entry.$1.isNotEmpty, isTrue);
         seenRegions.add(entry.$2.label);
+        if (entry.$2 == GeoRegion.eu) {
+          expect(entry.$3, isNotNull, reason: '$code must have an EU sub-region');
+          seenEuSubRegions.add(entry.$3!.label);
+        } else {
+          expect(entry.$3, isNull, reason: '$code must not have an EU sub-region');
+        }
       });
       expect(
         seenRegions,
@@ -205,12 +219,27 @@ void main() {
           'Africa',
         ]),
       );
+      expect(
+        seenEuSubRegions,
+        unorderedEquals([
+          'EU West',
+          'EU Central',
+          'EU East',
+          'EU North',
+          'EU South',
+        ]),
+      );
 
       expect(OfflineGeoIp.byCountryCode('de')?.regionLabel, 'EU');
+      expect(OfflineGeoIp.byCountryCode('de')?.subRegionLabel, 'EU Central');
       expect(OfflineGeoIp.byCountryCode('fr')?.regionLabel, 'EU');
+      expect(OfflineGeoIp.byCountryCode('fr')?.subRegionLabel, 'EU West');
       expect(OfflineGeoIp.byCountryCode('ua')?.regionLabel, 'EU');
+      expect(OfflineGeoIp.byCountryCode('ua')?.subRegionLabel, 'EU East');
       expect(OfflineGeoIp.byCountryCode('fi')?.regionLabel, 'EU');
+      expect(OfflineGeoIp.byCountryCode('fi')?.subRegionLabel, 'EU North');
       expect(OfflineGeoIp.byCountryCode('it')?.regionLabel, 'EU');
+      expect(OfflineGeoIp.byCountryCode('it')?.subRegionLabel, 'EU South');
       expect(OfflineGeoIp.byCountryCode('ca')?.regionLabel, 'North America');
       expect(OfflineGeoIp.byCountryCode('ar')?.regionLabel, 'South America');
       expect(OfflineGeoIp.byCountryCode('kr')?.regionLabel, 'Asia');

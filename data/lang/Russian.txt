@@ -863,6 +863,7 @@ Copied {n} rows => Скопировано строк: {n}
 Admin alert from {sender}: {text} => Вызов админа от {sender}: {text}
 GeoIP => GeoIP
 Offline GeoIP (Country & Region) => Автономный GeoIP (Страна и Регион)
+Split EU region into sub-regions => Разделить регион EU на подрегионы
 Font => Шрифт
 Default (Lucida Sans Unicode) => По умолчанию (Lucida Sans Unicode)
 Change value... => Изменить значение...

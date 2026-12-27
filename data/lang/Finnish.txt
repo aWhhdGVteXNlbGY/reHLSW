@@ -865,6 +865,7 @@ Copied {n} rows => {n} riviä kopioitu
 Admin alert from {sender}: {text} => Ylläpitäjähälytys käyttäjältä {sender}: {text}
 GeoIP => GeoIP
 Offline GeoIP (Country & Region) => Paikallinen GeoIP (Maa ja Alue)
+Split EU region into sub-regions => Jaa EU-alue osa-alueisiin
 Font => Fontti
 Default (Lucida Sans Unicode) => Oletus (Lucida Sans Unicode)
 Change value... => Muuta arvoa...

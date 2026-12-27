@@ -865,6 +865,7 @@ Copied {n} rows => 已複製 {n} 列
 Admin alert from {sender}: {text} => 來自 {sender} 的管理員警報: {text}
 GeoIP => GeoIP
 Offline GeoIP (Country & Region) => 離線 GeoIP (國家與地區)
+Split EU region into sub-regions => 將 EU 地區拆分為子地區
 Font => 字型
 Default (Lucida Sans Unicode) => 預設 (Lucida Sans Unicode)
 Change value... => 修改值...

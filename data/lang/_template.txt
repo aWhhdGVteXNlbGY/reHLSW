@@ -865,6 +865,7 @@ Copied {n} rows =>
 Admin alert from {sender}: {text} => 
 GeoIP => 
 Offline GeoIP (Country & Region) => 
+Split EU region into sub-regions => 
 Font => 
 Default (Lucida Sans Unicode) => 
 Change value... => 

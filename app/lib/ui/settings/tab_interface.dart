@@ -589,6 +589,13 @@ class _SettingsInterfaceTabState extends State<SettingsInterfaceTab> {
                             label: 'Offline GeoIP (Country & Region)',
                             onChanged: _setGeoEnabled,
                           ),
+                          SizedBox(height: m.px(6)),
+                          ToggleSwitch(
+                            key: const ValueKey<String>('settings:split-eu-regions'),
+                            value: ctl.splitEuRegions,
+                            label: 'Split EU region into sub-regions',
+                            onChanged: geoEnabled ? ctl.setSplitEuRegions : null,
+                          ),
                         ],
                       );
                     },

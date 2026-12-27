@@ -1056,12 +1056,54 @@ abstract class _ServersModelBase extends ChangeNotifier {
   /// True when the region filter dropdown is active and visible on the current tab/game.
   bool get geoRegionFilterAvailable => isWardogsGame || (tab != ServersTab.lan && GeoService.instance.enabled);
 
+  /// True when non-WARDOGS Region filter splits `EU` into `EU West`, `EU Central`, `EU East`, `EU North`, `EU South`.
+  bool get splitEuRegions => settings.getBool(GeoService.splitEuRegionsSettingKey, false);
+
+  /// Updates `srv.splitEuRegions`, normalizes the active region filter cleanly, and refreshes listeners live.
+  void setSplitEuRegions(bool enabled) {
+    if (splitEuRegions == enabled && settings.ini.containsKey(GeoService.splitEuRegionsSettingKey)) {
+      return;
+    }
+    settings.setBool(GeoService.splitEuRegionsSettingKey, enabled);
+    final norm = _normalizeGeoRegion(fGeoRegion);
+    if (norm != fGeoRegion) {
+      fGeoRegion = norm;
+      _saveFilters();
+    } else {
+      _save();
+    }
+    _changed();
+  }
+
+  /// Re-normalizes the active region filter after external GeoIP setting changes (such as Reset to defaults).
+  void syncGeoSettings({bool persist = true}) {
+    final norm = _normalizeGeoRegion(fGeoRegion);
+    if (norm != fGeoRegion) {
+      fGeoRegion = norm;
+      if (persist) {
+        _saveFilters();
+      } else {
+        _filtersKept = _filterValues();
+      }
+    }
+    _changed();
+  }
+
   /// Normalizes a region filter value for the active game/tab.
-  /// On non-WARDOGS tabs, legacy EU or WARDOGS sub-regions map to their canonical [GeoRegion.label] or `''`.
+  /// On non-WARDOGS tabs:
+  /// - When [splitEuRegions] is false, legacy or WARDOGS EU sub-regions map to `EU`.
+  /// - When [splitEuRegions] is true, EU sub-regions stay intact and broad `EU` / `Europe` falls back to `''` (`All`).
   String _normalizeGeoRegion(String raw) {
     final trimmed = raw.trim();
     if (trimmed.isEmpty || isWardogsGame) {
       return trimmed;
+    }
+    if (splitEuRegions) {
+      final sub = euSubRegionLabelOf(trimmed);
+      if (sub.isNotEmpty) return sub;
+      final broad = geoRegionLabelOf(trimmed);
+      if (broad == GeoRegion.eu.label) return '';
+      return broad;
     }
     return geoRegionLabelOf(trimmed);
   }

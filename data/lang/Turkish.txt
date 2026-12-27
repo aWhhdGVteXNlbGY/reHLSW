@@ -865,6 +865,7 @@ Copied {n} rows => {n} satır kopyalandı
 Admin alert from {sender}: {text} => {sender} yönetici uyarısı: {text}
 GeoIP => GeoIP
 Offline GeoIP (Country & Region) => Çevrimdışı GeoIP (Ülke ve Bölge)
+Split EU region into sub-regions => EU bölgesini alt bölgelere ayır
 Font => Yazı tipi
 Default (Lucida Sans Unicode) => Varsayılan (Lucida Sans Unicode)
 Change value... => Değeri değiştir...

@@ -865,6 +865,7 @@ Copied {n} rows => Nukopijuota {n} eilučių
 Admin alert from {sender}: {text} => Administratoriaus įspėjimas nuo {sender}: {text}
 GeoIP => GeoIP
 Offline GeoIP (Country & Region) => Neprisijungęs GeoIP (Šalis ir Regionas)
+Split EU region into sub-regions => Suskirstyti EU regioną į subregionus
 Font => Šriftas
 Default (Lucida Sans Unicode) => Numatytasis (Lucida Sans Unicode)
 Change value... => Keisti reikšmę...

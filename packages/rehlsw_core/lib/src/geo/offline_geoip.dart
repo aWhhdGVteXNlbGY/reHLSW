@@ -16,18 +16,24 @@ class GeoLocation {
     required this.countryName,
     required this.regionKey,
     required this.regionLabel,
+    this.subRegionKey = '',
+    this.subRegionLabel = '',
   });
 
   final String countryCode;
   final String countryName;
   final String regionKey;
   final String regionLabel;
+  final String subRegionKey;
+  final String subRegionLabel;
 
   Map<String, Object?> toJson() => <String, Object?>{
         'countryCode': countryCode,
         'countryName': countryName,
         'regionKey': regionKey,
         'regionLabel': regionLabel,
+        if (subRegionKey.isNotEmpty) 'subRegionKey': subRegionKey,
+        if (subRegionLabel.isNotEmpty) 'subRegionLabel': subRegionLabel,
       };
 
   @override
@@ -36,10 +42,12 @@ class GeoLocation {
       other.countryCode == countryCode &&
       other.countryName == countryName &&
       other.regionKey == regionKey &&
-      other.regionLabel == regionLabel;
+      other.regionLabel == regionLabel &&
+      other.subRegionKey == subRegionKey &&
+      other.subRegionLabel == subRegionLabel;
 
   @override
-  int get hashCode => Object.hash(countryCode, countryName, regionKey, regionLabel);
+  int get hashCode => Object.hash(countryCode, countryName, regionKey, regionLabel, subRegionKey, subRegionLabel);
 
   @override
   String toString() => '$countryCode ($countryName, $regionLabel)';
@@ -263,11 +271,14 @@ class OfflineGeoIp {
     if (upper.length != 2) return null;
     final entry = isoCountryTable[upper];
     if (entry == null) return null;
+    final sub = entry.$3;
     return _byCode[upper] ??= GeoLocation(
       countryCode: upper,
       countryName: entry.$1,
       regionKey: entry.$2.key,
       regionLabel: entry.$2.label,
+      subRegionKey: sub?.key ?? '',
+      subRegionLabel: sub?.label ?? '',
     );
   }
 

@@ -865,6 +865,7 @@ Copied {n} rows => Kopirano {n} redaka
 Admin alert from {sender}: {text} => Admin upozorenje od {sender}: {text}
 GeoIP => GeoIP
 Offline GeoIP (Country & Region) => Izvanmrežni GeoIP (Država i Regija)
+Split EU region into sub-regions => Podijeli EU regiju na podregije
 Font => Font
 Default (Lucida Sans Unicode) => Zadano (Lucida Sans Unicode)
 Change value... => Promijeni vrijednost...

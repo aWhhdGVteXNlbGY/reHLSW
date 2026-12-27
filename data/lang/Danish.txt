@@ -865,6 +865,7 @@ Copied {n} rows => {n} rækker kopieret
 Admin alert from {sender}: {text} => Admin-advarsel fra {sender}: {text}
 GeoIP => GeoIP
 Offline GeoIP (Country & Region) => Offline GeoIP (Land og Region)
+Split EU region into sub-regions => Opdel EU-region i underregioner
 Font => Skrifttype
 Default (Lucida Sans Unicode) => Standard (Lucida Sans Unicode)
 Change value... => Skift værdi...

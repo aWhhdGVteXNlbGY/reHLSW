@@ -194,6 +194,30 @@ class ServerRow {
   /// Normalized region bucket key (`eu`, `north_america`, ...), explicit or resolved via offline GeoIP.
   String get effectiveGeoRegionKey => geoRegion.isNotEmpty ? geoRegionKeyOf(geoRegion) : (_resolveGeo()?.regionKey ?? '');
 
+  /// European sub-region label (e.g. `EU Central`) when applicable, explicit or resolved via offline GeoIP / ISO country code.
+  String get effectiveGeoSubRegion {
+    final explicit = euSubRegionLabelOf(geoRegion);
+    if (explicit.isNotEmpty) return explicit;
+    final resolved = _resolveGeo()?.subRegionLabel ?? '';
+    if (resolved.isNotEmpty) return resolved;
+    if (countryCode.length == 2) {
+      return OfflineGeoIp.byCountryCode(countryCode)?.subRegionLabel ?? '';
+    }
+    return '';
+  }
+
+  /// Normalized European sub-region key (`eu_west`, `eu_central`, `eu_east`, `eu_north`, `eu_south`), or `''`.
+  String get effectiveGeoSubRegionKey {
+    final explicit = euSubRegionKeyOf(geoRegion);
+    if (explicit.isNotEmpty) return explicit;
+    final resolved = _resolveGeo()?.subRegionKey ?? '';
+    if (resolved.isNotEmpty) return resolved;
+    if (countryCode.length == 2) {
+      return OfflineGeoIp.byCountryCode(countryCode)?.subRegionKey ?? '';
+    }
+    return '';
+  }
+
   /// True when this row represents a WARDOGS server.
   bool get isWardogsRow =>
       gameLower == 'wardogs' || invite.contains('wardogs.game') || invite.contains('wardogserverlist.com');
@@ -379,6 +403,29 @@ String geoRegionLabelOf(String raw) {
   return '';
 }
 
+/// Normalizes an EU sub-region label or slug (`EU West`, `eu-west`, `eu_west`, ...) to its [EuSubRegion.key], or `''`.
+String euSubRegionKeyOf(String raw) {
+  final s = raw.trim().toLowerCase();
+  if (s.isEmpty) return '';
+  final slug = s.replaceAll(RegExp(r'[\s\-]+'), '_');
+  for (final r in EuSubRegion.values) {
+    if (slug == r.key || s == r.label.toLowerCase()) {
+      return r.key;
+    }
+  }
+  return '';
+}
+
+/// Maps an EU sub-region label or slug to its canonical [EuSubRegion.label], or `''`.
+String euSubRegionLabelOf(String raw) {
+  final key = euSubRegionKeyOf(raw);
+  if (key.isEmpty) return '';
+  for (final r in EuSubRegion.values) {
+    if (r.key == key) return r.label;
+  }
+  return '';
+}
+
 /// The server reported its bot count itself (A2S of a Steam app, the WON details tail): a certain count, not a ping guess.
 bool botsCertain(ServerRecord f) => f.bots > 0 && f.bots <= f.players && (f.botsByServer || f.appId > 0);
 
@@ -463,6 +510,7 @@ class ServerFilter {
 
   String? _geoRegionSrc;
   String _geoRegionKey = '';
+  String _geoRegionEuSubKey = '';
   String _geoRegionLower = '';
   String _geoRegionWardogsKey = '';
   bool _geoRegionIsBroad = false;
@@ -621,6 +669,7 @@ class ServerFilter {
       if (_geoRegionSrc != geoRegion) {
         _geoRegionSrc = geoRegion;
         _geoRegionKey = geoRegionKeyOf(geoRegion);
+        _geoRegionEuSubKey = euSubRegionKeyOf(geoRegion);
         _geoRegionLower = geoRegion.trim().toLowerCase();
         _geoRegionWardogsKey = wardogsRegionKeyOf(geoRegion);
         _geoRegionIsBroad = _geoRegionLower == 'europe' ||
@@ -628,11 +677,16 @@ class ServerFilter {
               (g) => g.label.toLowerCase() == _geoRegionLower || g.key == _geoRegionLower,
             );
       }
-      final rowGeoKey = r.effectiveGeoRegionKey;
-      final rowGeoLower = r.effectiveGeoRegion.trim().toLowerCase();
-      final matchedGeo =
-          (_geoRegionKey.isNotEmpty && rowGeoKey == _geoRegionKey) ||
-          (rowGeoLower.isNotEmpty && rowGeoLower == _geoRegionLower);
+      final bool matchedGeo;
+      if (_geoRegionEuSubKey.isNotEmpty) {
+        matchedGeo = r.effectiveGeoSubRegionKey == _geoRegionEuSubKey;
+      } else {
+        final rowGeoKey = r.effectiveGeoRegionKey;
+        final rowGeoLower = r.effectiveGeoRegion.trim().toLowerCase();
+        matchedGeo =
+            (_geoRegionKey.isNotEmpty && rowGeoKey == _geoRegionKey) ||
+            (rowGeoLower.isNotEmpty && rowGeoLower == _geoRegionLower);
+      }
       final bool matchedWardogs;
       if (matchedGeo || !r.isWardogsRow || r.wardogsRegionKey.isEmpty) {
         matchedWardogs = false;

@@ -193,10 +193,24 @@ void main() {
       expect(fEu.match(wdEuNorthRow, catalog), isTrue);
       expect(fEu.match(wdNaRow, catalog), isFalse);
 
-      // WARDOGS sub-region filter still matches only that exact WARDOGS sub-region.
+      // EU sub-region filters match matching European GeoIP rows and matching WARDOGS sub-regions only.
+      final fEuCentral = ServerFilter()..geoRegion = 'EU Central';
+      expect(fEuCentral.match(deRow, catalog), isTrue);
+      expect(fEuCentral.match(frRow, catalog), isFalse);
+      expect(fEuCentral.match(usRow, catalog), isFalse);
+      expect(fEuCentral.match(wdEuCentralRow, catalog), isTrue);
+      expect(fEuCentral.match(wdEuNorthRow, catalog), isFalse);
+      expect(fEuCentral.match(wdNaRow, catalog), isFalse);
+
+      final fEuWest = ServerFilter()..geoRegion = 'EU West';
+      expect(fEuWest.match(frRow, catalog), isTrue);
+      expect(fEuWest.match(deRow, catalog), isFalse);
+      expect(fEuWest.match(wdEuCentralRow, catalog), isFalse);
+
       final fEuNorth = ServerFilter()..geoRegion = 'EU North';
       expect(fEuNorth.match(wdEuNorthRow, catalog), isTrue);
       expect(fEuNorth.match(wdEuCentralRow, catalog), isFalse);
+      expect(fEuNorth.match(deRow, catalog), isFalse);
       expect(fEuNorth.match(wdNaRow, catalog), isFalse);
 
       final fNa = ServerFilter()..geoRegion = 'North America';
@@ -292,6 +306,175 @@ void main() {
       expect(m.fGeoRegion, isEmpty);
       expect(m.selectedGeoRegion, 'All');
       expect(m.geoRegions, expectedNonWardogs);
+    });
+
+    test('splitEuRegions setting expands EU into 5 sub-regions, normalizes transitions, and leaves WARDOGS native', () async {
+      const broadChoices = <String>[
+        'All',
+        'EU',
+        'North America',
+        'South America',
+        'Asia',
+        'Oceania',
+        'Middle East',
+        'Africa',
+      ];
+      const splitChoices = <String>[
+        'All',
+        'EU West',
+        'EU Central',
+        'EU East',
+        'EU North',
+        'EU South',
+        'North America',
+        'South America',
+        'Asia',
+        'Oceania',
+        'Middle East',
+        'Africa',
+      ];
+
+      final dbBytes = OfflineGeoIp.encodeCsv(
+        '198.51.100.0,198.51.100.255,DE\n'
+        '198.51.101.0,198.51.101.255,FR\n'
+        '203.0.113.0,203.0.113.255,US\n',
+      );
+      final db = OfflineGeoIp.fromBytes(dbBytes);
+      ServerRow.setGeoLookup(db.lookup);
+
+      final wd = catalog.byKey('wardogs')!;
+      final m = model(
+        net: FakeNet(
+          internet: <String, List<ServerRecord>>{
+            'Half-Life (Steam)': <ServerRecord>[
+              rec('Frankfurt', '198.51.100.10', 27015, game: 'Half-Life (Steam)'),
+              rec('Paris', '198.51.101.10', 27015, game: 'Half-Life (Steam)'),
+              rec('New York', '203.0.113.20', 27015, game: 'Half-Life (Steam)'),
+            ],
+            wd.name: <ServerRecord>[
+              ServerRecord(
+                host: '',
+                port: 0,
+                name: 'WD North',
+                game: wd.name,
+                map: 'Ozeti',
+                pingMs: 0,
+                mode: 'KOTH',
+                region: 'EU North',
+                version: 'Official',
+                invite: 'https://wardogserverlist.com/join?key=inst%7C1',
+                players: 50,
+                max: 100,
+              ),
+              ServerRecord(
+                host: '',
+                port: 0,
+                name: 'WD Central',
+                game: wd.name,
+                map: 'Ozeti',
+                pingMs: 0,
+                mode: 'KOTH',
+                region: 'EU Central',
+                version: 'Official',
+                invite: 'https://wardogserverlist.com/join?key=inst%7C2',
+                players: 60,
+                max: 100,
+              ),
+            ],
+          },
+        ),
+      );
+      addTearDown(m.dispose);
+
+      m
+        ..setTab(ServersTab.internet)
+        ..chooseGame('Half-Life (Steam)');
+      await pumpEventQueue();
+
+      // Default off: broad EU matches both Germany and France.
+      expect(m.splitEuRegions, isFalse);
+      expect(m.geoRegions, broadChoices);
+      m.setFilters(geoRegion: 'EU');
+      expect(m.view.map((r) => r.rec.name).toSet(), <String>{'Frankfurt', 'Paris'});
+
+      // Toggling false -> true via SettingsController normalizes 'EU' to '' ('All') and expands options live.
+      final ui = UiSettings(m.settings);
+      final ctl = SettingsController(ui: ui, catalog: catalog, fs: plat.MemFs(), userDir: '/user', servers: m);
+      addTearDown(ctl.dispose);
+
+      ctl.setSplitEuRegions(true);
+      expect(m.splitEuRegions, isTrue);
+      expect(m.fGeoRegion, isEmpty);
+      expect(m.selectedGeoRegion, 'All');
+      expect(m.geoRegions, splitChoices);
+      expect(m.view.length, 3);
+
+      // Filtering by EU Central vs EU West narrows European rows by sub-region.
+      m.setFilters(geoRegion: 'EU Central');
+      expect(m.fGeoRegion, 'EU Central');
+      expect(m.view.map((r) => r.rec.name).toList(), <String>['Frankfurt']);
+
+      m.setFilters(geoRegion: 'EU West');
+      expect(m.fGeoRegion, 'EU West');
+      expect(m.view.map((r) => r.rec.name).toList(), <String>['Paris']);
+
+      // Toggling true -> false normalizes 'EU West' cleanly back to 'EU'.
+      ctl.setSplitEuRegions(false);
+      expect(m.splitEuRegions, isFalse);
+      expect(m.fGeoRegion, 'EU');
+      expect(m.selectedGeoRegion, 'EU');
+      expect(m.geoRegions, broadChoices);
+      expect(m.view.map((r) => r.rec.name).toSet(), <String>{'Frankfurt', 'Paris'});
+
+      // WARDOGS always shows its native server sub-regions regardless of splitEuRegions.
+      m.chooseGame(wd.name);
+      await pumpEventQueue();
+      expect(m.geoRegions, <String>['All', 'EU Central', 'EU North']);
+      ctl.setSplitEuRegions(true);
+      expect(m.geoRegions, <String>['All', 'EU Central', 'EU North']);
+    });
+
+    testWidgets('Settings Split EU region toggle works live in Modern and 2003 skins and disables when GeoIP is off', (t) async {
+      final m = model();
+      addTearDown(m.dispose);
+      final ui = UiSettings(m.settings);
+      final ctl = SettingsController(ui: ui, catalog: catalog, fs: plat.MemFs(), userDir: '/user', servers: m);
+      addTearDown(ctl.dispose);
+
+      // Modern skin (Web Lite mode too): toggle sits under GeoIP and flips srv.splitEuRegions live.
+      await t.binding.setSurfaceSize(const Size(700, 720));
+      addTearDown(() => t.binding.setSurfaceSize(null));
+      await t.pumpWidget(
+        RehlswHost(
+          child: SizedBox(
+            width: 600,
+            height: 660,
+            child: SettingsWindow(ctl: ctl, iconOf: (_) => 'quake3', onClose: () {}, webLite: true),
+          ),
+        ),
+      );
+      await t.pump();
+
+      final splitFinder = find.byKey(const ValueKey<String>('settings:split-eu-regions'));
+      expect(splitFinder, findsOneWidget);
+      expect(ctl.splitEuRegions, isFalse);
+
+      await t.ensureVisible(splitFinder);
+      await t.tap(splitFinder);
+      await t.pump();
+      expect(ctl.splitEuRegions, isTrue);
+      expect(m.splitEuRegions, isTrue);
+      expect(m.geoRegions, contains('EU Central'));
+
+      // Disabling Offline GeoIP disables the split EU toggle so taps are ignored.
+      final geoFinder = find.byKey(const ValueKey<String>('settings:geoip-enabled'));
+      await t.ensureVisible(geoFinder);
+      await t.tap(geoFinder);
+      await t.pump();
+      expect(GeoService.instance.enabled, isFalse);
+      await t.tap(splitFinder);
+      await t.pump();
+      expect(ctl.splitEuRegions, isTrue);
     });
 
     test('sorting works across country, anticheat, addons, and limits', () {

@@ -42,6 +42,7 @@ void main() {
       'srv.hideFake': '1',
       'srv.quickadd.fav': '1',
       'srv.ip': '1',
+      'srv.splitEuRegions': '0',
       'srv.f.noBots': '0',
       'gi.cvars': '1',
       'gi.window.cvars': '0',
@@ -61,6 +62,7 @@ void main() {
     expect(wrong, isEmpty);
     expect(Settings().boolOf('srv.hideDead'), isFalse);
     expect(Settings().boolOf('srv.hideFake'), isTrue);
+    expect(Settings().boolOf('srv.splitEuRegions'), isFalse);
   });
 
   test('toolbar icon mode and the band panels (05 L0, 06 S0)', () {

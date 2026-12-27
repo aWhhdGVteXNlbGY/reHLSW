@@ -865,6 +865,7 @@ Copied {n} rows => Скопійовано рядків: {n}
 Admin alert from {sender}: {text} => Виклик адміна від {sender}: {text}
 GeoIP => GeoIP
 Offline GeoIP (Country & Region) => Офлайн GeoIP (Країна і Регіон)
+Split EU region into sub-regions => Розділити регіон EU на підрегіони
 Font => Шрифт
 Default (Lucida Sans Unicode) => Типовий (Lucida Sans Unicode)
 Change value... => Змінити значення...

@@ -6,7 +6,7 @@ import 'dart:ui' as ui;
 import 'package:flutter/foundation.dart' show ChangeNotifier, kIsWeb;
 import 'package:flutter/painting.dart' show Rect;
 import 'package:flutter/services.dart' show AssetBundle;
-import 'package:rehlsw_core/rehlsw_core.dart' show GeoLocation, GeoRegion, OfflineGeoIp, ServerRow;
+import 'package:rehlsw_core/rehlsw_core.dart' show EuSubRegion, GeoLocation, GeoRegion, OfflineGeoIp, ServerRow;
 
 import 'geo_loader_io.dart' if (dart.library.js_interop) 'geo_loader_web.dart';
 
@@ -86,8 +86,23 @@ class GeoService extends ChangeNotifier {
   /// Setting key controlling offline GeoIP lookups (`1` enabled by default).
   static const String enabledSettingKey = 'geo.enabled';
 
+  /// Setting key controlling whether EU is split into sub-regions in the Region filter (`0` off by default).
+  static const String splitEuRegionsSettingKey = 'srv.splitEuRegions';
+
   /// Ordered display labels for all offline geographic regions.
   static List<String> get regionLabels => <String>[for (final r in GeoRegion.values) r.label];
+
+  /// Ordered display labels for offline geographic regions, optionally expanding `EU` into its 5 sub-regions.
+  static List<String> regionLabelsFor({bool splitEu = false}) {
+    if (!splitEu) return regionLabels;
+    return <String>[
+      for (final r in GeoRegion.values)
+        if (r == GeoRegion.eu)
+          for (final sub in EuSubRegion.values) sub.label
+        else
+          r.label,
+    ];
+  }
 
   static const int _cacheLimit = 32768;
 

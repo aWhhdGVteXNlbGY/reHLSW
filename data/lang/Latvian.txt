@@ -865,6 +865,7 @@ Copied {n} rows => Nokopētas {n} rindas
 Admin alert from {sender}: {text} => Administratora brīdinājums no {sender}: {text}
 GeoIP => GeoIP
 Offline GeoIP (Country & Region) => Bezsaistes GeoIP (Valsts un Reģions)
+Split EU region into sub-regions => Sadalīt EU reģionu apakšreģionos
 Font => Fonts
 Default (Lucida Sans Unicode) => Noklusējuma (Lucida Sans Unicode)
 Change value... => Mainīt vērtību...

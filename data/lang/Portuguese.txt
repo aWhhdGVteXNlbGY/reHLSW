@@ -865,6 +865,7 @@ Copied {n} rows => {n} linhas copiadas
 Admin alert from {sender}: {text} => Alerta de admin de {sender}: {text}
 GeoIP => GeoIP
 Offline GeoIP (Country & Region) => GeoIP offline (País e Região)
+Split EU region into sub-regions => Dividir região EU em sub-regiões
 Font => Fonte
 Default (Lucida Sans Unicode) => Padrão (Lucida Sans Unicode)
 Change value... => Alterar valor...

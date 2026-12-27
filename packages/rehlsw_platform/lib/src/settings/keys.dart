@@ -40,6 +40,7 @@ const List<KeyDef> keyTable = [
   KeyDef('srv.extraCols', KeyKind.list, '', maxItems: 20),
   KeyDef('srv.order.', KeyKind.list, '', maxItems: 30),
   KeyDef('srv.f.geoRegion', KeyKind.text, '', maxChars: 40),
+  KeyDef('srv.splitEuRegions', KeyKind.boolean, '0'),
   KeyDef('srv.f.noBots', KeyKind.boolean, '0'),
   KeyDef('gi.cvars', KeyKind.boolean, '1'),
   KeyDef('gi.window.cvars', KeyKind.boolean, '0'),

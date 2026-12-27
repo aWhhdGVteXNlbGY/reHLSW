@@ -428,6 +428,22 @@ class SettingsController extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Whether non-WARDOGS Region filter splits `EU` into its 5 sub-regions (`srv.splitEuRegions`, default false).
+  bool get splitEuRegions => settings.getBool(GeoService.splitEuRegionsSettingKey, false);
+
+  void setSplitEuRegions(bool enabled) {
+    if (splitEuRegions == enabled && settings.ini.containsKey(GeoService.splitEuRegionsSettingKey)) {
+      return;
+    }
+    if (servers != null) {
+      servers!.setSplitEuRegions(enabled);
+    } else {
+      settings.setBool(GeoService.splitEuRegionsSettingKey, enabled);
+    }
+    saveNow?.call();
+    notifyListeners();
+  }
+
   void setStartWindow(String v) {
     final next = startWindowChoices.contains(v) ? v : 'Servers';
     if (startWindow == next && settings.get('app.startWindow') == next) {
@@ -528,7 +544,7 @@ class SettingsController extends ChangeNotifier {
       ui
         ..setPreviewScheme(null)
         ..notifyThemesChanged();
-      servers?.touched();
+      servers?.syncGeoSettings(persist: false);
     }
     _lastCustomFeedUrl = '';
     _loadFromSettings();
