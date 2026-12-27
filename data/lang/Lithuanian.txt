@@ -867,6 +867,7 @@ Admin alert from {sender}: {text} => Administratoriaus įspėjimas nuo {sender}:
 GeoIP => GeoIP
 Offline GeoIP (Country & Region) => Neprisijungęs GeoIP (Šalis ir Regionas)
 Split EU region into sub-regions => Suskirstyti EU regioną į subregionus
+Filter by country instead of region => Filtruoti pagal šalį vietoj regiono
 Font => Šriftas
 Default (Lucida Sans Unicode) => Numatytasis (Lucida Sans Unicode)
 Change value... => Keisti reikšmę...

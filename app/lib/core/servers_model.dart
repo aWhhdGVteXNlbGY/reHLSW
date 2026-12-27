@@ -833,8 +833,8 @@ abstract class _ServersModelBase extends ChangeNotifier {
   final Map<ServersTab, String?> _sel = <ServersTab, String?>{};
   final Map<ServersTab, int> scroll = <ServersTab, int>{};
 
-  // Filters (L2 to L11) plus global offline GeoIP region filter and WARDOGS modifier filters.
-  String fName = '', fMap = '', fVersion = '', fMode = '', fGeoRegion = '';
+  // Filters (L2 to L11) plus global offline GeoIP region/country filter and WARDOGS modifier filters.
+  String fName = '', fMap = '', fVersion = '', fMode = '', fGeoRegion = '', fGeoCountry = '';
 
   /// Counts the times the filters were emptied (another game, Reset): a text still being typed goes with them.
   int filterClears = 0;
@@ -1100,6 +1100,12 @@ abstract class _ServersModelBase extends ChangeNotifier {
   /// True when non-WARDOGS Region filter splits `EU` into `EU West`, `EU Central`, `EU East`, `EU North`, `EU South`.
   bool get splitEuRegions => settings.getBool(GeoService.splitEuRegionsSettingKey, false);
 
+  /// True when non-WARDOGS Region filter filters by individual country instead of region.
+  bool get filterByCountry => settings.getBool(GeoService.filterByCountrySettingKey, false);
+
+  /// True when the active tab/game uses individual country filtering (never active for WARDOGS or LAN).
+  bool get geoCountryFilterActive => geoRegionFilterAvailable && !isWardogsGame && filterByCountry;
+
   /// Updates `srv.splitEuRegions`, normalizes the active region filter cleanly, and refreshes listeners live.
   void setSplitEuRegions(bool enabled) {
     if (splitEuRegions == enabled && settings.ini.containsKey(GeoService.splitEuRegionsSettingKey)) {
@@ -1116,11 +1122,59 @@ abstract class _ServersModelBase extends ChangeNotifier {
     _changed();
   }
 
-  /// Re-normalizes the active region filter after external GeoIP setting changes (such as Reset to defaults).
+  /// Updates `srv.filterByCountry`, clears the stale filter of the previous mode, and refreshes listeners live.
+  void setFilterByCountry(bool enabled) {
+    if (filterByCountry == enabled && settings.ini.containsKey(GeoService.filterByCountrySettingKey)) {
+      return;
+    }
+    settings.setBool(GeoService.filterByCountrySettingKey, enabled);
+    var filtersChanged = false;
+    if (enabled) {
+      if (fGeoRegion.isNotEmpty) {
+        fGeoRegion = '';
+        filtersChanged = true;
+      }
+    } else {
+      if (fGeoCountry.isNotEmpty) {
+        fGeoCountry = '';
+        filtersChanged = true;
+      }
+      final norm = _normalizeGeoRegion(fGeoRegion);
+      if (norm != fGeoRegion) {
+        fGeoRegion = norm;
+        filtersChanged = true;
+      }
+    }
+    _geoCountries = null;
+    if (filtersChanged) {
+      _saveFilters();
+    } else {
+      _save();
+    }
+    _changed();
+  }
+
+  /// Re-normalizes the active region/country filter after external GeoIP setting changes (such as Reset to defaults).
   void syncGeoSettings({bool persist = true}) {
-    final norm = _normalizeGeoRegion(fGeoRegion);
-    if (norm != fGeoRegion) {
-      fGeoRegion = norm;
+    var filtersChanged = false;
+    if (filterByCountry && !isWardogsGame) {
+      if (fGeoRegion.isNotEmpty) {
+        fGeoRegion = '';
+        filtersChanged = true;
+      }
+    } else {
+      if (fGeoCountry.isNotEmpty) {
+        fGeoCountry = '';
+        filtersChanged = true;
+      }
+      final norm = _normalizeGeoRegion(fGeoRegion);
+      if (norm != fGeoRegion) {
+        fGeoRegion = norm;
+        filtersChanged = true;
+      }
+    }
+    _geoCountries = null;
+    if (filtersChanged) {
       if (persist) {
         _saveFilters();
       } else {
@@ -1383,6 +1437,7 @@ abstract class _ServersModelBase extends ChangeNotifier {
     fVersion = settings.get('srv.f.version');
     fMode = settings.get('srv.f.mode');
     fGeoRegion = settings.get('srv.f.geoRegion');
+    fGeoCountry = settings.get('srv.f.geoCountry').trim();
     fLatency = settings.getInt('srv.f.latency', 0).clamp(0, 250);
     fNotFull = settings.getBool('srv.f.notFull', false);
     fHasPlayers = settings.getBool('srv.f.players', false);
@@ -1426,7 +1481,12 @@ abstract class _ServersModelBase extends ChangeNotifier {
     ignored = IgnoredServers.fromText(_read('ignored.txt', IgnoredServers.maxFile));
     history = History.fromText(_read('history.json', historyFileMax, readable: History.readable), now: now);
     _invalidateHistoryCache();
-    fGeoRegion = _normalizeGeoRegion(fGeoRegion);
+    if (filterByCountry && !isWardogsGame) {
+      fGeoRegion = '';
+    } else {
+      fGeoCountry = '';
+      fGeoRegion = _normalizeGeoRegion(fGeoRegion);
+    }
     _filtersKept = _filterValues();
     _loadCache();
   }
@@ -1446,6 +1506,7 @@ abstract class _ServersModelBase extends ChangeNotifier {
       'srv.f.version': fVersion,
       'srv.f.mode': fMode,
       'srv.f.geoRegion': fGeoRegion,
+      'srv.f.geoCountry': fGeoCountry,
       'srv.f.latency': '$fLatency',
       'srv.f.notFull': on(fNotFull),
       'srv.f.players': on(fHasPlayers),
@@ -1962,11 +2023,20 @@ abstract class _ServersModelBase extends ChangeNotifier {
       // Lists, History, and Lan open on All games: a game left chosen there would hide entries
       _allGamesOn(t);
     }
-    final normGeo = _normalizeGeoRegion(fGeoRegion);
-    if (normGeo != fGeoRegion) {
-      fGeoRegion = normGeo;
-      _saveFilters();
+    if (filterByCountry && !isWardogsGame) {
+      if (fGeoRegion.isNotEmpty) {
+        fGeoRegion = '';
+        _saveFilters();
+      }
+    } else {
+      final normGeo = _normalizeGeoRegion(fGeoRegion);
+      if (normGeo != fGeoRegion || fGeoCountry.isNotEmpty) {
+        fGeoRegion = normGeo;
+        fGeoCountry = '';
+        _saveFilters();
+      }
     }
+    _geoCountries = null;
     _changed();
     if (t == ServersTab.internet) {
       _showInternet(realOf(game).$1);
@@ -2104,6 +2174,7 @@ abstract class _ServersModelBase extends ChangeNotifier {
       fName = '';
       filterClears++;
       fGeoRegion = '';
+      fGeoCountry = '';
       if (switchedGame) {
         fWdLimitedGear = false;
         fWdInfantryOnly = false;
@@ -2147,6 +2218,7 @@ abstract class _ServersModelBase extends ChangeNotifier {
           fName = '';
           filterClears++;
           fGeoRegion = '';
+          fGeoCountry = '';
           fWdLimitedGear = false;
           fWdInfantryOnly = false;
           fWdHardcore = false;
@@ -3163,6 +3235,8 @@ abstract class _ServersModelBase extends ChangeNotifier {
   String _entryKey(ServersTab t) => t == ServersTab.lists ? _listKey(lists.current) : _historyKey;
   List<String>? _versions;
   List<String>? _modes;
+  List<String>? _geoCountries;
+  int _geoCountriesLookupGen = -1;
   (int, int)? _counts;
   int? _fakeMatchesCache;
   Set<ListRow>? _fakeMatchRows;
@@ -3671,6 +3745,7 @@ abstract class _ServersModelBase extends ChangeNotifier {
         if (rows) {
           _versions = null;
           _modes = null;
+          _geoCountries = null;
           _listGames = null;
         }
       }
@@ -3776,6 +3851,7 @@ abstract class _ServersModelBase extends ChangeNotifier {
     // the choices are made when a filter box asks (not per flush: rowsTick redraws no filter box)
     _versions = null;
     _modes = null;
+    _geoCountries = null;
     // 05 L29c: an answer can move an entry to another game entry
     _listGames = null;
     if (tab == ServersTab.lists || tab == ServersTab.history) {

@@ -867,6 +867,7 @@ Admin alert from {sender}: {text} => Ylläpitäjähälytys käyttäjältä {send
 GeoIP => GeoIP
 Offline GeoIP (Country & Region) => Paikallinen GeoIP (Maa ja Alue)
 Split EU region into sub-regions => Jaa EU-alue osa-alueisiin
+Filter by country instead of region => Suodata maan mukaan alueen sijaan
 Font => Fontti
 Default (Lucida Sans Unicode) => Oletus (Lucida Sans Unicode)
 Change value... => Muuta arvoa...

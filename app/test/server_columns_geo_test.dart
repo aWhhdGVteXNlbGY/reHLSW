@@ -10,8 +10,10 @@ import 'package:rehlsw/core/servers_model.dart';
 import 'package:rehlsw/core/settings_controller.dart';
 import 'package:rehlsw/core/ui_settings.dart';
 import 'package:rehlsw/theme/theme.dart';
+import 'package:rehlsw/ui/servers/bottom_parts.dart';
 import 'package:rehlsw/ui/servers/country_flag.dart';
 import 'package:rehlsw/ui/servers/export_dialog.dart';
+import 'package:rehlsw/ui/servers/mobile_filter_sheet.dart';
 import 'package:rehlsw/ui/servers/server_list.dart';
 import 'package:rehlsw/ui/servers/typeahead_dropdown.dart';
 import 'package:rehlsw/ui/settings/settings_window.dart';
@@ -981,6 +983,269 @@ void main() {
       expect(s.getBool(GeoService.enabledSettingKey, true), isFalse);
       expect(GeoService.instance.enabled, isFalse);
       expect(saved, greaterThanOrEqualTo(1));
+    });
+
+    test('filterByCountry populates distinct sorted countries, clears stale filters on toggle, and leaves WARDOGS on regions', () async {
+      final dbBytes = OfflineGeoIp.encodeCsv(
+        '198.51.100.0,198.51.100.255,DE\n'
+        '198.51.101.0,198.51.101.255,FR\n'
+        '203.0.113.0,203.0.113.255,US\n',
+      );
+      final db = OfflineGeoIp.fromBytes(dbBytes);
+      ServerRow.setGeoLookup(db.lookup);
+
+      final wd = catalog.byKey('wardogs')!;
+      final m = model(
+        net: FakeNet(
+          internet: <String, List<ServerRecord>>{
+            'Half-Life (Steam)': <ServerRecord>[
+              rec('Frankfurt 1', '198.51.100.10', 27015, game: 'Half-Life (Steam)'),
+              rec('Frankfurt 2', '198.51.100.20', 27015, game: 'Half-Life (Steam)'),
+              rec('Paris', '198.51.101.10', 27015, game: 'Half-Life (Steam)'),
+              rec('New York', '203.0.113.20', 27015, game: 'Half-Life (Steam)'),
+            ],
+            wd.name: <ServerRecord>[
+              ServerRecord(
+                host: '',
+                port: 0,
+                name: 'WD North',
+                game: wd.name,
+                map: 'Ozeti',
+                pingMs: 0,
+                mode: 'KOTH',
+                region: 'EU North',
+                version: 'Official',
+                invite: 'https://wardogserverlist.com/join?key=inst%7C1',
+                players: 50,
+                max: 100,
+              ),
+              ServerRecord(
+                host: '',
+                port: 0,
+                name: 'WD Central',
+                game: wd.name,
+                map: 'Ozeti',
+                pingMs: 0,
+                mode: 'KOTH',
+                region: 'EU Central',
+                version: 'Official',
+                invite: 'https://wardogserverlist.com/join?key=inst%7C2',
+                players: 60,
+                max: 100,
+              ),
+            ],
+          },
+        ),
+      );
+      addTearDown(m.dispose);
+
+      m
+        ..setTab(ServersTab.internet)
+        ..chooseGame('Half-Life (Steam)');
+      await pumpEventQueue();
+
+      final ui = UiSettings(m.settings);
+      final ctl = SettingsController(ui: ui, catalog: catalog, fs: plat.MemFs(), userDir: '/user', servers: m);
+      addTearDown(ctl.dispose);
+
+      // Start with Region filter active ('EU' matches 3 rows).
+      expect(m.filterByCountry, isFalse);
+      expect(m.geoCountryFilterActive, isFalse);
+      m.setFilters(geoRegion: 'EU');
+      expect(m.view.length, 3);
+
+      // Enabling filterByCountry clears stale fGeoRegion and shows sorted distinct countries.
+      ctl.setFilterByCountry(true);
+      expect(m.filterByCountry, isTrue);
+      expect(m.geoCountryFilterActive, isTrue);
+      expect(m.fGeoRegion, isEmpty);
+      expect(m.fGeoCountry, isEmpty);
+      expect(m.selectedGeoCountry, 'All');
+      expect(m.geoCountries, const <String>['All', 'France', 'Germany', 'United States']);
+      expect(m.view.length, 4);
+
+      // Selecting Germany narrows to the 2 Frankfurt rows and marks filters narrowing / non-reset.
+      m.setFilters(geoCountry: 'Germany');
+      expect(m.selectedGeoCountry, 'Germany');
+      expect(m.filtersNarrowing, isTrue);
+      expect(m.filtersAtReset, isFalse);
+      expect(m.view.map((r) => r.rec.name).toSet(), <String>{'Frankfurt 1', 'Frankfurt 2'});
+
+      // Switching filterByCountry OFF clears stale fGeoCountry so all 4 rows reappear.
+      ctl.setFilterByCountry(false);
+      expect(m.filterByCountry, isFalse);
+      expect(m.geoCountryFilterActive, isFalse);
+      expect(m.fGeoCountry, isEmpty);
+      expect(m.selectedGeoCountry, 'All');
+      expect(m.view.length, 4);
+
+      // Re-enabling and using Reset clears fGeoCountry cleanly.
+      ctl.setFilterByCountry(true);
+      m.setFilters(geoCountry: 'France');
+      expect(m.view.map((r) => r.rec.name).toList(), <String>['Paris']);
+      m.resetFilters();
+      expect(m.fGeoCountry, isEmpty);
+      expect(m.filtersAtReset, isTrue);
+      expect(m.view.length, 4);
+
+      // WARDOGS always stays in native Region mode even when filterByCountry is ON.
+      m.setFilters(geoCountry: 'Germany');
+      m.chooseGame(wd.name);
+      await pumpEventQueue();
+      expect(m.fGeoCountry, isEmpty);
+      expect(m.geoCountryFilterActive, isFalse);
+      expect(m.geoRegions, const <String>['All', 'EU Central', 'EU North']);
+      m.setFilters(geoRegion: 'EU North');
+      expect(m.view.map((r) => r.rec.name).toList(), <String>['WD North']);
+
+      // Reset to defaults disables filterByCountry and clears any country filter.
+      m.chooseGame('Half-Life (Steam)');
+      await pumpEventQueue();
+      m.setFilters(geoCountry: 'United States');
+      expect(m.view.length, 1);
+      ctl.resetToDefaults();
+      expect(ctl.filterByCountry, isFalse);
+      expect(m.filterByCountry, isFalse);
+      expect(m.fGeoCountry, isEmpty);
+      expect(m.view.length, 4);
+    });
+
+    testWidgets('Settings Filter by country toggle disables Split EU when ON in Modern and 2003 skins', (t) async {
+      final m = model();
+      addTearDown(m.dispose);
+      final ui = UiSettings(m.settings);
+      final ctl = SettingsController(ui: ui, catalog: catalog, fs: plat.MemFs(), userDir: '/user', servers: m);
+      addTearDown(ctl.dispose);
+
+      await t.binding.setSurfaceSize(const Size(700, 740));
+      addTearDown(() => t.binding.setSurfaceSize(null));
+      await t.pumpWidget(
+        RehlswHost(
+          child: SizedBox(
+            width: 600,
+            height: 680,
+            child: SettingsWindow(ctl: ctl, iconOf: (_) => 'quake3', onClose: () {}, webLite: true),
+          ),
+        ),
+      );
+      await t.pump();
+
+      final splitFinder = find.byKey(const ValueKey<String>('settings:split-eu-regions'));
+      final countryFinder = find.byKey(const ValueKey<String>('settings:filter-by-country'));
+      expect(splitFinder, findsOneWidget);
+      expect(countryFinder, findsOneWidget);
+      expect(ctl.filterByCountry, isFalse);
+
+      // Turn filterByCountry ON -> splitEuRegions becomes disabled and ignores taps.
+      await t.ensureVisible(countryFinder);
+      await t.tap(countryFinder);
+      await t.pump();
+      expect(ctl.filterByCountry, isTrue);
+      expect(m.filterByCountry, isTrue);
+
+      await t.ensureVisible(splitFinder);
+      await t.tap(splitFinder);
+      await t.pump();
+      expect(ctl.splitEuRegions, isFalse, reason: 'Split EU must be disabled when filterByCountry is ON');
+
+      // 2003 skin also shows the checkbox inside the 560x540 window without clipping and toggles live.
+      ui.setSkin('2003');
+      await t.pumpWidget(
+        RehlswHost(
+          colors: ui.colors,
+          child: SizedBox(
+            width: SettingsWindow.size2003.width,
+            height: SettingsWindow.size2003.height,
+            child: SettingsWindow(ctl: ctl, iconOf: (_) => 'quake3', onClose: () {}),
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+
+      final pageRect = t.getRect(find.byKey(const ValueKey<String>('settings-window')));
+      final check2003 = find.byKey(const ValueKey<String>('settings:filter-by-country'));
+      expect(check2003, findsOneWidget);
+      expect(t.getRect(check2003).bottom, lessThan(pageRect.bottom - 38));
+
+      await t.tap(check2003);
+      await t.pumpAndSettle();
+      expect(ctl.filterByCountry, isFalse);
+      expect(m.filterByCountry, isFalse);
+    });
+
+    testWidgets('FilterBand and MobileFilterSheet switch Region slot to Country when filterByCountry is ON', (t) async {
+      final dbBytes = OfflineGeoIp.encodeCsv(
+        '198.51.100.0,198.51.100.255,DE\n'
+        '203.0.113.0,203.0.113.255,US\n',
+      );
+      final db = OfflineGeoIp.fromBytes(dbBytes);
+      ServerRow.setGeoLookup(db.lookup);
+
+      final m = model(
+        net: FakeNet(
+          internet: <String, List<ServerRecord>>{
+            'Half-Life (Steam)': <ServerRecord>[
+              rec('Berlin', '198.51.100.10', 27015, game: 'Half-Life (Steam)'),
+              rec('Boston', '203.0.113.20', 27015, game: 'Half-Life (Steam)'),
+            ],
+          },
+        ),
+      );
+      addTearDown(m.dispose);
+      m
+        ..setTab(ServersTab.internet)
+        ..chooseGame('Half-Life (Steam)');
+      await t.runAsync(() => Future<void>.delayed(Duration.zero));
+      await t.runAsync(() => Future<void>.delayed(Duration.zero));
+
+      await t.binding.setSurfaceSize(const Size(1100, 600));
+      addTearDown(() => t.binding.setSurfaceSize(null));
+      await t.pumpWidget(
+        RehlswHost(
+          child: ListenableBuilder(
+            listenable: m,
+            builder: (context, _) => Align(
+              alignment: Alignment.topLeft,
+              child: FilterBand(model: m, height: 140),
+            ),
+          ),
+        ),
+      );
+      await t.pump();
+
+      expect(find.text('Region'), findsOneWidget);
+      expect(find.text('Country'), findsNothing);
+
+      // Flip filterByCountry ON -> label switches to Country and menu lists Germany / United States.
+      m.setFilterByCountry(true);
+      await t.pump();
+      expect(find.text('Country'), findsOneWidget);
+      expect(find.text('Region'), findsNothing);
+
+      await t.tap(find.byKey(const ValueKey<String>('filter:region')));
+      await t.pumpAndSettle();
+      expect(find.text('Germany'), findsOneWidget);
+      expect(find.text('United States'), findsOneWidget);
+
+      await t.tap(find.text('Germany'));
+      await t.pumpAndSettle();
+      expect(m.fGeoCountry, 'Germany');
+      expect(m.view.length, 1);
+      expect(m.view.first.rec.name, 'Berlin');
+
+      // MobileFilterSheet uses Country label and filters cleanly too.
+      await t.pumpWidget(
+        RehlswHost(
+          child: SizedBox(
+            width: 400,
+            height: 600,
+            child: MobileFilterSheet(model: m, onClose: () {}),
+          ),
+        ),
+      );
+      await t.pump();
+      expect(find.text('Country'), findsOneWidget);
+      expect(find.text('Germany'), findsOneWidget);
     });
   });
 }

@@ -867,6 +867,7 @@ Admin alert from {sender}: {text} => Administratora brīdinājums no {sender}: {
 GeoIP => GeoIP
 Offline GeoIP (Country & Region) => Bezsaistes GeoIP (Valsts un Reģions)
 Split EU region into sub-regions => Sadalīt EU reģionu apakšreģionos
+Filter by country instead of region => Filtrēt pēc valsts, nevis reģiona
 Font => Fonts
 Default (Lucida Sans Unicode) => Noklusējuma (Lucida Sans Unicode)
 Change value... => Mainīt vērtību...

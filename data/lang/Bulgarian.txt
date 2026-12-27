@@ -867,6 +867,7 @@ Admin alert from {sender}: {text} => Сигнал до админ от {sender}:
 GeoIP => GeoIP
 Offline GeoIP (Country & Region) => Офлайн GeoIP (Държава и Регион)
 Split EU region into sub-regions => Раздели регион EU на подрегиони
+Filter by country instead of region => Филтрирай по държава вместо по регион
 Font => Шрифт
 Default (Lucida Sans Unicode) => По подразбиране (Lucida Sans Unicode)
 Change value... => Промени стойност...

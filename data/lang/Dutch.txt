@@ -867,6 +867,7 @@ Admin alert from {sender}: {text} => Adminmelding van {sender}: {text}
 GeoIP => GeoIP
 Offline GeoIP (Country & Region) => Offline GeoIP (Land en Regio)
 Split EU region into sub-regions => EU-regio opsplitsen in subregio's
+Filter by country instead of region => Filteren op land in plaats van regio
 Font => Lettertype
 Default (Lucida Sans Unicode) => Standaard (Lucida Sans Unicode)
 Change value... => Waarde wijzigen...

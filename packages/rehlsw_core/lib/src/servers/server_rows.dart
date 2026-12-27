@@ -510,9 +510,9 @@ class _CompiledTerms {
   }
 }
 
-/// The filter of a list (L2 to L11), extended with `-exclude` terms, `@player` / `player:` search, `geoRegion`, and `noBots`.
+/// The filter of a list (L2 to L11), extended with `-exclude` terms, `@player` / `player:` search, `geoRegion`, `geoCountry`, and `noBots`.
 class ServerFilter {
-  String game = '', name = '', map = '', mod = '', version = '', mode = '', player = '', geoRegion = '';
+  String game = '', name = '', map = '', mod = '', version = '', mode = '', player = '', geoRegion = '', geoCountry = '';
   String wardogsTier = '', wardogsRegion = '';
   int maxLatency = 0;
   bool notFull = false, hasPlayers = false, noPassword = false, noBots = false, hideDead = false, noPingIsDead = false;
@@ -538,6 +538,9 @@ class ServerFilter {
   String _geoRegionLower = '';
   String _geoRegionWardogsKey = '';
   bool _geoRegionIsBroad = false;
+
+  String? _geoCountrySrc;
+  String _geoCountryLower = '';
 
   String? _playerSrc;
   String _playerLower = '';
@@ -566,6 +569,7 @@ class ServerFilter {
       version.isNotEmpty ||
       mode.isNotEmpty ||
       geoRegion.isNotEmpty ||
+      geoCountry.isNotEmpty ||
       maxLatency > 0 ||
       notFull ||
       hasPlayers ||
@@ -735,6 +739,22 @@ class ServerFilter {
             r.effectiveWardogsRegion.toLowerCase() == _geoRegionLower;
       }
       if (!matchedGeo && !matchedWardogs) return false;
+    }
+    if (geoCountry.isNotEmpty) {
+      if (_geoCountrySrc != geoCountry) {
+        _geoCountrySrc = geoCountry;
+        _geoCountryLower = geoCountry.trim().toLowerCase();
+      }
+      if (_geoCountryLower.isNotEmpty) {
+        final cn = r.effectiveCountryName.trim().toLowerCase();
+        final cc = r.effectiveCountryCode.trim().toLowerCase();
+        var matched = cn == _geoCountryLower || (cc.isNotEmpty && cc == _geoCountryLower);
+        if (!matched && cn.isEmpty && cc.length == 2) {
+          final byCc = OfflineGeoIp.byCountryCode(cc)?.countryName.toLowerCase() ?? '';
+          matched = byCc.isNotEmpty && byCc == _geoCountryLower;
+        }
+        if (!matched) return false;
+      }
     }
     if (mode.isNotEmpty) {
       if (_modeSrc != mode) {

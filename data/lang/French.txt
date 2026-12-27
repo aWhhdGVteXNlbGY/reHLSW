@@ -867,6 +867,7 @@ Admin alert from {sender}: {text} => Alerte admin de {sender}: {text}
 GeoIP => GeoIP
 Offline GeoIP (Country & Region) => GeoIP hors ligne (Pays et Région)
 Split EU region into sub-regions => Diviser la région EU en sous-régions
+Filter by country instead of region => Filtrer par pays plutôt que par région
 Font => Police
 Default (Lucida Sans Unicode) => Par défaut (Lucida Sans Unicode)
 Change value... => Modifier la valeur...

@@ -134,4 +134,45 @@ void main() {
     expect(f.match(settledNoPing, _cat), isFalse, reason: 'settled row with ping <= 0 is hidden after scan');
     expect(f.match(offlinePending, _cat), isFalse, reason: 'offline row is always hidden');
   });
+
+  test('geoCountry matches countryName and countryCode case-insensitively and marks filter narrowing', () {
+    final de = ServerRow(
+      name: 'Berlin',
+      game: 'Half-Life (Steam)',
+      host: '198.51.100.1',
+      port: 27015,
+      countryCode: 'DE',
+      countryName: 'Germany',
+      geoRegion: 'EU',
+    );
+    final za = ServerRow(
+      name: 'Johannesburg',
+      game: 'Half-Life (Steam)',
+      host: '198.51.100.2',
+      port: 27015,
+      countryCode: 'ZA',
+      countryName: 'South Africa',
+      geoRegion: 'Africa',
+    );
+    final codeOnly = ServerRow(
+      name: 'Stockholm',
+      game: 'Half-Life (Steam)',
+      host: '198.51.100.3',
+      port: 27015,
+      countryCode: 'SE',
+    );
+
+    final fName = ServerFilter()..geoCountry = 'germany';
+    expect(fName.narrowing, isTrue);
+    expect(fName.match(de, _cat), isTrue);
+    expect(fName.match(za, _cat), isFalse);
+
+    final fCode = ServerFilter()..geoCountry = 'za';
+    expect(fCode.match(za, _cat), isTrue);
+    expect(fCode.match(de, _cat), isFalse);
+
+    final fCountryFromCode = ServerFilter()..geoCountry = 'Sweden';
+    expect(fCountryFromCode.match(codeOnly, _cat), isTrue);
+    expect(fCountryFromCode.match(de, _cat), isFalse);
+  });
 }

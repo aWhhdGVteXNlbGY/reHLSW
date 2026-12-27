@@ -651,9 +651,11 @@ class _ClassicFilterBar extends StatelessWidget {
     // the old label columns; a longer word of a language widens its column, so the boxes stay in line
     double column(double min, List<String> labels) =>
         labels.fold(min, (w, s) => math.max(w, _textWidth(tr(s), labelStyle).ceilToDouble() + 6));
+    final byCountry = model.geoCountryFilterActive;
+    final geoLabel = byCountry ? 'Country' : 'Region';
     final gameW = column(79, <String>['Game', if (model.tab != ServersTab.lists) 'Map']);
     final latencyW = column(53, const <String>['Latency', 'Name']);
-    final versionW = column(53, <String>['Version', 'Mode', if (model.geoRegionFilterAvailable) 'Region']);
+    final versionW = column(53, <String>['Version', 'Mode', if (model.geoRegionFilterAvailable) geoLabel]);
     // the gaps between the groups give up what the labels took, so the bar still fits the smallest window (S98m)
     final wider = gameW - 79 + latencyW - 53 + versionW - 53;
     final groupGap = math.max(9.0, 17 - (wider / 2).ceilToDouble());
@@ -832,15 +834,18 @@ class _ClassicFilterBar extends StatelessWidget {
                 if (model.geoRegionFilterAvailable) ...<Widget>[
                   const SizedBox(height: 6),
                   rowItem(
-                    'Region',
+                    geoLabel,
                     versionW,
                     ChoiceBox(
                       key: const ValueKey<String>('filter:region'),
-                      value: model.selectedGeoRegion,
-                      choices: model.geoRegions,
+                      value: byCountry ? model.selectedGeoCountry : model.selectedGeoRegion,
+                      choices: byCountry ? model.geoCountries : model.geoRegions,
                       width: 140,
-                      rawOf: model.isWardogsGame ? (c) => c != 'All' : null,
-                      onChanged: (v) => model.setFilters(geoRegion: v == 'All' ? '' : v),
+                      maxMenuHeight: byCountry ? 320 : null,
+                      rawOf: (model.isWardogsGame || byCountry) ? (c) => c != 'All' : null,
+                      onChanged: byCountry
+                          ? (v) => model.setFilters(geoCountry: v == 'All' ? '' : v)
+                          : (v) => model.setFilters(geoRegion: v == 'All' ? '' : v),
                     ),
                   ),
                 ],

@@ -444,6 +444,22 @@ class SettingsController extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Whether non-WARDOGS Region filter filters by individual country instead of region (`srv.filterByCountry`, default false).
+  bool get filterByCountry => settings.getBool(GeoService.filterByCountrySettingKey, false);
+
+  void setFilterByCountry(bool enabled) {
+    if (filterByCountry == enabled && settings.ini.containsKey(GeoService.filterByCountrySettingKey)) {
+      return;
+    }
+    if (servers != null) {
+      servers!.setFilterByCountry(enabled);
+    } else {
+      settings.setBool(GeoService.filterByCountrySettingKey, enabled);
+    }
+    saveNow?.call();
+    notifyListeners();
+  }
+
   void setStartWindow(String v) {
     final next = startWindowChoices.contains(v) ? v : 'Servers';
     if (startWindow == next && settings.get('app.startWindow') == next) {

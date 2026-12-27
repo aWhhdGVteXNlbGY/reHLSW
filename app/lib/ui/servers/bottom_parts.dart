@@ -376,12 +376,14 @@ class _FilterBandState extends State<FilterBand> {
                   ],
                 );
                 final showGeoRegion = md.geoRegionFilterAvailable;
+                final byCountry = md.geoCountryFilterActive;
+                final geoLabel = byCountry ? 'Country' : 'Region';
                 final groupMode = Row(
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: <Widget>[
                     labels(
-                      showGeoRegion ? const <String>['Mode', 'Region'] : const <String>['Mode'],
+                      showGeoRegion ? <String>['Mode', geoLabel] : const <String>['Mode'],
                       36,
                     ),
                     SizedBox(width: lblGap),
@@ -397,11 +399,14 @@ class _FilterBandState extends State<FilterBand> {
                       if (showGeoRegion)
                         ChoiceBox(
                           key: const ValueKey<String>('filter:region'),
-                          value: md.selectedGeoRegion,
-                          choices: md.geoRegions,
+                          value: byCountry ? md.selectedGeoCountry : md.selectedGeoRegion,
+                          choices: byCountry ? md.geoCountries : md.geoRegions,
                           width: modeW,
-                          rawOf: md.isWardogsGame ? (c) => c != 'All' : null,
-                          onChanged: (v) => md.setFilters(geoRegion: v == 'All' ? '' : v),
+                          maxMenuHeight: byCountry ? 320 : null,
+                          rawOf: (md.isWardogsGame || byCountry) ? (c) => c != 'All' : null,
+                          onChanged: byCountry
+                              ? (v) => md.setFilters(geoCountry: v == 'All' ? '' : v)
+                              : (v) => md.setFilters(geoRegion: v == 'All' ? '' : v),
                         ),
                     ]),
                   ],

@@ -21,7 +21,8 @@ mixin _ServersModelFilter on _ServersModelBase {
       ..map = quickAdd && classicBar ? '' : fMap
       ..version = fVersion
       ..mode = fMode
-      ..geoRegion = geoRegionFilterAvailable ? fGeoRegion : ''
+      ..geoRegion = geoRegionFilterAvailable && !geoCountryFilterActive ? fGeoRegion : ''
+      ..geoCountry = geoCountryFilterActive ? fGeoCountry : ''
       ..maxLatency = isWardogsGame || !hostHasQueries ? 0 : fLatency
       ..notFull = fNotFull
       ..hasPlayers = fHasPlayers
@@ -741,6 +742,56 @@ mixin _ServersModelFilter on _ServersModelBase {
     return 'All';
   }
 
+  /// Distinct country names present in the current tab rows (sorted A..Z), cached until rows or GeoIP generation change.
+  List<String> get geoCountries {
+    final gen = ServerRow.geoLookupGeneration;
+    if (_geoCountries != null && _geoCountriesLookupGen == gen) {
+      return _geoCountries!;
+    }
+    _geoCountriesLookupGen = gen;
+    return _geoCountries = _geoCountryChoices();
+  }
+
+  List<String> _geoCountryChoices() {
+    if (isWardogsGame) {
+      return const <String>['All'];
+    }
+    final source = _source;
+    final seen = <String>{};
+    final keys = <String, String>{};
+    final out = <String>[];
+    for (var i = 0; i < source.length; i++) {
+      final name = countryNameOf(source[i]).trim();
+      if (name.isEmpty) continue;
+      final lower = name.toLowerCase();
+      if (seen.add(lower)) {
+        keys[name] = lower;
+        out.add(name);
+      }
+    }
+    if (fGeoCountry.isNotEmpty) {
+      final lower = fGeoCountry.toLowerCase();
+      if (seen.add(lower)) {
+        keys[fGeoCountry] = lower;
+        out.add(fGeoCountry);
+      }
+    }
+    out.sort((a, b) => keys[a]!.compareTo(keys[b]!));
+    return <String>['All', ...out];
+  }
+
+  /// Active Country dropdown value, guaranteed to be present in [geoCountries].
+  String get selectedGeoCountry {
+    if (fGeoCountry.isEmpty) return 'All';
+    final choices = geoCountries;
+    if (choices.contains(fGeoCountry)) return fGeoCountry;
+    final lower = fGeoCountry.toLowerCase();
+    for (final c in choices) {
+      if (c.toLowerCase() == lower) return c;
+    }
+    return 'All';
+  }
+
   /// The rows [now] keeps are all among those [old] kept: plain text that holds the old one, without `-word`, `@player`
   /// and `player:`.
   static bool _narrows(String old, String now) {
@@ -754,6 +805,7 @@ mixin _ServersModelFilter on _ServersModelBase {
     String? version,
     String? mode,
     String? geoRegion,
+    String? geoCountry,
     int? latency,
     bool? notFull,
     bool? hasPlayers,
@@ -770,6 +822,7 @@ mixin _ServersModelFilter on _ServersModelBase {
     final onlyText = version == null &&
         mode == null &&
         geoRegion == null &&
+        geoCountry == null &&
         latency == null &&
         notFull == null &&
         hasPlayers == null &&
@@ -787,6 +840,7 @@ mixin _ServersModelFilter on _ServersModelBase {
     fVersion = version ?? fVersion;
     fMode = mode ?? fMode;
     fGeoRegion = geoRegion != null ? _normalizeGeoRegion(geoRegion) : fGeoRegion;
+    fGeoCountry = geoCountry != null ? geoCountry.trim() : fGeoCountry;
     fLatency = latency ?? fLatency;
     fNotFull = notFull ?? fNotFull;
     fHasPlayers = hasPlayers ?? fHasPlayers;
@@ -805,6 +859,9 @@ mixin _ServersModelFilter on _ServersModelBase {
     if (mode != null) {
       _modes = null;
     }
+    if (geoCountry != null) {
+      _geoCountries = null;
+    }
     _changed(rows: false, narrow: narrows);
   }
 
@@ -818,7 +875,7 @@ mixin _ServersModelFilter on _ServersModelBase {
       fMap.isEmpty &&
       fVersion.isEmpty &&
       fMode.isEmpty &&
-      (!geoRegionFilterAvailable || fGeoRegion.isEmpty) &&
+      (!geoRegionFilterAvailable || (geoCountryFilterActive ? fGeoCountry.isEmpty : fGeoRegion.isEmpty)) &&
       (isWardogsGame || fLatency == 0) &&
       !fNotFull &&
       !fHasPlayers &&
@@ -842,6 +899,7 @@ mixin _ServersModelFilter on _ServersModelBase {
       version: '',
       mode: '',
       geoRegion: '',
+      geoCountry: '',
       latency: 0,
       notFull: false,
       hasPlayers: false,

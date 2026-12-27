@@ -867,6 +867,7 @@ Admin alert from {sender}: {text} => Admin opozorilo od {sender}: {text}
 GeoIP => GeoIP
 Offline GeoIP (Country & Region) => GeoIP brez povezave (Država in Regija)
 Split EU region into sub-regions => Razdeli regijo EU na podregije
+Filter by country instead of region => Filtriraj po državi namesto po regiji
 Font => Pisava
 Default (Lucida Sans Unicode) => Privzeta (Lucida Sans Unicode)
 Change value... => Spremeni vrednost...

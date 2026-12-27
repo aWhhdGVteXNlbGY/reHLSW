@@ -43,6 +43,7 @@ void main() {
       'srv.quickadd.fav': '1',
       'srv.ip': '1',
       'srv.splitEuRegions': '0',
+      'srv.filterByCountry': '0',
       'srv.f.noBots': '0',
       'srv.f.l4d2Official': '0',
       'gi.cvars': '1',
@@ -64,6 +65,7 @@ void main() {
     expect(Settings().boolOf('srv.hideDead'), isFalse);
     expect(Settings().boolOf('srv.hideFake'), isTrue);
     expect(Settings().boolOf('srv.splitEuRegions'), isFalse);
+    expect(Settings().boolOf('srv.filterByCountry'), isFalse);
   });
 
   test('toolbar icon mode and the band panels (05 L0, 06 S0)', () {

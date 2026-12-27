@@ -89,6 +89,9 @@ class GeoService extends ChangeNotifier {
   /// Setting key controlling whether EU is split into sub-regions in the Region filter (`0` off by default).
   static const String splitEuRegionsSettingKey = 'srv.splitEuRegions';
 
+  /// Setting key controlling whether the non-WARDOGS Region filter filters by country instead of region (`0` off by default).
+  static const String filterByCountrySettingKey = 'srv.filterByCountry';
+
   /// Ordered display labels for all offline geographic regions.
   static List<String> get regionLabels => <String>[for (final r in GeoRegion.values) r.label];
 

@@ -141,11 +141,13 @@ class _MobileFilterSheetState extends State<MobileFilterSheet> {
                   const SizedBox(height: 10),
                   _TouchChoiceRow(
                     key: const ValueKey<String>('mobile-filter:region'),
-                    label: 'Region',
-                    value: md.selectedGeoRegion,
-                    choices: md.geoRegions,
-                    rawChoices: md.isWardogsGame,
-                    onChanged: (v) => md.setFilters(geoRegion: v == 'All' ? '' : v),
+                    label: md.geoCountryFilterActive ? 'Country' : 'Region',
+                    value: md.geoCountryFilterActive ? md.selectedGeoCountry : md.selectedGeoRegion,
+                    choices: md.geoCountryFilterActive ? md.geoCountries : md.geoRegions,
+                    rawChoices: md.isWardogsGame || md.geoCountryFilterActive,
+                    onChanged: md.geoCountryFilterActive
+                        ? (v) => md.setFilters(geoCountry: v == 'All' ? '' : v)
+                        : (v) => md.setFilters(geoRegion: v == 'All' ? '' : v),
                   ),
                 ],
                 const SizedBox(height: 10),

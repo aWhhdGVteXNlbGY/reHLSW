@@ -248,4 +248,61 @@ void main() {
       expect(OfflineGeoIp.byCountryCode('eg')?.regionLabel, 'Africa');
     });
   });
+
+  group('Curated Valve datacenter GeoIP overrides', () {
+    test('overrides mislabeled Valve AS32590 /24 blocks ahead of DB-IP Country Lite', () {
+      // Simulate the mislabeled DB-IP Country Lite assignments for all 6 Valve /24 blocks and adjacent blocks.
+      const mislabeledCsv = '''
+103.10.124.0,103.10.126.255,US
+103.28.53.0,103.28.55.255,SG
+155.133.223.0,155.133.226.255,US
+155.133.245.0,155.133.247.255,US
+162.254.197.0,162.254.199.255,UA
+''';
+      final db = OfflineGeoIp.fromBytes(OfflineGeoIp.encodeCsv(mislabeledCsv));
+
+      final syd = db.lookup('103.10.125.42');
+      expect(syd?.countryCode, 'AU');
+      expect(syd?.countryName, 'Australia');
+      expect(syd?.regionLabel, 'Oceania');
+      expect(syd?.subRegionLabel, isEmpty);
+
+      final hkg = db.lookup('103.28.54.17');
+      expect(hkg?.countryCode, 'HK');
+      expect(hkg?.countryName, 'Hong Kong');
+      expect(hkg?.regionLabel, 'Asia');
+      expect(hkg?.subRegionLabel, isEmpty);
+
+      final mad = db.lookup('155.133.246.200');
+      expect(mad?.countryCode, 'ES');
+      expect(mad?.countryName, 'Spain');
+      expect(mad?.regionLabel, 'EU');
+      expect(mad?.subRegionLabel, 'EU South');
+
+      final sto = db.lookup('162.254.198.133');
+      expect(sto?.countryCode, 'SE');
+      expect(sto?.countryName, 'Sweden');
+      expect(sto?.regionLabel, 'EU');
+      expect(sto?.subRegionLabel, 'EU North');
+
+      final bom = db.lookup('155.133.224.0');
+      expect(bom?.countryCode, 'IN');
+      expect(bom?.countryName, 'India');
+      expect(bom?.regionLabel, 'Asia');
+
+      final maa = db.lookup('::ffff:155.133.225.255');
+      expect(maa?.countryCode, 'IN');
+      expect(maa?.countryName, 'India');
+      expect(maa?.regionLabel, 'Asia');
+
+      // Adjacent /24 blocks remain untouched and resolve from the underlying DB.
+      expect(db.lookup('103.10.124.1')?.countryCode, 'US');
+      expect(db.lookup('103.10.126.1')?.countryCode, 'US');
+      expect(db.lookup('103.28.53.1')?.countryCode, 'SG');
+      expect(db.lookup('155.133.226.1')?.countryCode, 'US');
+      expect(db.lookup('155.133.245.1')?.countryCode, 'US');
+      expect(db.lookup('162.254.197.1')?.countryCode, 'UA');
+      expect(db.lookup('162.254.199.1')?.countryCode, 'UA');
+    });
+  });
 }

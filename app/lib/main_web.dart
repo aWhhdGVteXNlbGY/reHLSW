@@ -134,6 +134,7 @@ Future<void> main() async {
       ui
         ..setPreviewScheme(null)
         ..notifyThemesChanged();
+      model.syncGeoSettings(persist: false);
     } finally {
       suppressSave = false;
     }

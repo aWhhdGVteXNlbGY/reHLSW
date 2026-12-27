@@ -263,6 +263,17 @@ class OfflineGeoIp {
   /// One [GeoLocation] per country of [isoCountryTable], made when it is first asked for.
   static final Map<String, GeoLocation> _byCode = <String, GeoLocation>{};
 
+  /// Curated `/24` overrides for verified mislabeled Valve AS32590 datacenter blocks
+  /// (keyed by `(a << 16) | (b << 8) | c`, checked before DB-IP Country Lite ranges).
+  static const Map<int, String> _valveSlash24Overrides = <int, String>{
+    (103 << 16) | (10 << 8) | 125: 'AU', // Valve Sydney (syd1)
+    (103 << 16) | (28 << 8) | 54: 'HK', // Valve Hong Kong (hkg1)
+    (155 << 16) | (133 << 8) | 224: 'IN', // Valve Mumbai (bom2)
+    (155 << 16) | (133 << 8) | 225: 'IN', // Valve Chennai (maa2)
+    (155 << 16) | (133 << 8) | 246: 'ES', // Valve Madrid (mad1)
+    (162 << 16) | (254 << 8) | 198: 'SE', // Valve Stockholm (sto1)
+  };
+
   /// Resolves an ISO-3166-1 alpha-2 country code into a [GeoLocation], or null if unknown.
   static GeoLocation? byCountryCode(String code) {
     final known = _byCode[code];
@@ -302,7 +313,10 @@ class OfflineGeoIp {
 
   /// Looks up an unsigned 32-bit big-endian IPv4 integer in O(log n) time.
   GeoLocation? lookupUint32(int ipv4) {
-    if (recordCount == 0 || ipv4 < 0 || ipv4 > 0xFFFFFFFF) return null;
+    if (ipv4 < 0 || ipv4 > 0xFFFFFFFF) return null;
+    final overrideCc = _valveSlash24Overrides[ipv4 >>> 8];
+    if (overrideCc != null) return byCountryCode(overrideCc);
+    if (recordCount == 0) return null;
     var lo = 0;
     var hi = recordCount - 1;
     while (lo <= hi) {

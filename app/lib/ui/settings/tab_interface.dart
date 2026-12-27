@@ -594,7 +594,14 @@ class _SettingsInterfaceTabState extends State<SettingsInterfaceTab> {
                             key: const ValueKey<String>('settings:split-eu-regions'),
                             value: ctl.splitEuRegions,
                             label: 'Split EU region into sub-regions',
-                            onChanged: geoEnabled ? ctl.setSplitEuRegions : null,
+                            onChanged: geoEnabled && !ctl.filterByCountry ? ctl.setSplitEuRegions : null,
+                          ),
+                          SizedBox(height: m.px(6)),
+                          ToggleSwitch(
+                            key: const ValueKey<String>('settings:filter-by-country'),
+                            value: ctl.filterByCountry,
+                            label: 'Filter by country instead of region',
+                            onChanged: geoEnabled ? ctl.setFilterByCountry : null,
                           ),
                         ],
                       );
