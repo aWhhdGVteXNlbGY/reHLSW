@@ -126,7 +126,7 @@ class WebNet extends ServerNet {
     }
     final generation = _askingIndex = _indexGen;
     try {
-      final got = await _feed.fetchIndex(url, forceRefresh: force);
+      final got = await _feed.fetchIndex(url, forceRefresh: force, includeWebGames: true);
       if (got == null || generation != _indexGen || url != feedUrl()) {
         return false;
       }

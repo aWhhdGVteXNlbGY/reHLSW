@@ -154,13 +154,26 @@ class SteamApi {
     return true;
   }
 
-  Future<void> _pace() async {
+  Future<void> _sleepCancellable(int totalMs, bool Function()? stopping) async {
+    var remaining = totalMs;
+    while (remaining > 0) {
+      if (stopping?.call() ?? false) throw const SteamApiStop('stopping');
+      final step = remaining > 250 ? 250 : remaining;
+      await env.clock.delay(step);
+      remaining -= step;
+    }
+    if (stopping?.call() ?? false) throw const SteamApiStop('stopping');
+  }
+
+  Future<void> _pace({bool Function()? stopping}) async {
     final now = env.clock.nowMs();
     var at = now > _nextStart ? now : _nextStart;
     if (_pausedUntil > at) at = _pausedUntil;
     _nextStart = at + steamPaceMs;
     final wait = at - now;
-    if (wait > 0) await env.clock.delay(wait > 130000 ? 130000 : wait);
+    if (wait > 0) {
+      await _sleepCancellable(wait > 130000 ? 130000 : wait, stopping);
+    }
   }
 
   void _pauseFor(int? seconds) {
@@ -388,7 +401,7 @@ class SteamApi {
       try {
         if (run.stopping?.call() ?? false) throw const SteamApiStop('stopping');
         if (keep && run.seen.length >= maxRows) return 0;
-        await _pace();
+        await _pace(stopping: run.stopping);
         if (!_takeCall()) throw const SteamApiStop('the daily budget of Steam Web API calls is used up');
         run.calls++;
         return await _askOnce(run, filter, limit, keep);
@@ -415,7 +428,7 @@ class SteamApi {
         _gate.give();
       }
       if (code == 403) throw const SteamApiStop('the key was refused (403)');
-      await env.clock.delay(1500 * (attempt + 1));
+      await _sleepCancellable(1500 * (attempt + 1), run.stopping);
     }
   }
 
@@ -454,6 +467,7 @@ class SteamApi {
   Future<int> _askOnce(_Run run, String filter, int limit, bool keep) async {
     final url = _requestUrl(run.key, filter, limit);
     final a = await env.net.getUrl(url, maxBytes: steamMaxBytes, timeoutMs: timeoutMs);
+    if (run.stopping?.call() ?? false) throw const SteamApiStop('stopping');
     if (a == null) throw const _Retry(null);
     if (a.status == 429 || a.status == 503) {
       final ra = a.headers['retry-after'];

@@ -186,7 +186,12 @@ void main() {
       expect(bans.isBanned('8.8.5.11', 27015, game: 'halflife_steam', gamedir: 'czero'), isTrue);
       expect(bans.isBanned('8.8.5.12', 27015, game: 'halflife_steam', gamedir: 'dod'), isTrue);
       expect(bans.isBanned('8.8.5.13', 27015, game: 'halflife_steam', gamedir: 'tfc'), isTrue);
-      // Non-GoldSrc game does not cross-check GoldSrc sub-games.
+      // Non-Steam HL lists (halflife_won, halflife_xash3d) and non-GoldSrc games must never inherit Steam bans.
+      expect(bans.isBanned('8.8.5.10', 27015, game: 'halflife_won', gamedir: 'cstrike'), isFalse);
+      expect(bans.isBanned('8.8.5.10', 27015, game: 'halflife_xash3d', gamedir: 'cstrike'), isFalse);
+      expect(banSubGameScope('halflife_won', gamedir: 'cstrike'), isNull);
+      expect(banSubGameScope('halflife_xash3d', gamedir: 'cstrike'), isNull);
+      expect(banSubGameScope('halflife_steam', gamedir: 'svencoop'), 'svencoop');
       expect(bans.isBanned('8.8.5.10', 27015, game: 'cs_source', gamedir: 'cstrike'), isFalse);
     });
 

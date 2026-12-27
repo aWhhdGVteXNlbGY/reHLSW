@@ -201,6 +201,10 @@ class IoNetwork implements Network, PinnedHttp {
   int rebinds = 0;
 
   HttpClient? _http;
+  bool _closed = false;
+  final Set<_IoUdp> _activeUdp = <_IoUdp>{};
+  final Set<_IoBulk> _activeBulk = <_IoBulk>{};
+  final Set<_IoTcp> _activeTcp = <_IoTcp>{};
 
   HttpClient _sharedHttp() => _http ??= (HttpClient()
     ..findProxy = ((uri) => systemProxy().find(uri))
@@ -209,29 +213,51 @@ class IoNetwork implements Network, PinnedHttp {
     ..idleTimeout = const Duration(seconds: 10)
     ..connectionTimeout = const Duration(seconds: 15));
 
-  /// Closes the shared HTTP client and any idle pooled connections.
+  /// Closes the shared HTTP client, idle pooled connections, and all active UDP/TCP sockets,
+  /// refusing further binds or HTTP requests.
   void close({bool force = false}) {
+    _closed = true;
     _http?.close(force: force);
     _http = null;
+    for (final u in _activeUdp.toList()) {
+      u.close();
+    }
+    _activeUdp.clear();
+    for (final b in _activeBulk.toList()) {
+      b.close();
+    }
+    _activeBulk.clear();
+    for (final t in _activeTcp.toList()) {
+      t.close();
+    }
+    _activeTcp.clear();
   }
 
   @override
   Future<String?> resolve(String host, int timeoutMs) async {
+    if (_closed) return null;
     final ip = InternetAddress.tryParse(host);
     if (ip != null) return ip.type == InternetAddressType.IPv4 ? ip.address : null;
     final r = await withTimeout(clock, InternetAddress.lookup(host, type: InternetAddressType.IPv4), timeoutMs);
-    if (r == null || r.isEmpty) return null;
+    if (_closed || r == null || r.isEmpty) return null;
     return r.first.address;
   }
 
   @override
   Future<UdpLink?> udp(String host, int port) async {
+    if (_closed) return null;
     final ip = InternetAddress.tryParse(host);
     // queries are IPv4 (02 rule 93a): an IPv6 address is no answer, never a send error
     if (ip == null || ip.type != InternetAddressType.IPv4 || port < 1 || port > 65535) return null;
     try {
       final s = await _bind();
-      return _IoUdp(s, ip, port, clock, this);
+      if (_closed) {
+        s.close();
+        return null;
+      }
+      final link = _IoUdp(s, ip, port, clock, this);
+      _activeUdp.add(link);
+      return link;
     } on SocketException {
       return null;
     }
@@ -239,10 +265,17 @@ class IoNetwork implements Network, PinnedHttp {
 
   /// A socket that may send to broadcast addresses (LAN search, 09 N49).
   Future<BulkUdp?> broadcastUdp() async {
+    if (_closed) return null;
     try {
       final s = await _bind();
+      if (_closed) {
+        s.close();
+        return null;
+      }
       s.broadcastEnabled = true;
-      return _IoBulk(s, clock, this, broadcast: true);
+      final link = _IoBulk(s, clock, this, broadcast: true);
+      _activeBulk.add(link);
+      return link;
     } on SocketException {
       return null;
     }
@@ -250,10 +283,17 @@ class IoNetwork implements Network, PinnedHttp {
 
   @override
   Future<BulkUdp?> bulkUdp() async {
+    if (_closed) return null;
     try {
       final s = await _bind();
+      if (_closed) {
+        s.close();
+        return null;
+      }
       _setRcvBuf(s, _bulkRcvBufBytes);
-      return _IoBulk(s, clock, this);
+      final link = _IoBulk(s, clock, this);
+      _activeBulk.add(link);
+      return link;
     } on SocketException {
       return null;
     }
@@ -261,17 +301,24 @@ class IoNetwork implements Network, PinnedHttp {
 
   @override
   Future<TcpLink?> tcp(String host, int port, int timeoutMs) async {
+    if (_closed) return null;
     // a port past the range (a template's port offset) is no answer, not a throw (dart:io throws ArgumentError)
     if (port < 1 || port > 65535) return null;
     try {
       final s = await Socket.connect(host, port, timeout: Duration(milliseconds: timeoutMs)); // ignore: close_sinks
+      if (_closed) {
+        s.destroy();
+        return null;
+      }
       try {
         s.setOption(SocketOption.tcpNoDelay, true);
       } on Object {
         s.destroy();
         return null;
       }
-      return _IoTcp(s, clock);
+      final link = _IoTcp(s, clock, this);
+      _activeTcp.add(link);
+      return link;
     } on SocketException {
       return null;
     } on TimeoutException {
@@ -281,11 +328,12 @@ class IoNetwork implements Network, PinnedHttp {
 
   @override
   Future<HttpAnswer?> getUrl(String url, {required int maxBytes, required int timeoutMs, Map<String, String>? headers}) async {
+    if (_closed) return null;
     final u = Uri.tryParse(url);
     if (u == null || (u.scheme != 'http' && u.scheme != 'https')) return null;
     final startMs = clock.nowMs();
     final resolved = await _resolveHttpHost(u, timeoutMs);
-    if (!resolved.ok) return null;
+    if (_closed || !resolved.ok) return null;
     final checkRemote = resolved.checkRemote;
     final pinKey = resolved.addrs != null && !_isOwnHost(u.host) ? u.host.toLowerCase() : null;
     final elapsedMs = clock.nowMs() - startMs;
@@ -368,11 +416,12 @@ class IoNetwork implements Network, PinnedHttp {
 
   @override
   Future<HttpAnswer?> getPinned(String url, String pinSha256, {required int maxBytes, required int timeoutMs}) async {
+    if (_closed) return null;
     final u = Uri.tryParse(url);
     final pin = pinSha256.toLowerCase();
     if (u == null || u.scheme != 'https' || !_sha256HexRx.hasMatch(pin)) return null;
     final resolved = await _resolveHttpHost(u, timeoutMs);
-    if (!resolved.ok) return null;
+    if (_closed || !resolved.ok) return null;
     final checkRemote = resolved.checkRemote;
     bool certMatchesPin(X509Certificate cert, String host, int port) =>
         host.toLowerCase() == u.host.toLowerCase() && port == u.port && hexOf(sha256(cert.der)) == pin;
@@ -492,6 +541,7 @@ class IoNetwork implements Network, PinnedHttp {
 
   @override
   Future<HttpAnswer?> httpGet(String host, int port, String path, {required int maxBytes, required int timeoutMs}) async {
+    if (_closed) return null;
     if (port < 1 || port > 65535 || host.isEmpty) return null;
     final Uri u;
     try {
@@ -500,7 +550,7 @@ class IoNetwork implements Network, PinnedHttp {
       return null;
     }
     final resolved = await _resolveHttpHost(u, timeoutMs);
-    if (!resolved.ok) return null;
+    if (_closed || !resolved.ok) return null;
     final checkRemote = resolved.checkRemote;
     final pinKey = resolved.addrs != null && !_isOwnHost(u.host) ? u.host.toLowerCase() : null;
     final client = _sharedHttp();
@@ -595,8 +645,10 @@ class _IoUdp implements UdpLink {
 
   @override
   void close() {
+    _dead = true;
+    _net._activeUdp.remove(this);
     _q.close();
-    _sub.cancel();
+    unawaited(_sub.cancel());
     _s.close();
   }
 }
@@ -659,6 +711,7 @@ class _IoBulk implements BulkUdp, TimedBulkUdp {
   }
 
   Future<void> _rebind() async {
+    if (_closed || _net._closed) return;
     final old = _s, sub = _sub;
     _fruitless++;
     try {
@@ -666,7 +719,7 @@ class _IoBulk implements BulkUdp, TimedBulkUdp {
       // the flag of the old socket is not read: a broken socket throws on it
       if (broadcast) s.broadcastEnabled = true;
       IoNetwork._setRcvBuf(s, IoNetwork._bulkRcvBufBytes);
-      if (_closed) {
+      if (_closed || _net._closed) {
         s.close();
         return;
       }
@@ -735,6 +788,7 @@ class _IoBulk implements BulkUdp, TimedBulkUdp {
   @override
   void close() {
     _closed = true;
+    _net._activeBulk.remove(this);
     _addrCache.clear();
     _q.close();
     for (final (o, os) in _old) {
@@ -761,7 +815,7 @@ class _IoTcp implements TcpLink {
   static const int _highWaterChunks = 4096;
   static const int _lowWaterChunks = 1024;
 
-  _IoTcp(this._s, Clock clock) : _q = PacketQueue(clock, max: 1 << 30) {
+  _IoTcp(this._s, Clock clock, this._net) : _q = PacketQueue(clock, max: 1 << 30) {
     _sub = _s.listen(_onData, onDone: () {
       _done = true;
       _q.close();
@@ -771,6 +825,7 @@ class _IoTcp implements TcpLink {
     });
   }
   final Socket _s;
+  final IoNetwork _net;
   final PacketQueue _q;
   late final StreamSubscription<Uint8List> _sub;
   bool _done = false;
@@ -822,8 +877,10 @@ class _IoTcp implements TcpLink {
 
   @override
   void close() {
+    _done = true;
+    _net._activeTcp.remove(this);
     _q.close();
-    _sub.cancel();
+    unawaited(_sub.cancel());
     _s.destroy();
   }
 }

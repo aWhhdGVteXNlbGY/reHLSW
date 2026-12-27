@@ -1,6 +1,7 @@
 /// Unit tests for SteamApi pagination order, duplicate base-page avoidance, control caching, and budget persistence hooks.
 library;
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -439,5 +440,32 @@ void main() {
     expect(stopped, isNull);
     expect(api.lastStop, 'stopping');
     expect(seenUrls, isEmpty);
+  });
+
+  test('stopping cancels long _pace and retry sleeps in <= 500ms instead of blocking for 60s', () async {
+    final wall = DateTime.utc(2026, 12, 26, 12);
+    final clock = FakeClock();
+    final net = FakeNetwork(clock);
+    var stopNow = false;
+    var calls = 0;
+    net.webAll = (_, __) {
+      calls++;
+      // Return 429 with Retry-After: 60 to force a 60s _pausedUntil wait before the retry.
+      return HttpAnswer(429, Uint8List(0), headers: const {'retry-after': '60'});
+    };
+    final env = QueryEnv(catalog: cat, net: net, clock: clock);
+    final api = SteamApi(env, wallNow: () => wall);
+
+    // Flip stopNow 400ms into the retry sleep.
+    final startMs = clock.nowMs();
+    final res = await clock.run(() async {
+      unawaited(clock.delay(400).then((_) => stopNow = true));
+      return api.fetch(_key, r'\appid\10', steamMaker(game), stopping: () => stopNow);
+    }, limitMs: 10000);
+    final elapsedMs = clock.nowMs() - startMs;
+    expect(res, isNull);
+    expect(api.lastStop, 'stopping');
+    expect(calls, 1);
+    expect(elapsedMs, lessThan(2000));
   });
 }

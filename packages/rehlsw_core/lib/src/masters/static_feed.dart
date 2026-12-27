@@ -183,6 +183,7 @@ Map<String, Object?>? encodeFeedRow(ServerRecord r) {
     if (r.folder.isNotEmpty) 'g': r.folder,
     if (r.appId != 0) 'i': r.appId,
     if (ver.isNotEmpty) 'v': ver,
+    if (r.mode.isNotEmpty) 't': r.mode,
     if (secure) 's': 1,
     if (os.isNotEmpty) 'o': os,
     if (keywords.isNotEmpty) 'k': keywords,
@@ -213,6 +214,15 @@ String encodeStaticFeedJson({
   });
 }
 
+/// Thrown when streaming feed serialization exceeds an explicit decompressed UTF-8 byte limit.
+class StaticFeedTooLargeException implements Exception {
+  const StaticFeedTooLargeException(this.bytes, this.limit);
+  final int bytes;
+  final int limit;
+  @override
+  String toString() => 'StaticFeedTooLargeException: $bytes bytes exceeded limit $limit';
+}
+
 class _BytesBuilderSink implements Sink<List<int>> {
   _BytesBuilderSink(this.out);
   final BytesBuilder out;
@@ -220,6 +230,25 @@ class _BytesBuilderSink implements Sink<List<int>> {
   void add(List<int> data) => out.add(data);
   @override
   void close() {}
+}
+
+class _CountingByteSink implements Sink<List<int>> {
+  _CountingByteSink(this.inner, this.maxBytes);
+  final Sink<List<int>> inner;
+  final int maxBytes;
+  int total = 0;
+
+  @override
+  void add(List<int> data) {
+    total += data.length;
+    if (total > maxBytes) {
+      throw StaticFeedTooLargeException(total, maxBytes);
+    }
+    inner.add(data);
+  }
+
+  @override
+  void close() => inner.close();
 }
 
 void _writeJsonString(StringBuffer sb, String s) {
@@ -259,16 +288,21 @@ void _writeJsonString(StringBuffer sb, String s) {
 }
 
 /// Streams a game's server rows as compact v1 JSON directly through UTF-8 and gzip encoders.
-/// Avoids allocating intermediate row maps or a full JSON string in memory. Throws [UnsupportedError] on the web.
+/// Avoids allocating intermediate row maps or a full JSON string in memory. Throws [UnsupportedError] on the web,
+/// and [StaticFeedTooLargeException] if [maxDecompressedBytes] is set and exact UTF-8 output exceeds it.
 Uint8List encodeStaticFeedGzipBytes({
   required String gameKey,
   required Iterable<ServerRecord> rows,
   required DateTime updated,
   int level = 6,
+  int? maxDecompressedBytes,
 }) {
   final out = BytesBuilder(copy: false);
-  final gzSink = gzipSink(_BytesBuilderSink(out), level);
-  final utf8Sink = const Utf8Encoder().startChunkedConversion(gzSink);
+  final utf8Sink = const Utf8Encoder().startChunkedConversion(
+    maxDecompressedBytes != null
+        ? _CountingByteSink(gzipSink(_BytesBuilderSink(out), level), maxDecompressedBytes)
+        : gzipSink(_BytesBuilderSink(out), level),
+  );
   final buf = StringBuffer();
   const flushThreshold = 16384;
 
@@ -344,6 +378,10 @@ Uint8List encodeStaticFeedGzipBytes({
       buf.write(',"v":');
       _writeJsonString(buf, ver);
     }
+    if (r.mode.isNotEmpty) {
+      buf.write(',"t":');
+      _writeJsonString(buf, r.mode);
+    }
     if (secure) {
       buf.write(',"s":1');
     }
@@ -405,6 +443,7 @@ ServerRecord? decodeFeedRow(GameDef d, Object? rawRow) {
   }
   final folder = _cleanField(rawRow['g'], 40);
   final desc = _cleanField(rawRow['d'], 100);
+  final mode = _cleanField(rawRow['t'], 60);
   final sRaw = rawRow['s'];
   final secure = sRaw == 1 || sRaw == true || sRaw == '1' || sRaw == 'true';
   final os = _cleanField(rawRow['o'], 16);
@@ -435,6 +474,7 @@ ServerRecord? decodeFeedRow(GameDef d, Object? rawRow) {
     password: pw,
     folder: folder,
     proto: proto,
+    mode: mode,
     queryPort: queryPort,
     bots: _clampInt(rawRow['b'], 0, 10000),
     version: ver,
@@ -555,10 +595,14 @@ class _CachedBanList {
 }
 
 class _CachedIndex {
-  _CachedIndex(this.etag, this.fetchedAt, this.games);
+  _CachedIndex(this.etag, this.fetchedAt, this.games, this.webGames);
   final String etag;
   final DateTime fetchedAt;
   final Set<String> games;
+  final Set<String> webGames;
+
+  Set<String> keys({required bool includeWebGames}) =>
+      includeWebGames ? <String>{...games, ...webGames} : Set<String>.of(games);
 }
 
 /// Pure top-level helper, safe to run in another isolate: gunzips (if needed) and parses a static feed directly from bytes.
@@ -1189,7 +1233,12 @@ class StaticFeed {
   }
 
   /// Fetches `<feedUrl>/index.json.gz` with ETag/304 caching and bounded gunzip, returning valid lowercase game keys or null.
-  Future<Set<String>?> fetchIndex(String feedUrl, {bool forceRefresh = false}) async {
+  /// When [includeWebGames] is true (Web Lite), merges optional `web_games` entries alongside `games`.
+  Future<Set<String>?> fetchIndex(
+    String feedUrl, {
+    bool forceRefresh = false,
+    bool includeWebGames = false,
+  }) async {
     final url = feedIndexUrl(feedUrl, allowLocal: allowLocal);
     if (url == null) {
       lastStop = 'invalid feed URL';
@@ -1204,14 +1253,14 @@ class StaticFeed {
         _indexCache.remove(url);
         _indexCache[url] = cached;
         lastStop = '';
-        return Set<String>.of(cached.games);
+        return cached.keys(includeWebGames: includeWebGames);
       }
     }
     final host = _hostKey(url);
     if (_isHostBackedOff(host, beforeNowMs)) {
       if (transportUnpacks && cached != null) {
         lastStop = '';
-        return Set<String>.of(cached.games);
+        return cached.keys(includeWebGames: includeWebGames);
       }
       lastStop = 'feed temporarily unavailable';
       return null;
@@ -1248,10 +1297,15 @@ class StaticFeed {
         final nextTag = (ans.headers['etag'] ?? '').trim();
         if (_keeps(url, request)) {
           _indexCache.remove(url);
-          _indexCache[url] = _CachedIndex(nextTag.isNotEmpty ? nextTag : cached.etag, now, cached.games);
+          _indexCache[url] = _CachedIndex(
+            nextTag.isNotEmpty ? nextTag : cached.etag,
+            now,
+            cached.games,
+            cached.webGames,
+          );
         }
         lastStop = '';
-        return Set<String>.of(cached.games);
+        return cached.keys(includeWebGames: includeWebGames);
       }
       lastStop = 'unexpected 304';
       return null;
@@ -1296,23 +1350,29 @@ class StaticFeed {
       lastStop = 'invalid index JSON';
       return null;
     }
-    final games = <String>{};
-    for (final entry in (doc['games'] as Map).entries) {
-      final k = entry.key;
-      if (k is! String || entry.value is! Map) continue;
-      final key = k.trim().toLowerCase();
-      if (key.isEmpty || key.contains('..') || !_gameKeyRx.hasMatch(key)) continue;
-      games.add(key);
+    Set<String> extractKeys(Object? rawMap) {
+      final out = <String>{};
+      if (rawMap is! Map) return out;
+      for (final entry in rawMap.entries) {
+        final k = entry.key;
+        if (k is! String || entry.value is! Map) continue;
+        final key = k.trim().toLowerCase();
+        if (key.isEmpty || key.contains('..') || !_gameKeyRx.hasMatch(key)) continue;
+        out.add(key);
+      }
+      return out;
     }
-    final etag = (ans.headers['etag'] ?? '').trim();
+    final games = extractKeys(doc['games']);
+    final webGames = extractKeys(doc['web_games']);
+    final entry = _CachedIndex((ans.headers['etag'] ?? '').trim(), now, games, webGames);
     if (_keeps(url, request)) {
       _indexCache.remove(url);
       while (_indexCache.length >= _maxIndexCacheEntries) {
         _indexCache.remove(_indexCache.keys.first);
       }
-      _indexCache[url] = _CachedIndex(etag, now, games);
+      _indexCache[url] = entry;
     }
     lastStop = '';
-    return Set<String>.of(games);
+    return entry.keys(includeWebGames: includeWebGames);
   }
 }

@@ -469,20 +469,6 @@ abstract class _ServersModelBase extends ChangeNotifier {
   /// Whether a static Steam server list feed URL is active (built-in default or user setting).
   bool Function() hasFeedUrl = () => false;
 
-  /// Applies cross-game remote bans (e.g. `cstrike` -> `counterstrike16` inside `halflife_steam`) onto rows.
-  void _applyCrossGameBans(List<ListRow> rows, String gameKey) {
-    final bans = net.bans;
-    if (bans == null || gameKey.isEmpty) return;
-    for (var i = 0; i < rows.length; i++) {
-      final r = rows[i];
-      if (r.fake != null) continue;
-      final rec = r.rec;
-      if (bans.isAllowed(rec.host, rec.port)) continue;
-      final why = bans.why(rec.host, rec.port, game: gameKey, gamedir: rec.folder, appId: rec.appId);
-      if (why != null) r.fake = why;
-    }
-  }
-
   /// Re-evaluates fake verdicts across all loaded Internet lists (e.g. after remote banlist toggle or refresh).
   void rejudgeInternet() {
     if (_disposed) return;
@@ -492,7 +478,6 @@ abstract class _ServersModelBase extends ChangeNotifier {
       final d = catalog.byName(g.game);
       final key = d?.key ?? '';
       judgeRows(g.rows, g.game, mirrors, bans: net.bans, gameKey: key, family: d?.family ?? '', persistFarms: false);
-      _applyCrossGameBans(g.rows, key);
       g.bump();
       any = true;
     }
@@ -1660,7 +1645,6 @@ abstract class _ServersModelBase extends ChangeNotifier {
       g.rows.add(ListRow(x, query: queryOfFor(d, fam, x), no: g.rows.length));
     }
     judgeRows(g.rows, d.name, null, bans: net.bans, gameKey: d.key, family: d.family);
-    _applyCrossGameBans(g.rows, d.key);
     g.bump();
     _putInternet(d.name, g);
     return true;

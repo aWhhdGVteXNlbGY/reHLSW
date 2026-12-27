@@ -4,7 +4,16 @@ import 'package:rehlsw_core/rehlsw_core.dart';
 bool hasSteamFeed(GameDef? d) => d != null && d.onlineSource.split(';').any((p) => p.trim().startsWith('valve:'));
 
 /// Classic non-Steam games published to the static feed for read-only web browsing.
-const Set<String> webClassicFeeds = <String>{'halflife_won', 'netquake', 'quakeworld', 'quake2', 'quake3', 'ut99'};
+const Set<String> webClassicFeeds = <String>{
+  'halflife_won',
+  'netquake',
+  'quakeworld',
+  'quake2',
+  'quake3',
+  'ut99',
+  'samp',
+  'teeworlds',
+};
 
 /// True when the web version can load a static server list for [d] (Steam feed or a snapshot game).
 bool hasWebFeed(GameDef? d, {Set<String>? feedGames}) => hasSteamFeed(d) || (d != null && (feedGames ?? webClassicFeeds).contains(d.key));

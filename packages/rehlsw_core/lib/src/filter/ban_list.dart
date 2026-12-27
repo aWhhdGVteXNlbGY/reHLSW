@@ -72,7 +72,7 @@ const Map<int, String> goldSrcBanScopeByAppId = {
 /// or null when no distinct sub-game scope applies.
 String? banSubGameScope(String game, {String gamedir = '', int appId = 0}) {
   final g = game.trim().toLowerCase();
-  if (g != 'halflife_steam' && g != 'halflife_won' && g != 'halflife_xash3d') return null;
+  if (g != 'halflife_steam') return null;
   final f = gamedir.trim().toLowerCase();
   if (f.isNotEmpty) {
     final byDir = goldSrcBanScopeByFolder[f];

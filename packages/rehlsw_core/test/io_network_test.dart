@@ -334,6 +334,26 @@ void main() {
     expect(made.where((x) => !x.closed), isEmpty, reason: 'no socket left open');
   });
 
+  test('IoNetwork.close(force: true) closes active UDP/bulk sockets and refuses new binds or HTTP requests', () async {
+    final made = <_Mortal>[];
+    final net = IoNetwork(SystemClock(), bindUdp: () async {
+      final s = _Mortal();
+      made.add(s);
+      return s;
+    });
+    final u = await net.udp('203.0.113.9', 27015);
+    final b = await net.bulkUdp();
+    expect(u, isNotNull);
+    expect(b, isNotNull);
+    expect(made.where((x) => !x.closed).length, 2);
+
+    net.close(force: true);
+    expect(made.where((x) => !x.closed), isEmpty, reason: 'all active sockets closed');
+    expect(await net.udp('203.0.113.9', 27015), isNull);
+    expect(await net.bulkUdp(), isNull);
+    expect(await net.getUrl('https://example.com/', maxBytes: 1024, timeoutMs: 1000), isNull);
+  });
+
   test('a socket error on receive does not end the program: dropped, the next packet still comes (errno 1232)', () async {
     // measured: Windows reports an ICMP "network unreachable" of an earlier send on the next receive; a list pass died of it
     for (final bulkSide in [true, false]) {

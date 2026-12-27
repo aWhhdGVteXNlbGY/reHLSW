@@ -155,7 +155,8 @@ class InternetLists {
       ListSink? listed,
       RowSink? found,
       SourcesSink? sources,
-      bool Function()? cancelled}) async {
+      bool Function()? cancelled,
+      bool runFollowUps = true}) async {
     final gen = ++_scanGen;
     // 03 rule 63a: a game without a built-in source is scanned from the source its own slot gives
     final source = scanSource(catalog, game);
@@ -250,6 +251,7 @@ class InternetLists {
     final normFeed = normalizeFeedUrl(feedUrl, allowLocal: feed?.allowLocal ?? false) ?? '';
     if (valveParts.isEmpty &&
         d.key != 'wardogs' &&
+        !_isHttpsJsonSource(parts) &&
         normFeed.isNotEmpty &&
         feedGames.contains(d.key.toLowerCase()) &&
         !_hasUserMasterOverride(catalog, d, ownSlot, parts)) {
@@ -281,7 +283,7 @@ class InternetLists {
           }
           return InternetResult(
             kept,
-            later: stopped ? null : _followUps(d, kept, answeredKeys, feedAsked, snaps, gen, cancelled),
+            later: (stopped || !runFollowUps) ? null : _followUps(d, kept, answeredKeys, feedAsked, snaps, gen, cancelled),
             note: stopped ? '' : (kept.isEmpty ? feedRes.note : ''),
             leftOut: feedRes.leftOut,
             fakeLog: feedRes.fakeLog,
@@ -347,7 +349,9 @@ class InternetLists {
       judgeLiveRows(kept, [for (final f in kept) fakeItemOf(f, family: d.family)]);
     }
     return InternetResult(kept,
-        later: stopped ? null : _followUps(d, kept, answeredKeys, asked.fold(0, (x, y) => x + y), snaps, gen, cancelled),
+        later: (stopped || !runFollowUps)
+            ? null
+            : _followUps(d, kept, answeredKeys, asked.fold(0, (x, y) => x + y), snaps, gen, cancelled),
         note: stopped ? '' : (kept.isEmpty ? results.map((r) => r.note).where((n) => n.isNotEmpty).toSet().join(' ') : ''),
         leftOut: leftOut,
         fakeLog: fakeLog,
@@ -356,6 +360,12 @@ class InternetLists {
         playerSnaps: snaps,
         feedUsed: feedUsed);
   }
+
+  static bool _isHttpsJsonSource(List<String> parts) => parts.any((p) {
+        final ci = p.indexOf(':');
+        final kind = (ci < 0 ? p : p.substring(0, ci)).trim();
+        return kind == 'ddnet' || kind == 'openmp';
+      });
 
   static bool _hasUserMasterOverride(Catalog catalog, GameDef d, bool ownSlot, List<String> parts) {
     if (ownSlot) return true;

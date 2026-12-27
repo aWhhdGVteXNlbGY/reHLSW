@@ -376,7 +376,6 @@ mixin _ServersModelScan on _ServersModelBase {
       }
       mark('mirrors');
       judgeRows(g.rows, d.name, mirrors, bans: net.bans, gameKey: d.key, family: d.family);
-      _applyCrossGameBans(g.rows, d.key);
       g.bump();
       mark('fakes');
       g
@@ -471,7 +470,6 @@ mixin _ServersModelScan on _ServersModelBase {
                   return;
                 }
                 judgeRows(g.rows, d.name, mirrors, bans: net.bans, gameKey: d.key, family: d.family);
-                _applyCrossGameBans(g.rows, d.key);
                 g.bump();
                 _changed();
               },
@@ -511,7 +509,6 @@ mixin _ServersModelScan on _ServersModelBase {
         final gameDef = catalog.byName(g.game);
         final key = gameDef?.key ?? '';
         judgeRows(g.rows, g.game, mirrors, bans: net.bans, gameKey: key, family: gameDef?.family ?? '', persistFarms: false);
-        _applyCrossGameBans(g.rows, key);
         g.at = now();
       }
       g
@@ -639,7 +636,6 @@ mixin _ServersModelScan on _ServersModelBase {
     final gameDef = catalog.byName(game);
     final key = gameDef?.key ?? '';
     judgeRows(g.rows, game, mirrors, bans: net.bans, gameKey: key, family: gameDef?.family ?? '');
-    _applyCrossGameBans(g.rows, key);
     g.bump();
     _changed();
   }
@@ -726,7 +722,6 @@ mixin _ServersModelScan on _ServersModelBase {
           if (answered.isNotEmpty) {
             final before = [for (var i = 0; i < answered.length; i++) answered[i].fake];
             judgeRows(answered, g.game, mirrors, bans: bans, gameKey: key, family: family, persistFarms: false);
-            _applyCrossGameBans(answered, key);
             for (var i = 0; i < answered.length; i++) {
               if (answered[i].fake != before[i]) {
                 fakeFlipped = true;
@@ -1041,7 +1036,6 @@ mixin _ServersModelScan on _ServersModelBase {
         }
       }
       judgeRows(g.rows, d.name, mirrors, bans: net.bans, gameKey: d.key, family: d.family);
-      _applyCrossGameBans(g.rows, d.key);
       g.bump();
       g.at = now();
       saveCache();

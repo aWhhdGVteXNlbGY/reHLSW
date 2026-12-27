@@ -2008,6 +2008,107 @@ void main() {
       expect(res.rows.length, 1);
       expect((res.rows.single.host, res.rows.single.port, res.rows.single.name, res.rows.single.map), ('8.8.4.220', 26000, 'NetQuake Classic', 'dm4'));
     });
+
+    test('mode field round-trips via optional t key, web_games stays web-only, and ddnet/openmp bypass static feed on desktop', () async {
+      final now = DateTime.utc(2026, 12, 26, 12, 0, 0);
+      final tw = cat.byKey('teeworlds')!;
+      final samp = cat.byKey('samp')!;
+
+      // 1) Optional 't' key preserves mode across encodeFeedRow, encodeStaticFeedGzipBytes, and decodeFeedRow.
+      const withMode = ServerRecord(
+        name: 'DDNet GER',
+        game: 'Teeworlds',
+        players: 12,
+        max: 64,
+        map: 'Multeasymap',
+        mode: 'DDraceNetwork',
+        pingMs: 0,
+        host: '8.8.4.221',
+        port: 8303,
+      );
+      const noMode = ServerRecord(
+        name: 'Plain Server',
+        game: 'Teeworlds',
+        players: 1,
+        max: 16,
+        map: 'dm1',
+        pingMs: 0,
+        host: '8.8.4.222',
+        port: 8303,
+      );
+      final encodedWith = encodeFeedRow(withMode)!;
+      final encodedNo = encodeFeedRow(noMode)!;
+      expect(encodedWith['t'], 'DDraceNetwork');
+      expect(encodedNo.containsKey('t'), isFalse);
+
+      final gz = encodeStaticFeedGzipBytes(gameKey: tw.key, rows: const [withMode, noMode], updated: now);
+      final snap = decodeStaticFeedBytes(boundedGunzip(gz)!, tw, now: now)!;
+      expect(snap.rows.length, 2);
+      expect(snap.rows[0].mode, 'DDraceNetwork');
+      expect(snap.rows[1].mode, '');
+
+      // 2) fetchIndex returns only `games` for desktop (includeWebGames: false) and `games` + `web_games` for Web Lite.
+      final clock = FakeClock();
+      final net = FakeNetwork(clock);
+      final idxBytes = gzipJsonBytes(jsonEncode(<String, Object?>{
+        'v': 1,
+        'updated': '2026-12-26T12:00:00Z',
+        'games': {'quake3': {'count': 50, 'bytes': 500, 'updated': '2026-12-26T12:00:00Z'}},
+        'web_games': {
+          'samp': {'count': 100, 'bytes': 1000, 'updated': '2026-12-26T12:00:00Z'},
+          'teeworlds': {'count': 200, 'bytes': 2000, 'updated': '2026-12-26T12:00:00Z'},
+        },
+      }));
+      final askedUrls = <String>[];
+      net.webAll = (url, _) {
+        askedUrls.add(url);
+        if (url == '$_feedBase/index.json.gz') {
+          return HttpAnswer(200, idxBytes, headers: const {'etag': '"idx-w"', 'content-encoding': 'gzip'});
+        }
+        return HttpAnswer(200, Uint8List.fromList(utf8.encode('[]')));
+      };
+      final env = QueryEnv(catalog: cat, net: net, clock: clock);
+      final feed = StaticFeed(env, wallNow: () => now);
+      final desktopKeys = await clock.run(() => feed.fetchIndex(_feedBase));
+      final webKeys = await clock.run(() => feed.fetchIndex(_feedBase, includeWebGames: true));
+      expect(desktopKeys, {'quake3'});
+      expect(webKeys, {'quake3', 'samp', 'teeworlds'});
+
+      // 3) InternetLists bypasses _nonSteamStaticFeed for ddnet/openmp even when present in feedGames,
+      //    and runFollowUps: false skips spawning follow-up probes.
+      askedUrls.clear();
+      final resSamp = await clock.run(
+        () => InternetLists(
+          env,
+          feedUrl: _feedBase,
+          feed: feed,
+          feedGames: const {'samp', 'teeworlds'},
+        ).list(samp, runFollowUps: false),
+      );
+      expect(resSamp.feedUsed, isFalse);
+      expect(resSamp.later, isNull);
+      expect(askedUrls.any((u) => u.endsWith('/samp.json.gz')), isFalse);
+
+      // 4) encodeStaticFeedGzipBytes enforces optional maxDecompressedBytes on exact UTF-8 bytes.
+      expect(
+        () => encodeStaticFeedGzipBytes(
+          gameKey: 'teeworlds',
+          rows: const [withMode, noMode],
+          updated: now,
+          maxDecompressedBytes: 80,
+        ),
+        throwsA(isA<StaticFeedTooLargeException>()),
+      );
+      expect(
+        encodeStaticFeedGzipBytes(
+          gameKey: 'teeworlds',
+          rows: const [withMode, noMode],
+          updated: now,
+          maxDecompressedBytes: 4096,
+        ),
+        isNotEmpty,
+      );
+    });
   });
 }
 
