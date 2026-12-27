@@ -1,9 +1,32 @@
 // 02 rule 9a: the second round of a list pass also asks a server whose answer to our challenge reply was lost (MV15).
+import 'dart:async';
+
 import 'package:rehlsw_core/rehlsw_core.dart';
 import 'package:test/test.dart';
 
 import 'budget_test.dart' show Rig;
 import 'uncovered_paths_test.dart' show a2sInfo, ff4, infoReq;
+
+class _CapturingBulkNet implements Network {
+  _CapturingBulkNet(this.inner);
+  final Network inner;
+  BulkUdp? lastBulk;
+
+  @override
+  Future<String?> resolve(String host, int timeoutMs) => inner.resolve(host, timeoutMs);
+  @override
+  Future<UdpLink?> udp(String host, int port) => inner.udp(host, port);
+  @override
+  Future<BulkUdp?> bulkUdp() async => lastBulk = await inner.bulkUdp();
+  @override
+  Future<TcpLink?> tcp(String host, int port, int timeoutMs) => inner.tcp(host, port, timeoutMs);
+  @override
+  Future<HttpAnswer?> getUrl(String url, {required int maxBytes, required int timeoutMs, Map<String, String>? headers}) =>
+      inner.getUrl(url, maxBytes: maxBytes, timeoutMs: timeoutMs, headers: headers);
+  @override
+  Future<HttpAnswer?> httpGet(String host, int port, String path, {required int maxBytes, required int timeoutMs}) =>
+      inner.httpGet(host, port, path, maxBytes: maxBytes, timeoutMs: timeoutMs);
+}
 
 void main() {
   test('a challenged server whose info answer was lost is asked again in the same pass; the challenge cap holds', () async {
@@ -343,5 +366,33 @@ void main() {
         expect(times[i] - times[i - 1], greaterThanOrEqualTo(singleStepMs));
       }
     }
+  });
+
+  test('closing BulkUdp externally while bulkProbe or viewportProbe is active exits promptly without spinning', () async {
+    final r = Rig();
+    final d = r.game('Counter-Strike 2').copyWith(folders: null, strict: false, onlineSource: '');
+    final capNet = _CapturingBulkNet(r.fake);
+    final env = QueryEnv(catalog: r.env.catalog, net: capNet, clock: r.clock);
+    final q = Queries(env);
+    final fam = q.families.of(d)!;
+    final eps = [for (var i = 1; i <= 80; i++) Endpoint('9.44.0.$i', 27015)];
+
+    final bulkRes = await r.clock.run(() async {
+      unawaited(r.clock.delay(25).then((_) => capNet.lastBulk?.close()));
+      return bulkProbe(env, fam, d, eps, roundWaitMs: 5000, gapAfterMs: 2000);
+    }, limitMs: 2000);
+    expect(bulkRes.found, isEmpty);
+    expect(capNet.lastBulk, isNotNull);
+    expect(isBulkClosed(capNet.lastBulk!), isTrue);
+    expect(r.clock.nowMs(), lessThan(500));
+
+    final vpStart = r.clock.nowMs();
+    final vpRes = await r.clock.run(() async {
+      unawaited(r.clock.delay(25).then((_) => capNet.lastBulk?.close()));
+      return viewportProbe(q, d, eps, tailWaitMs: 5000);
+    }, limitMs: 2000);
+    expect(vpRes, isEmpty);
+    expect(isBulkClosed(capNet.lastBulk!), isTrue);
+    expect(r.clock.nowMs() - vpStart, lessThan(500));
   });
 }

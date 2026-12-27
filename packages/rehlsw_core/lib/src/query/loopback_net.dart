@@ -10,10 +10,16 @@ import 'transport.dart';
 /// Lets through what goes to the loopback (127.0.0.0/8, `::1`, `localhost`) and nothing else: a name is not looked
 /// up, a packet to another address is not sent, a connection is not made, an HTTP request is not written. What it
 /// held back is counted in [refused]. Answers from other senders are dropped too.
-class LoopbackNetwork implements Network, PinnedHttp {
+class LoopbackNetwork implements Network, PinnedHttp, UdpHealthMetrics {
   LoopbackNetwork(this.inner);
 
   final Network inner;
+
+  @override
+  int get unsent => inner is UdpHealthMetrics ? (inner as UdpHealthMetrics).unsent : 0;
+
+  @override
+  int get rebinds => inner is UdpHealthMetrics ? (inner as UdpHealthMetrics).rebinds : 0;
 
   /// Requests held back.
   int refused = 0;
@@ -77,10 +83,14 @@ class LoopbackNetwork implements Network, PinnedHttp {
   }
 }
 
-class _LoopbackBulk implements BulkUdp {
+class _LoopbackBulk implements BulkUdp, ClosableBulkUdp {
   _LoopbackBulk(this._inner, this._net);
   final BulkUdp _inner;
   final LoopbackNetwork _net;
+  bool _closed = false;
+
+  @override
+  bool get isClosed => _closed || isBulkClosed(_inner);
 
   @override
   Future<void> send(List<int> b, Endpoint to) async {
@@ -90,15 +100,19 @@ class _LoopbackBulk implements BulkUdp {
   @override
   Future<(Uint8List, Endpoint)?> receive(int timeoutMs) async {
     final sw = Stopwatch()..start();
-    while (true) {
+    while (!isClosed) {
       final left = timeoutMs - sw.elapsedMilliseconds;
       if (left <= 0) return null;
       final r = await _inner.receive(left);
       // a packet of another sender (a broadcast of the LAN) is not an answer of this run
       if (r == null || LoopbackNetwork.isLoopback(r.$2.host)) return r;
     }
+    return null;
   }
 
   @override
-  void close() => _inner.close();
+  void close() {
+    _closed = true;
+    _inner.close();
+  }
 }

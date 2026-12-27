@@ -634,12 +634,20 @@ class JoinController {
       for (final e in entries)
         if (d == null || e.gameKey == d.key || e.also.contains(d.key)) ...watchNames(<String>[e.exe]),
     };
+    if (relevant.isEmpty) return '';
     final hits = <String>[
       for (final n in running)
-        if (relevant.isEmpty || relevant.contains(n.toLowerCase())) n,
+        if (relevant.contains(n.toLowerCase())) n,
     ];
     if (hits.isEmpty) return '';
     return hits.take(8).join(',');
+  }
+
+  static String _exeBaseName(String path) {
+    final norm = path.replaceAll(r'\', '/').trim();
+    if (norm.isEmpty) return '';
+    final idx = norm.lastIndexOf('/');
+    return idx >= 0 ? norm.substring(idx + 1) : norm;
   }
 
   /// Connect, double click, Enter (J16). The outcome as a short note for the status line.
@@ -690,17 +698,51 @@ class JoinController {
       return;
     }
     if (DebugLog.enabled) {
+      final d = model.catalog.byName(r.rec.game);
       final action = switch (out.kind) {
         'started' => 'direct_exe',
-        'steam' => 'steam_uri',
+        'steam' => out.detail == 'store' || out.detail.startsWith('steam://store')
+            ? 'store'
+            : (out.detail.startsWith('steam://run')
+                ? 'steam_run'
+                : (out.detail.startsWith('steam://connect') ? 'steam_connect' : 'steam_launch')),
         'autoRetry' => 'auto_retry',
         _ => out.kind,
       };
-      final detail = DebugLog.safeVal('detail', out.detail, maxLen: 64);
-      final detailPart = detail.isEmpty ? '' : ' detail=$detail';
+      String exePath = out.exe;
+      if (exePath.isEmpty && chosenEntry != null) {
+        exePath = chosenEntry.exe;
+      }
+      if (exePath.isEmpty && out.kind == 'started' && out.detail.isNotEmpty) {
+        for (final e in entries) {
+          if (e.title == out.detail && e.exe.isNotEmpty) {
+            exePath = e.exe;
+            break;
+          }
+        }
+      }
+      final exeBase = _exeBaseName(exePath);
+      final mod = r.rec.folder.isNotEmpty
+          ? r.rec.folder
+          : (chosenEntry != null ? modOfLaunch(chosenEntry.launchOptions) : '');
+      final appId = chosenEntry != null && chosenEntry.steamAppId > 0 ? chosenEntry.steamAppId : (d?.steamApp ?? 0);
+      final metaParts = <String>[
+        if (exeBase.isNotEmpty) 'exe=${DebugLog.safeVal('exe', exeBase, maxLen: 48)}',
+        if (mod.isNotEmpty) 'mod=${DebugLog.safeVal('mod', mod, maxLen: 32)}',
+        if (appId > 0) 'appId=$appId',
+      ];
+      final metaStr = metaParts.isEmpty ? '' : ' ${metaParts.join(' ')}';
+      String detailPart = '';
+      if (out.kind == 'failed') {
+        final detail = DebugLog.safeVal('detail', log.redact(out.detail), maxLen: 64);
+        if (detail.isNotEmpty) detailPart = ' detail=$detail';
+      } else if (out.kind != 'steam' && out.kind != 'url' && out.kind != 'launcher' && out.kind != 'started') {
+        final detail = DebugLog.safeVal('detail', log.redact(out.detail), maxLen: 64);
+        if (detail.isNotEmpty) detailPart = ' detail=$detail';
+      }
       DebugLog.log(
         'join',
-        'result ${r.rec.host}:${r.rec.port} game=${_gameKeyOf(r)} action=$action$detailPart',
+        'result ${r.rec.host}:${r.rec.port} game=${_gameKeyOf(r)} action=$action$metaStr$detailPart',
       );
     }
     if (out.kind != 'autoRetry' && retrying?.key == r.key) {
@@ -757,6 +799,7 @@ class JoinController {
     final d = model.catalog.byName(r.rec.game);
     var asking = false;
     var ticks = 0;
+    var lastTickState = '';
     _retry = Timer.periodic(retryEvery, (_) async {
       if (stale() || d == null || asking || model.isTrafficPaused) {
         return;
@@ -788,10 +831,14 @@ class JoinController {
         model.touched();
       }
       if (DebugLog.enabled) {
-        DebugLog.log(
-          'join',
-          'auto-retry tick ${r.rec.host}:${r.rec.port} game=${_gameKeyOf(r)} players=${f == null ? 'miss' : '${f.players}/${f.max}'}',
-        );
+        final tickState = f == null ? 'miss' : '${f.players}/${f.max}';
+        if (tickState != lastTickState) {
+          lastTickState = tickState;
+          DebugLog.log(
+            'join',
+            'auto-retry tick ${r.rec.host}:${r.rec.port} game=${_gameKeyOf(r)} players=$tickState',
+          );
+        }
       }
       if (_auto.tick(f == null ? null : playersText(f))) {
         if (DebugLog.enabled) {

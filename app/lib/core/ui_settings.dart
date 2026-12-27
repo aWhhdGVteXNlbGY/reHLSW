@@ -800,10 +800,21 @@ class UiSettings extends ChangeNotifier {
     notifyListeners();
   }
 
+  String _cfgSnapshot(String cfgKey) => switch (cfgKey) {
+    'language' => settings.language,
+    'ui.zoomStep' => '${settings.zoomStep}',
+    'ui.skin' || 'ui.bright' => '${settings.get('ui.skin')}/${settings.get('ui.theme')}',
+    _ => settings.get(cfgKey),
+  };
+
   void _set(VoidCallback change, {String? cfgKey, String? cfgVal}) {
+    final before = DebugLog.enabled && cfgKey != null ? _cfgSnapshot(cfgKey) : null;
     change();
     if (DebugLog.enabled && cfgKey != null) {
-      DebugLog.log('cfg', 'set key=$cfgKey val=${DebugLog.safeVal(cfgKey, cfgVal ?? '')}');
+      final after = _cfgSnapshot(cfgKey);
+      if (after != before) {
+        DebugLog.log('cfg', 'set key=$cfgKey val=${DebugLog.safeVal(cfgKey, cfgVal ?? after)}');
+      }
     }
     notifyListeners();
     _save();

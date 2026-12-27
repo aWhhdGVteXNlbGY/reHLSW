@@ -276,10 +276,13 @@ class _FakeTcp implements TcpLink {
   }
 }
 
-class _FakeBulk implements BulkUdp, TimedBulkUdp {
+class _FakeBulk implements BulkUdp, TimedBulkUdp, ClosableBulkUdp {
   _FakeBulk(this.net) : q = ItemQueue<(Uint8List, Endpoint, int)>(net.clock, max: 65536);
   final FakeNetwork net;
   final ItemQueue<(Uint8List, Endpoint, int)> q;
+
+  @override
+  bool get isClosed => q.closed;
 
   @override
   Future<void> send(List<int> b, Endpoint to) async {

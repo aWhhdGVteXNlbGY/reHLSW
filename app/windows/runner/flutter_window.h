@@ -42,6 +42,7 @@ class FlutterWindow : public Win32Window {
   std::unique_ptr<TrayIcon> tray_;
   static constexpr UINT_PTR kExitFallbackTimer = 0x5108;
   static constexpr UINT kExitFallbackMs = 3500;
+  static constexpr UINT kDestroyWindowMsg = WM_APP + 0x51;
   bool exiting_ = false;
   bool close_pending_ = false;
   // 13 S45b: the app said before its first frame that the start plan keeps this window in the tray

@@ -29,6 +29,7 @@ import 'core/lang.dart';
 import 'core/launch.dart' show findServersOf;
 import 'core/library.dart';
 import 'core/linux_runner.dart';
+import 'core/map_preview.dart';
 import 'core/net.dart';
 import 'core/perf_net.dart';
 import 'core/perf_probe.dart';
@@ -121,18 +122,35 @@ Future<void> _start(List<String> args, ErrorLog log) async {
     writable = false;
   }
   log.path = '${paths.user}${Platform.pathSeparator}errors.log';
-  final debugLogPath = DebugLogFile.resolvePath(args, Platform.environment, userDir: paths.user);
+  final link = args.where(DeepLink.looks).firstOrNull;
+  final debugLogPath = DebugLogFile.resolvePath(
+    args,
+    Platform.environment,
+    userDir: paths.user,
+    skipEnv: link != null,
+  );
+  final preLockDebug = <(String, String)>[];
   DebugLogFile? debugLog;
   if (debugLogPath != null) {
-    debugLog = DebugLogFile(debugLogPath)..attach();
-    ShutdownHooks.register(debugLog.close);
+    DebugLog.sink = (tag, msg) {
+      if (preLockDebug.length < 64) {
+        preLockDebug.add((tag, msg));
+      }
+    };
     log.onAdd = (text) {
       if (DebugLog.enabled) {
         DebugLog.log('err', text);
       }
     };
     final sys = plat.SystemInfo.current;
-    DebugLog.log('app', 'start version=$appVersion os=${sys.os}/${sys.arch} log=$debugLogPath');
+    final tz = DateTime.now().timeZoneOffset;
+    final tzSign = tz.isNegative ? '-' : '+';
+    final tzH = tz.inHours.abs().toString().padLeft(2, '0');
+    final tzM = (tz.inMinutes.abs() % 60).toString().padLeft(2, '0');
+    DebugLog.log(
+      'app',
+      'start version=$appVersion os=${sys.os}/${sys.arch} portable=${paths.portable} writable=$writable tz=$tzSign$tzH:$tzM log=${DebugLogFile.scrubUserPaths(debugLogPath)}',
+    );
   }
   // 13 S52d: a slow further window notes its times
   WindowTiming.log = log.add;
@@ -165,6 +183,7 @@ Future<void> _start(List<String> args, ErrorLog log) async {
   PerfProbe.mark('paths');
   final env = AppEnv.load(paths, errorLine: log.add);
   ShutdownHooks.register(env.closeNetwork);
+  ShutdownHooks.register(MapPreviewLoader.clearCache);
   PerfProbe.mark('env');
   GeoService.instance.setEnabled(env.settings.getBool(GeoService.enabledSettingKey, true));
   unawaited(GeoService.instance.ensureLoaded(baseDir: paths.shipped));
@@ -281,7 +300,6 @@ Future<void> _start(List<String> args, ErrorLog log) async {
   }
   final shot = arg('shot');
   // One program per user (16 X80) plus update start guard (14 U22 to U33).
-  final link = args.where(DeepLink.looks).firstOrNull;
   final instance = plat.Instance(paths.user);
   final periodicTimers = <Timer>[];
   void cancelPeriodicTimers() {
@@ -295,8 +313,10 @@ Future<void> _start(List<String> args, ErrorLog log) async {
   Future<void>? earlyQuit;
   Future<void> Function() quitClean = () => earlyQuit ??= () async {
     cancelPeriodicTimers();
+    model.stopAllRefreshes();
     await ShutdownHooks.runAll();
     env.store.saveNow();
+    debugLog?.close();
   }();
   var exiting = false;
   void exitClean() {
@@ -350,15 +370,32 @@ Future<void> _start(List<String> args, ErrorLog log) async {
   if (check.on) {
     // a check run never brings a running program to the front and never runs update swaps
     if (!await instance.acquire()) {
-      debugLog?.close();
+      DebugLog.sink = null;
+      preLockDebug.clear();
       exit(0);
     }
   } else {
     final started = await services.startUp.begin(plat.StartArgs.parse(args));
     if (started != plat.StartResult.run) {
-      debugLog?.close();
+      DebugLog.sink = null;
+      preLockDebug.clear();
       exit(0);
     }
+  }
+  if (debugLogPath != null) {
+    final file = DebugLogFile(debugLogPath);
+    if (file.open()) {
+      debugLog = file;
+      file.attach();
+      for (final (tag, msg) in preLockDebug) {
+        file.write(tag, msg);
+      }
+      model.note = 'Debug log active: ${file.path}';
+    } else {
+      DebugLog.sink = null;
+      model.note = 'Debug log could not be opened: $debugLogPath';
+    }
+    preLockDebug.clear();
   }
   PerfProbe.mark('startup');
   // Local scrubbed crash log and update trial rollback (14 U28a); no crash uploads.
@@ -382,6 +419,7 @@ Future<void> _start(List<String> args, ErrorLog log) async {
   quitClean = CleanExit(
     beforeStop: () async {
       cancelPeriodicTimers();
+      model.stopAllRefreshes();
       await ShutdownHooks.runAll();
     },
     stopServices: () {
@@ -393,13 +431,16 @@ Future<void> _start(List<String> args, ErrorLog log) async {
     // a cache write in slices ends now, even when a service would not stop (05 L27c)
     flushFiles: model.flushCache,
     saveNow: env.store.saveNow,
-    releaseLock: instance.release,
+    releaseLock: () {
+      instance.release();
+      debugLog?.close();
+    },
   ).run;
   final links = StreamController<String>();
   final lifecycle = AppLifecycleListener(
     onExitRequested: () async {
       await quitClean();
-      await links.close();
+      unawaited(links.close());
       return dui.AppExitResponse.exit;
     },
     onDetach: () {

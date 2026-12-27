@@ -749,6 +749,7 @@ abstract class _ServersModelBase extends ChangeNotifier {
 
   /// Stops active refreshes and background scans across every tab (Internet games, LAN, Lists, History).
   void stopAllRefreshes() {
+    _cancelViewportRefresh();
     _rowRefreshGen++;
     stopRefresh();
     var stoppedAny = false;
@@ -2519,7 +2520,7 @@ abstract class _ServersModelBase extends ChangeNotifier {
       final (catGame, mod) = realOf(real);
       final d = catalog.byName(catGame);
       final cachedRows = tab == ServersTab.internet ? (_internet[catGame]?.rows.length ?? 0) : _source.length;
-      final viewRows = view.length;
+      final viewRows = _view.length;
       DebugLog.log(
         'ui',
         'game name=${catGame.isEmpty ? 'all' : catGame} key=${d?.key ?? 'all'} mod=$mod cachedRows=$cachedRows viewRows=$viewRows loadMs=${sw.elapsedMilliseconds}',

@@ -6,6 +6,7 @@ import 'dart:typed_data';
 import '../catalog/catalog.dart';
 import '../catalog/game_def.dart';
 import '../common/bytes.dart';
+import '../common/debug_log.dart';
 import '../filter/fake_rules.dart';
 import 'gate.dart';
 import 'list_filter.dart';
@@ -44,6 +45,77 @@ class QueryEnv {
   Traffic get traffic => (net as GatedNetwork).traffic;
 }
 
+/// Per-query live diagnostics emitted when [DebugLog.enabled].
+class LiveDiag {
+  const LiveDiag({
+    required this.game,
+    required this.host,
+    required this.port,
+    required this.ok,
+    required this.rttMs,
+    required this.reportedPingMs,
+    this.gateWaitMs = 0,
+    this.localPort = 0,
+    this.chal = 'none',
+    this.burstPkts = 0,
+    this.rxTypes = const <int>[],
+    this.players = 0,
+    this.maxPlayers = 0,
+    this.bots = 0,
+    this.namedPlayers = 0,
+    this.blankPlayers = 0,
+    this.cvars = 0,
+    this.rawMap = '',
+    this.mode = '',
+    this.keywords = '',
+    this.partialWithoutInfo = false,
+  });
+
+  final String game;
+  final String host;
+  final int port;
+  final bool ok;
+  final int rttMs;
+  final int reportedPingMs;
+  final int gateWaitMs;
+  final int localPort;
+  final String chal;
+  final int burstPkts;
+  final List<int> rxTypes;
+  final int players;
+  final int maxPlayers;
+  final int bots;
+  final int namedPlayers;
+  final int blankPlayers;
+  final int cvars;
+  final String rawMap;
+  final String mode;
+  final String keywords;
+  final bool partialWithoutInfo;
+
+  String format({bool includeGoldsrcFields = true}) {
+    final status = ok ? 'ok' : 'miss';
+    final mapSafe = DebugLog.safeVal('map', rawMap, maxLen: 48);
+    final modeSafe = DebugLog.safeVal('mode', mode, maxLen: 40);
+    final kwPart = keywords.isEmpty ? '' : ' keywords=${DebugLog.safeVal('keywords', keywords, maxLen: 60)}';
+    final partialPart = partialWithoutInfo ? ' partial_without_info=true' : '';
+    if (!includeGoldsrcFields) {
+      return 'game=$game $host:$port $status rttMs=$rttMs reportedPingMs=$reportedPingMs '
+          'info=${ok ? 'yes' : 'no'} chal=$chal players=$players/$maxPlayers bots=$bots '
+          'namedPlayers=$namedPlayers blankPlayers=$blankPlayers cvars=$cvars '
+          'rawMap=$mapSafe mode=$modeSafe$partialPart';
+    }
+    final rxStr = rxTypes.isEmpty
+        ? 'none'
+        : [for (final t in rxTypes) '0x${t.toRadixString(16).padLeft(2, '0')}'].join(',');
+    return 'game=$game $host:$port lport=$localPort $status rttMs=$rttMs reportedPingMs=$reportedPingMs '
+        'gateWaitMs=$gateWaitMs info=${ok ? 'yes' : 'no'} chal=$chal burstPkts=$burstPkts '
+        'rxTypes=$rxStr players=$players/$maxPlayers bots=$bots '
+        'namedPlayers=$namedPlayers blankPlayers=$blankPlayers cvars=$cvars '
+        'rawMap=$mapSafe mode=$modeSafe$kwPart$partialPart';
+  }
+}
+
 /// What the detail of a family gets: game, address, ports, the result to fill, a socket to the query port (UDP families).
 class LiveContext {
   LiveContext(
@@ -55,6 +127,7 @@ class LiveContext {
     this.qport,
     this.queryPortArg, {
     this.onPartial,
+    this.onDiag,
     this.cancel,
   });
   final QueryEnv env;
@@ -63,6 +136,7 @@ class LiveContext {
   final int port, qport, queryPortArg;
   final LiveResult res = LiveResult();
   final void Function(LiveResult partial)? onPartial;
+  final void Function(LiveDiag diag)? onDiag;
   final CancelToken? cancel;
   late UdpLink udp;
 

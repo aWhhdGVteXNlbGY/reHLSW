@@ -192,83 +192,92 @@ class LanSearch {
     }
 
     var open = true;
+    bool isAborted() => (cancelled?.call() ?? false) || isBulkClosed(udp);
     Future<void> rx() async {
-      while (open) {
-        final got = await udp.receive(100);
-        if (got == null) continue;
-        final (buf, from) = got;
-        if (buf.length > deepScanMaxPacket || lanReachableV4(from.host, includeVpn: includeVpn) == null) continue;
-        for (final kv in byFamily.entries) {
-          final d = kv.value.first;
-          final fam = fams.of(d);
-          if (fam == null) continue;
-          final ch = fam.challengeFor(buf);
-          if (ch != null) {
-            final k = '${from.host}:${from.port}';
-            final n = challenged[k] ?? 0;
-            if (n < lanChallengesPerAddress && (n > 0 || challenged.length < challengesPerScan)) {
-              challenged[k] = n + 1;
-              await udp.send(ch, from);
-              sentAt['${kv.key}|$k'] = lastSend = sw.ms;
-            }
-            break;
+      while (open && !isAborted()) {
+        try {
+          final got = await udp.receive(100);
+          if (got == null) {
+            if (!open || isAborted()) break;
+            continue;
           }
-          if (d.family == 'gs1') {
-            final name = gs1BasicName(buf);
-            if (name != null) {
-              final key = '${shown(from.host)}:${from.port}';
-              if (gsNames.length < 256) gsNames[key] = name;
-              final ver = gs1BasicVersion(buf);
-              if (ver != null && gsVers.length < 256) gsVers[key] = ver;
-              // an info answer that came first is named now (a sure owner replaces the guess)
-              for (final rk in [...?gsByQuery[key]]) {
-                final direct = raw['gs1']?[rk];
-                final f = direct ?? loopbackRaw['gs1']?[rk];
-                if (f == null) continue;
-                if ((f.gameKey.isEmpty || f.version.isEmpty && ver != null) && queryOf(f) == key) {
-                  final n = named(f);
-                  if (direct != null) {
-                    raw['gs1']!['${n.host}:${n.port}'] = n;
-                    take('gs1', n);
-                  } else {
-                    loopbackRaw['gs1']!['${n.host}:${n.port}'] = n;
-                    takeLoopback('gs1', n);
-                  }
-                }
+          if (!open || isAborted()) break;
+          final (buf, from) = got;
+          if (buf.length > deepScanMaxPacket || lanReachableV4(from.host, includeVpn: includeVpn) == null) continue;
+          for (final kv in byFamily.entries) {
+            final d = kv.value.first;
+            final fam = fams.of(d);
+            if (fam == null) continue;
+            final ch = fam.challengeFor(buf);
+            if (ch != null) {
+              final k = '${from.host}:${from.port}';
+              final n = challenged[k] ?? 0;
+              if (n < lanChallengesPerAddress && (n > 0 || challenged.length < challengesPerScan)) {
+                challenged[k] = n + 1;
+                await udp.send(ch, from);
+                sentAt['${kv.key}|$k'] = lastSend = sw.ms;
               }
               break;
             }
-          }
-          final t0 = sentAt['${kv.key}|${from.host}:${from.port}'] ?? sentAt['${kv.key}|*:${from.port}'] ?? lastSend;
-          var f = parseSafe(fam, lanParseDef(d), buf, from, (sw.ms - t0).clamp(1, 1 << 30));
-          if (f == null) continue;
-          if (d.family == 'goldsrc') {
-            if (f.proto >= 35 && f.proto < 49) {
-              var v = env.catalog.goldVersion(f.proto);
-              if (isRehldsWonDesc(f.desc)) v = markRehldsWonVersion(v);
-              f = f.copyWith(version: v);
+            if (d.family == 'gs1') {
+              final name = gs1BasicName(buf);
+              if (name != null) {
+                final key = '${shown(from.host)}:${from.port}';
+                if (gsNames.length < 256) gsNames[key] = name;
+                final ver = gs1BasicVersion(buf);
+                if (ver != null && gsVers.length < 256) gsVers[key] = ver;
+                // an info answer that came first is named now (a sure owner replaces the guess)
+                for (final rk in [...?gsByQuery[key]]) {
+                  final direct = raw['gs1']?[rk];
+                  final f = direct ?? loopbackRaw['gs1']?[rk];
+                  if (f == null) continue;
+                  if ((f.gameKey.isEmpty || f.version.isEmpty && ver != null) && queryOf(f) == key) {
+                    final n = named(f);
+                    if (direct != null) {
+                      raw['gs1']!['${n.host}:${n.port}'] = n;
+                      take('gs1', n);
+                    } else {
+                      loopbackRaw['gs1']!['${n.host}:${n.port}'] = n;
+                      takeLoopback('gs1', n);
+                    }
+                  }
+                }
+                break;
+              }
             }
-            final gp = int.tryParse(f.raw?['gameport'] ?? '') ?? 0;
-            if (gp > 0 && gp <= 65535 && gp != f.port && (f.queryPort == 0 || f.queryPort == f.port)) {
-              f = f.copyWith(port: gp, queryPort: f.port);
+            final t0 = sentAt['${kv.key}|${from.host}:${from.port}'] ?? sentAt['${kv.key}|*:${from.port}'] ?? lastSend;
+            var f = parseSafe(fam, lanParseDef(d), buf, from, (sw.ms - t0).clamp(1, 1 << 30));
+            if (f == null) continue;
+            if (d.family == 'goldsrc') {
+              if (f.proto >= 35 && f.proto < 49) {
+                var v = env.catalog.goldVersion(f.proto);
+                if (isRehldsWonDesc(f.desc)) v = markRehldsWonVersion(v);
+                f = f.copyWith(version: v);
+              }
+              final gp = int.tryParse(f.raw?['gameport'] ?? '') ?? 0;
+              if (gp > 0 && gp <= 65535 && gp != f.port && (f.queryPort == 0 || f.queryPort == f.port)) {
+                f = f.copyWith(port: gp, queryPort: f.port);
+              }
             }
+            if (own.contains(f.host)) f = f.copyWith(host: shown(f.host));
+            f = named(f);
+            final key = '${f.host}:${f.port}';
+            final deferLoopback = ownFirst != null && _isLoopbackHost(f.host);
+            final map = (deferLoopback ? loopbackRaw : raw).putIfAbsent(kv.key, () => {});
+            final prev = map[key];
+            if (prev != null && !fam.isFallbackAnswer(d, prev) && fam.isFallbackAnswer(d, f)) break;
+            if (!keep(map, key, f.host)) break;
+            map[key] = f;
+            if (kv.key == 'gs1') gsByQuery.putIfAbsent(queryOf(f), () => {}).add(key);
+            if (deferLoopback) {
+              takeLoopback(kv.key, f);
+            } else {
+              take(kv.key, f);
+            }
+            break;
           }
-          if (own.contains(f.host)) f = f.copyWith(host: shown(f.host));
-          f = named(f);
-          final key = '${f.host}:${f.port}';
-          final deferLoopback = ownFirst != null && _isLoopbackHost(f.host);
-          final map = (deferLoopback ? loopbackRaw : raw).putIfAbsent(kv.key, () => {});
-          final prev = map[key];
-          if (prev != null && !fam.isFallbackAnswer(d, prev) && fam.isFallbackAnswer(d, f)) break;
-          if (!keep(map, key, f.host)) break;
-          map[key] = f;
-          if (kv.key == 'gs1') gsByQuery.putIfAbsent(queryOf(f), () => {}).add(key);
-          if (deferLoopback) {
-            takeLoopback(kv.key, f);
-          } else {
-            take(kv.key, f);
-          }
-          break;
+        } on Object {
+          if (!open || isAborted()) break;
         }
       }
     }
@@ -320,7 +329,7 @@ class LanSearch {
       }
 
       for (var i = 0; i < steps.length + lanResendSteps; i++) {
-        if (cancelled?.call() ?? false) break;
+        if (isAborted()) break;
         if (i < steps.length) await send(steps[i]);
         if (i >= lanResendSteps) await send(steps[i - lanResendSteps]);
         await env.clock.delay(broadcastPortGapMs);
@@ -381,9 +390,9 @@ class LanSearch {
           await probeTrackmania(more);
         }
       }
-      if (!(cancelled?.call() ?? false)) {
+      if (!isAborted()) {
         var remaining = listenMs;
-        while (remaining > 0 && !(cancelled?.call() ?? false)) {
+        while (remaining > 0 && !isAborted()) {
           final step = remaining > 100 ? 100 : remaining;
           await env.clock.delay(step);
           remaining -= step;

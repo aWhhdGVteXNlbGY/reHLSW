@@ -52,11 +52,17 @@ String packetKind(List<int> b, [String via = 'udp']) {
 }
 
 /// Wraps a network and records every send; answers pass through unchanged.
-class CountingNetwork implements Network, PinnedHttp, CancellableHttp {
+class CountingNetwork implements Network, PinnedHttp, CancellableHttp, UdpHealthMetrics {
   CountingNetwork(this.inner, this.clock);
   final Network inner;
   final Clock clock;
   final List<SentPacket> sent = [];
+
+  @override
+  int get unsent => inner is UdpHealthMetrics ? (inner as UdpHealthMetrics).unsent : 0;
+
+  @override
+  int get rebinds => inner is UdpHealthMetrics ? (inner as UdpHealthMetrics).rebinds : 0;
 
   void _add(Endpoint to, List<int> b, String via) => sent.add(SentPacket(clock.nowMs(), to, Uint8List.fromList(b), via));
 
@@ -184,10 +190,15 @@ class _CountUdp implements UdpLink {
   void close() => l.close();
 }
 
-class _CountBulk implements BulkUdp, TimedBulkUdp {
+class _CountBulk implements BulkUdp, TimedBulkUdp, ClosableBulkUdp {
   _CountBulk(this.n, this.l);
   final CountingNetwork n;
   final BulkUdp l;
+  bool _closed = false;
+
+  @override
+  bool get isClosed => _closed || isBulkClosed(l);
+
   @override
   Future<void> send(List<int> b, Endpoint to) {
     n._add(to, b, 'bulk');
@@ -206,7 +217,10 @@ class _CountBulk implements BulkUdp, TimedBulkUdp {
   }
 
   @override
-  void close() => l.close();
+  void close() {
+    _closed = true;
+    l.close();
+  }
 }
 
 class _CountTcp implements TcpLink {

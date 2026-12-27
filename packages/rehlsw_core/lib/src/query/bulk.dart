@@ -11,7 +11,9 @@ import 'family.dart';
 import 'list_filter.dart';
 import 'queries.dart';
 import 'record.dart';
-import 'transport.dart' show TimedBulkUdp;
+import 'transport.dart' show TimedBulkUdp, UdpHealthMetrics, isBulkClosed;
+
+const int _maxProbeErrorLogs = 10;
 
 /// Per address (all ports) 12 servers at once, then paced at 65 ms (~15.4/s, matching WireGate 16/s);
 /// globally 400 servers per 100 ms (4,000/s) in 80-server 20 ms sub-ticks so OS UDP buffers stay healthy.
@@ -105,12 +107,18 @@ Future<BulkResult> bulkProbe(
   bool isCancelled() => cancelled?.call() ?? false;
   if (isCancelled()) return BulkResult([], []);
   final clock = env.clock;
+  final health = env.raw is UdpHealthMetrics ? env.raw as UdpHealthMetrics : null;
+  final startUnsent = health?.unsent ?? 0;
+  final startRebinds = health?.rebinds ?? 0;
+  var lastTickUnsent = startUnsent;
+  var lastTickRebinds = startRebinds;
   final asked = <Endpoint>{};
   final want = eps.toSet();
   final wantIp = {for (final e in eps) e.host};
   final startMs = clock.nowMs();
   var roundsRun = 0;
   var socketErrors = 0;
+  var loggedErrors = 0;
   var sentPkts = 0;
   var rxPkts = 0;
   var currentRound = 0;
@@ -162,6 +170,13 @@ Future<BulkResult> bulkProbe(
     return BulkResult([], []);
   }
   final timedUdp = udp is TimedBulkUdp ? udp as TimedBulkUdp : null;
+  bool isAborted() => isCancelled() || isBulkClosed(udp);
+  void logError(String msg) {
+    if (DebugLog.enabled && loggedErrors < _maxProbeErrorLogs) {
+      loggedErrors++;
+      DebugLog.log('probe', msg);
+    }
+  }
   void maybeBulkTick() {
     if (!DebugLog.enabled) return;
     final now = clock.nowMs();
@@ -169,33 +184,43 @@ Future<BulkResult> bulkProbe(
     if (dt < 2000) return;
     final rateRxPps = ((rxPkts - lastTickRx) * 1000 / dt).round();
     final inFlight = asked.length > alive.length ? asked.length - alive.length : 0;
+    final curUnsent = health?.unsent ?? 0;
+    final curRebinds = health?.rebinds ?? 0;
+    final dUnsent = curUnsent - lastTickUnsent;
+    final dRebinds = curRebinds - lastTickRebinds;
     lastTickAt = now;
     lastTickRx = rxPkts;
+    lastTickUnsent = curUnsent;
+    lastTickRebinds = curRebinds;
     DebugLog.log(
       'probe',
       'tick mode=bulk game=${d.key} elapsed=${now - startMs}ms sent=$sentPkts rx=$rxPkts '
-      'inFlight=$inFlight rateRxPps=$rateRxPps round=$currentRound sockErr=$socketErrors',
+      'inFlight=$inFlight rateRxPps=$rateRxPps round=$currentRound sockErr=$socketErrors unsent=$dUnsent rebinds=$dRebinds',
     );
   }
   Future<void> rxLoop() async {
-    while (!stop && !isCancelled()) {
+    while (!stop && !isAborted()) {
       try {
         final Uint8List b;
         final Endpoint ep;
         final int rxAt;
         if (timedUdp != null) {
           final m = await timedUdp.receiveTimed(50);
-          if (m == null || stop || isCancelled()) {
+          if (m == null) {
+            if (stop || isAborted()) break;
             maybeBulkTick();
             continue;
           }
+          if (stop || isAborted()) break;
           (b, ep, rxAt) = m;
         } else {
           final m = await udp.receive(50);
-          if (m == null || stop || isCancelled()) {
+          if (m == null) {
+            if (stop || isAborted()) break;
             maybeBulkTick();
             continue;
           }
+          if (stop || isAborted()) break;
           (b, ep) = m;
           rxAt = clock.nowMs();
         }
@@ -222,7 +247,7 @@ Future<BulkResult> bulkProbe(
           sentAt[ep] = beforeSend;
           if (beforeSend > lastSend) lastSend = beforeSend;
           unawaited(udp.send(ch, ep).then((_) {
-            if (!stop && !isCancelled()) {
+            if (!stop && !isAborted()) {
               sentPkts++;
               final now = clock.nowMs();
               sentAt[ep] = now;
@@ -230,9 +255,7 @@ Future<BulkResult> bulkProbe(
             }
           }, onError: (Object e) {
             socketErrors++;
-            if (DebugLog.enabled) {
-              DebugLog.log('probe', 'send error mode=bulk game=${d.key} ep=${ep.host}:${ep.port} err=$e');
-            }
+            logError('send error mode=bulk game=${d.key} ep=${ep.host}:${ep.port} err=$e');
           }));
           continue;
         }
@@ -252,11 +275,10 @@ Future<BulkResult> bulkProbe(
           }
         }
       } on Object catch (e) {
-        if (stop) break;
+        if (stop || isAborted()) break;
         socketErrors++;
-        if (DebugLog.enabled) {
-          DebugLog.log('probe', 'rx error mode=bulk game=${d.key} err=$e');
-        }
+        logError('rx error mode=bulk game=${d.key} err=$e');
+        await clock.delay(25);
       }
     }
   }
@@ -269,9 +291,10 @@ Future<BulkResult> bulkProbe(
   final round0First = (24 ~/ round0Pk).clamp(1, 24);
   bool allIn() => nIn >= want.length;
   Future<void>? rx;
+  var closedExternally = false;
   try {
     rx = rxLoop();
-    for (var round = 0; round < totalRounds && !allIn() && !isCancelled(); round++) {
+    for (var round = 0; round < totalRounds && !allIn() && !isAborted(); round++) {
       final k = <String, int>{};
       final plan = <(Endpoint, int)>[];
       // not after a round nearly nobody answered (the own line was down)
@@ -327,23 +350,21 @@ Future<BulkResult> bulkProbe(
         }
         final probes = round < 2 ? family.probesForAt(d, ep, clock.nowMs()) : last;
         for (final pr in probes) {
-          if (isCancelled()) return;
+          if (isAborted()) return;
           try {
             await udp.send(pr, ep);
             sentPkts++;
             maybeBulkTick();
           } on Object catch (e) {
             socketErrors++;
-            if (DebugLog.enabled) {
-              DebugLog.log('probe', 'send error mode=bulk game=${d.key} ep=${ep.host}:${ep.port} err=$e');
-            }
+            logError('send error mode=bulk game=${d.key} ep=${ep.host}:${ep.port} err=$e');
             rethrow;
           }
           final sentMs = clock.nowMs();
           sentAt[ep] = sentMs;
           if (sentMs > lastSend) lastSend = sentMs;
         }
-        if (isCancelled()) return;
+        if (isAborted()) return;
         final hostTotal = totalPerIp[ep.host] ?? 0;
         if (round == 0 && (hostTotal >= bulkMassiveLowAnswerMinPorts || (massive && hostTotal >= bulkMassiveSilentAbortPorts))) {
           final c = (sentCount[ep.host] ?? 0) + 1;
@@ -357,7 +378,7 @@ Future<BulkResult> bulkProbe(
         pktCount += probes.isEmpty ? 1 : probes.length;
         if (pktCount ~/ bulkSubBatch > prev ~/ bulkSubBatch) {
           var left = bulkSubTickMs;
-          while (left > 0 && !isCancelled()) {
+          while (left > 0 && !isAborted()) {
             final step = left < 50 ? left : 50;
             await clock.delay(step);
             left -= step;
@@ -385,10 +406,10 @@ Future<BulkResult> bulkProbe(
 
       // Drains any deferred hosts whose wait condition cleared or expired; returns true if any packet was sent.
       Future<bool> drainDeferred() async {
-        if (deferred.isEmpty || isCancelled()) return false;
+        if (deferred.isEmpty || isAborted()) return false;
         var progressed = false;
         for (final h in deferred.keys.toList()) {
-          if (isCancelled()) break;
+          if (isAborted()) break;
           if (abortedIps.contains(h)) {
             deferred.remove(h);
             continue;
@@ -402,7 +423,7 @@ Future<BulkResult> bulkProbe(
             }
             continue;
           }
-          while (q.isNotEmpty && !isCancelled()) {
+          while (q.isNotEmpty && !isAborted()) {
             if (abortedIps.contains(h)) {
               deferred.remove(h);
               break;
@@ -427,7 +448,7 @@ Future<BulkResult> bulkProbe(
       }
 
       for (final i in order) {
-        if (isCancelled()) break;
+        if (isAborted()) break;
         final (ep, at) = plan[i];
         if (round == 0) {
           if (abortedIps.contains(ep.host)) continue;
@@ -457,24 +478,24 @@ Future<BulkResult> bulkProbe(
             continue;
           }
         }
-        while (!isCancelled()) {
+        while (!isAborted()) {
           if (round == 0 && deferred.isNotEmpty) {
             await drainDeferred();
-            if (isCancelled()) break;
+            if (isAborted()) break;
           }
           final wait = at - (clock.nowMs() - t0);
           if (wait <= 0) break;
           await clock.delay(wait < 50 ? wait : 50);
         }
-        if (isCancelled()) break;
+        if (isAborted()) break;
         if (round == 0 && abortedIps.contains(ep.host)) continue;
         await sendEndpoint(ep);
       }
 
       // Finish any round-0 deferred hosts once non-deferred hosts have been dispatched.
-      while (round == 0 && deferred.isNotEmpty && !isCancelled()) {
+      while (round == 0 && deferred.isNotEmpty && !isAborted()) {
         final progressed = await drainDeferred();
-        if (deferred.isEmpty || isCancelled()) break;
+        if (deferred.isEmpty || isAborted()) break;
         if (!progressed) {
           var minNextMs = clock.nowMs() + 50;
           for (final entry in deferred.entries) {
@@ -486,22 +507,23 @@ Future<BulkResult> bulkProbe(
           await clock.delay(left <= 0 ? 1 : (left < 50 ? left : 50));
         }
       }
-      if (isCancelled()) break;
+      if (isAborted()) break;
       final end = clock.nowMs() + roundWaitMs;
-      while (!allIn() && !isCancelled()) {
+      while (!allIn() && !isAborted()) {
         final left = end - clock.nowMs();
         if (left <= 0) break;
         await clock.delay(left < 50 ? left : 50);
       }
     }
-    if (!isCancelled() && gapAfterMs > 0) {
+    if (!isAborted() && gapAfterMs > 0) {
       final gapEnd = lastSend + gapAfterMs;
-      while (!isCancelled()) {
+      while (!isAborted()) {
         final gap = gapEnd - clock.nowMs();
         if (gap <= 0) break;
         await clock.delay(gap < 50 ? gap : 50);
       }
     }
+    closedExternally = isBulkClosed(udp);
   } finally {
     stop = true;
     try {
@@ -515,11 +537,13 @@ Future<BulkResult> bulkProbe(
       family.onEndpointSilent(e);
     }
   }
-  if (isCancelled()) {
+  final totalUnsent = (health?.unsent ?? 0) - startUnsent;
+  final totalRebinds = (health?.rebinds ?? 0) - startRebinds;
+  if (isCancelled() || closedExternally) {
     if (DebugLog.enabled) {
       DebugLog.log(
         'probe',
-        'finish mode=bulk game=${d.key} answered=${found.length}/${eps.length} rounds=$roundsRun socketErrors=$socketErrors elapsed=${clock.nowMs() - startMs}ms cancelled=true',
+        'finish mode=bulk game=${d.key} answered=${found.length}/${eps.length} rounds=$roundsRun socketErrors=$socketErrors unsent=$totalUnsent rebinds=$totalRebinds elapsed=${clock.nowMs() - startMs}ms cancelled=true',
       );
     }
     return BulkResult(found.values.toList(), const []);
@@ -563,7 +587,7 @@ Future<BulkResult> bulkProbe(
   if (DebugLog.enabled) {
     DebugLog.log(
       'probe',
-      'finish mode=bulk game=${d.key} answered=${found.length}/${eps.length} rounds=$roundsRun socketErrors=$socketErrors elapsed=${clock.nowMs() - startMs}ms rest=${rest.length}',
+      'finish mode=bulk game=${d.key} answered=${found.length}/${eps.length} rounds=$roundsRun socketErrors=$socketErrors unsent=$totalUnsent rebinds=$totalRebinds elapsed=${clock.nowMs() - startMs}ms rest=${rest.length}',
     );
   }
   return BulkResult(found.values.toList(), rest);
@@ -656,7 +680,13 @@ Future<List<ServerRecord>> _single(Queries q, QueryFamily family, GameDef d, Lis
     if (inReady.add(ep.host)) ready.addLast(ep.host);
   }
   final startMs = q.env.clock.nowMs();
+  final health = q.env.raw is UdpHealthMetrics ? q.env.raw as UdpHealthMetrics : null;
+  final startUnsent = health?.unsent ?? 0;
+  final startRebinds = health?.rebinds ?? 0;
+  var lastTickUnsent = startUnsent;
+  var lastTickRebinds = startRebinds;
   var socketErrors = 0;
+  var loggedErrors = 0;
   var sentCount = 0;
   var rxCount = 0;
   var lastTickAt = startMs;
@@ -678,12 +708,18 @@ Future<List<ServerRecord>> _single(Queries q, QueryFamily family, GameDef d, Lis
     final dt = now - lastTickAt;
     if (dt < 2000) return;
     final rateRxPps = ((rxCount - lastTickRx) * 1000 / dt).round();
+    final curUnsent = health?.unsent ?? 0;
+    final curRebinds = health?.rebinds ?? 0;
+    final dUnsent = curUnsent - lastTickUnsent;
+    final dRebinds = curRebinds - lastTickRebinds;
     lastTickAt = now;
     lastTickRx = rxCount;
+    lastTickUnsent = curUnsent;
+    lastTickRebinds = curRebinds;
     DebugLog.log(
       'probe',
       'tick mode=single game=${d.key} elapsed=${now - startMs}ms sent=$sentCount rx=$rxCount '
-      'inFlight=$running rateRxPps=$rateRxPps round=0 sockErr=$socketErrors',
+      'inFlight=$running rateRxPps=$rateRxPps round=0 sockErr=$socketErrors unsent=$dUnsent rebinds=$dRebinds',
     );
   }
 
@@ -756,7 +792,8 @@ Future<List<ServerRecord>> _single(Queries q, QueryFamily family, GameDef d, Lis
         maybeSingleTick();
       }, onError: (Object e) {
         socketErrors++;
-        if (DebugLog.enabled) {
+        if (DebugLog.enabled && loggedErrors < _maxProbeErrorLogs) {
+          loggedErrors++;
           DebugLog.log('probe', 'error mode=single game=${d.key} ep=${ep.host}:${ep.port} err=$e');
         }
       }).whenComplete(() {
@@ -788,9 +825,11 @@ Future<List<ServerRecord>> _single(Queries q, QueryFamily family, GameDef d, Lis
   pump();
   await done.future;
   if (DebugLog.enabled) {
+    final totalUnsent = (health?.unsent ?? 0) - startUnsent;
+    final totalRebinds = (health?.rebinds ?? 0) - startRebinds;
     DebugLog.log(
       'probe',
-      'finish mode=single game=${d.key} answered=${res.length}/$total rounds=1 socketErrors=$socketErrors elapsed=${q.env.clock.nowMs() - startMs}ms${isCancelled() ? ' cancelled=true' : ''}',
+      'finish mode=single game=${d.key} answered=${res.length}/$total rounds=1 socketErrors=$socketErrors unsent=$totalUnsent rebinds=$totalRebinds elapsed=${q.env.clock.nowMs() - startMs}ms${isCancelled() ? ' cancelled=true' : ''}',
     );
   }
   return res;
@@ -830,7 +869,13 @@ Future<List<ServerRecord>> viewportProbe(
   if (targets.isEmpty || isCancelled()) return const [];
 
   final startMs = clock.nowMs();
+  final health = env.raw is UdpHealthMetrics ? env.raw as UdpHealthMetrics : null;
+  final startUnsent = health?.unsent ?? 0;
+  final startRebinds = health?.rebinds ?? 0;
+  var lastTickUnsent = startUnsent;
+  var lastTickRebinds = startRebinds;
   var socketErrors = 0;
+  var loggedErrors = 0;
   var sentPkts = 0;
   var rxPkts = 0;
   var lastTickAt = startMs;
@@ -848,6 +893,13 @@ Future<List<ServerRecord>> viewportProbe(
     return const [];
   }
   final timedUdp = udp is TimedBulkUdp ? udp as TimedBulkUdp : null;
+  bool isAborted() => isCancelled() || isBulkClosed(udp);
+  void logError(String msg) {
+    if (DebugLog.enabled && loggedErrors < _maxProbeErrorLogs) {
+      loggedErrors++;
+      DebugLog.log('probe', msg);
+    }
+  }
 
   final foundMap = <Endpoint, ServerRecord>{};
   final sentAt = <Endpoint, int>{};
@@ -893,34 +945,44 @@ Future<List<ServerRecord>> viewportProbe(
     for (final m in inFlightByIp.values) {
       inFlight += m.length;
     }
+    final curUnsent = health?.unsent ?? 0;
+    final curRebinds = health?.rebinds ?? 0;
+    final dUnsent = curUnsent - lastTickUnsent;
+    final dRebinds = curRebinds - lastTickRebinds;
     lastTickAt = now;
     lastTickRx = rxPkts;
+    lastTickUnsent = curUnsent;
+    lastTickRebinds = curRebinds;
     DebugLog.log(
       'probe',
       'tick mode=viewport game=${d.key} elapsed=${now - startMs}ms sent=$sentPkts rx=$rxPkts '
-      'inFlight=$inFlight rateRxPps=$rateRxPps round=0 sockErr=$socketErrors',
+      'inFlight=$inFlight rateRxPps=$rateRxPps round=0 sockErr=$socketErrors unsent=$dUnsent rebinds=$dRebinds',
     );
   }
 
   Future<void> rxLoop() async {
-    while (!stop && !isCancelled()) {
+    while (!stop && !isAborted()) {
       try {
         final Uint8List b;
         final Endpoint ep;
         final int rxAt;
         if (timedUdp != null) {
           final m = await timedUdp.receiveTimed(50);
-          if (m == null || stop || isCancelled()) {
+          if (m == null) {
+            if (stop || isAborted()) break;
             maybeVpTick();
             continue;
           }
+          if (stop || isAborted()) break;
           (b, ep, rxAt) = m;
         } else {
           final m = await udp.receive(50);
-          if (m == null || stop || isCancelled()) {
+          if (m == null) {
+            if (stop || isAborted()) break;
             maybeVpTick();
             continue;
           }
+          if (stop || isAborted()) break;
           (b, ep) = m;
           rxAt = clock.nowMs();
         }
@@ -941,7 +1003,7 @@ Future<List<ServerRecord>> viewportProbe(
             ipMap[ep] = beforeSend;
           }
           unawaited(udp.send(ch, ep).then((_) {
-            if (!stop && !isCancelled()) {
+            if (!stop && !isAborted()) {
               sentPkts++;
               final now = clock.nowMs();
               sentAt[ep] = now;
@@ -950,9 +1012,7 @@ Future<List<ServerRecord>> viewportProbe(
             }
           }, onError: (Object e) {
             socketErrors++;
-            if (DebugLog.enabled) {
-              DebugLog.log('probe', 'send error mode=viewport game=${d.key} ep=${ep.host}:${ep.port} err=$e');
-            }
+            logError('send error mode=viewport game=${d.key} ep=${ep.host}:${ep.port} err=$e');
           }));
           continue;
         }
@@ -970,20 +1030,20 @@ Future<List<ServerRecord>> viewportProbe(
           found?.call(f);
         }
       } on Object catch (e) {
-        if (stop) break;
+        if (stop || isAborted()) break;
         socketErrors++;
-        if (DebugLog.enabled) {
-          DebugLog.log('probe', 'rx error mode=viewport game=${d.key} err=$e');
-        }
+        logError('rx error mode=viewport game=${d.key} err=$e');
+        await clock.delay(25);
       }
     }
   }
 
   Future<void>? rx;
+  var closedExternally = false;
   try {
     rx = rxLoop();
     var sentTotal = 0;
-    while (queue.isNotEmpty && !isCancelled()) {
+    while (queue.isNotEmpty && !isAborted()) {
       final now = clock.nowMs();
       refillTokens(now);
       pruneTimedOutInFlight(now);
@@ -1025,16 +1085,14 @@ Future<List<ServerRecord>> viewportProbe(
       final probes = family.probesForAt(d, picked, now);
       if (probes.isEmpty) continue;
       for (final pr in probes) {
-        if (isCancelled()) break;
+        if (isAborted()) break;
         try {
           await udp.send(pr, picked);
           sentPkts++;
           maybeVpTick();
         } on Object catch (e) {
           socketErrors++;
-          if (DebugLog.enabled) {
-            DebugLog.log('probe', 'send error mode=viewport game=${d.key} ep=${picked.host}:${picked.port} err=$e');
-          }
+          logError('send error mode=viewport game=${d.key} ep=${picked.host}:${picked.port} err=$e');
           rethrow;
         }
         final sentMs = clock.nowMs();
@@ -1043,7 +1101,7 @@ Future<List<ServerRecord>> viewportProbe(
         if (sentMs > lastSend) lastSend = sentMs;
         tokens = (tokens - 1.0).clamp(0.0, burst.toDouble());
       }
-      if (isCancelled()) break;
+      if (isAborted()) break;
       (inFlightByIp[picked.host] ??= <Endpoint, int>{})[picked] = sentAt[picked] ?? clock.nowMs();
       env.gate.note(picked.host, picked.port, clock.nowMs() - env.gate.gapMs + bulkGapAfterMs);
       sentTotal++;
@@ -1051,14 +1109,15 @@ Future<List<ServerRecord>> viewportProbe(
         await clock.delay(0);
       }
     }
-    if (!isCancelled()) {
+    if (!isAborted()) {
       final deadline = lastSend + tailWaitMs;
-      while (foundMap.length < want.length && !isCancelled()) {
+      while (foundMap.length < want.length && !isAborted()) {
         final left = deadline - clock.nowMs();
         if (left <= 0) break;
         await clock.delay(left < 50 ? left : 50);
       }
     }
+    closedExternally = isBulkClosed(udp);
   } finally {
     stop = true;
     try {
@@ -1073,9 +1132,11 @@ Future<List<ServerRecord>> viewportProbe(
     }
   }
   if (DebugLog.enabled) {
+    final totalUnsent = (health?.unsent ?? 0) - startUnsent;
+    final totalRebinds = (health?.rebinds ?? 0) - startRebinds;
     DebugLog.log(
       'probe',
-      'finish mode=viewport game=${d.key} answered=${foundMap.length}/${targets.length} rounds=1 socketErrors=$socketErrors elapsed=${clock.nowMs() - startMs}ms${isCancelled() ? ' cancelled=true' : ''}',
+      'finish mode=viewport game=${d.key} answered=${foundMap.length}/${targets.length} rounds=1 socketErrors=$socketErrors unsent=$totalUnsent rebinds=$totalRebinds elapsed=${clock.nowMs() - startMs}ms${(isCancelled() || closedExternally) ? ' cancelled=true' : ''}',
     );
   }
   return foundMap.values.toList();

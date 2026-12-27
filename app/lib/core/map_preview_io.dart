@@ -145,21 +145,9 @@ Future<ui.Image?> loadMapPreview(
   final reqKey = _requestKey(gameKey, map);
   final cached = _lookupCachedClone(reqKey);
   if (cached != null) {
-    if (DebugLog.enabled) {
-      DebugLog.log(
-        'preview',
-        'game=$gameKey map=$map dirs=[${candidateDirs.length}] hit=true source=cache entry=$reqKey reason=cache_hit size=${cached.width}x${cached.height} ms=0',
-      );
-    }
     return Future<ui.Image?>.value(cached);
   }
   if (_missCache.contains(reqKey)) {
-    if (DebugLog.enabled) {
-      DebugLog.log(
-        'preview',
-        'game=$gameKey map=$map dirs=[${candidateDirs.length}] hit=false source=miss entry=none reason=miss_cache size=0x0 ms=0',
-      );
-    }
     return Future<ui.Image?>.value(null);
   }
 
@@ -315,7 +303,8 @@ void _onWorkerReply(Object? msg) {
     }
     if (DebugLog.enabled) {
       final ms = DateTime.now().millisecondsSinceEpoch - job.startMs;
-      DebugLog.log(
+      DebugLog.logOnce(
+        'preview:miss:${job.reqKey}',
         'preview',
         'game=$gameKey map=${job.map} dirs=[${fmtDirs(dirs)}] hit=false source=$sourceKind entry=$entryDesc reason=$reason size=0x0 ms=$ms',
       );
@@ -375,9 +364,11 @@ Future<void> _finishImageDecode(
   } on Object catch (e) {
     if (DebugLog.enabled) {
       final ms = DateTime.now().millisecondsSinceEpoch - job.startMs;
+      final dirStr = dirs.take(4).map((d) => DebugLog.safeVal('dir', d, maxLen: 60)).join(',');
+      final errStr = DebugLog.safeVal('err', '$e', maxLen: 120);
       DebugLog.log(
         'preview',
-        'game=${job.gameKey} map=${job.map} dirs=[${dirs.take(4).join(',')}] hit=false source=$sourceKind entry=$entryDesc reason=decode_err size=0x0 ms=$ms err=$e',
+        'game=${job.gameKey} map=${job.map} dirs=[$dirStr] hit=false source=$sourceKind entry=$entryDesc reason=decode_err size=0x0 ms=$ms err=$errStr',
       );
     }
     if (job.gen == _cacheGen) {

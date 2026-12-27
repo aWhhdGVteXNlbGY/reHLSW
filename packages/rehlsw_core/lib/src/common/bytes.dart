@@ -42,7 +42,7 @@ String utf8Of(List<int> b, [int start = 0, int? end, String? field, String? game
       final f = field ?? 'raw';
       final g = game ?? '';
       final t = target ?? '';
-      final dedupe = 'text:$f:$g:$t';
+      final dedupe = 'text:$f:$g';
       final gPart = g.isNotEmpty ? ' game=$g' : '';
       final tPart = t.isNotEmpty ? ' $t' : '';
       DebugLog.logOnce(dedupe, 'text', 'decode_fallback field=$f$gPart$tPart len=${part.length}');

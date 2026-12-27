@@ -899,7 +899,7 @@ mixin _ServersModelFilter on _ServersModelBase {
       _pruneMulti();
     }
     if (DebugLog.enabled && sw != null) {
-      final vRows = view.length;
+      final vRows = _view.length;
       final parts = <String>[
         if (fName.isNotEmpty) 'name=${DebugLog.safeVal('name', fName, maxLen: 32)}',
         if (fMap.isNotEmpty) 'map=${DebugLog.safeVal('map', fMap, maxLen: 32)}',
@@ -983,7 +983,7 @@ mixin _ServersModelFilter on _ServersModelBase {
     _viewRebuildReason = 'sort';
     _changed(rows: false, sortOnly: !_viewDirty, flipOnly: !_viewDirty && sameCol && !_orderDirty && _touchedRows.isEmpty);
     if (DebugLog.enabled && sw != null) {
-      final vRows = view.length;
+      final vRows = _view.length;
       DebugLog.log(
         'ui',
         'sort game=$debugGameKey col=$sortColumn asc=$sortAsc viewRows=$vRows ms=${sw.elapsedMilliseconds}',

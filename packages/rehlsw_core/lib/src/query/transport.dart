@@ -126,6 +126,20 @@ abstract class BulkUdp {
   void close();
 }
 
+/// Optional [BulkUdp] capability reporting whether the socket has been closed.
+abstract class ClosableBulkUdp {
+  bool get isClosed;
+}
+
+/// True when [udp] reports that it has been closed.
+bool isBulkClosed(BulkUdp udp) => udp is ClosableBulkUdp && (udp as ClosableBulkUdp).isClosed;
+
+/// Optional [Network] capability exposing UDP send failure and socket rebind counters.
+abstract class UdpHealthMetrics {
+  int get unsent;
+  int get rebinds;
+}
+
 /// Optional [BulkUdp] capability that records arrival timestamps inside the socket listener so queue wait never inflates ping.
 abstract class TimedBulkUdp {
   /// The next packet, its sender, and its arrival timestamp in clock ms; null on timeout.

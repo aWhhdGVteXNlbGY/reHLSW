@@ -223,6 +223,9 @@ class WireGate {
   final Set<String> _trackedKeys = {};
   final _Buckets _track = _Buckets(12, 1000 / 6);
   final Map<String, String> _gameByKey = <String, String>{};
+  final Map<String, int> _lastWaitLogByHost = <String, int>{};
+  static const int _waitLogIntervalMs = 5000;
+  static const int _waitLogHostCap = 512;
 
   /// Records a diagnostic game key for [ip]:[port] (only when [DebugLog.enabled], bounded).
   void noteGame(String ip, int port, String gameKey) {
@@ -263,9 +266,16 @@ class WireGate {
     if (w > 0) {
       waits++;
       if (w >= 50 && DebugLog.enabled) {
-        final g = _gameByKey[key] ?? '';
-        final gPart = g.isNotEmpty ? ' game=$g' : '';
-        DebugLog.log('gate', 'wait $host:$port$gPart ms=$w');
+        final lastAt = _lastWaitLogByHost[host];
+        if (lastAt == null || now - lastAt >= _waitLogIntervalMs) {
+          if (_lastWaitLogByHost.length >= _waitLogHostCap && !_lastWaitLogByHost.containsKey(host)) {
+            _lastWaitLogByHost.remove(_lastWaitLogByHost.keys.first);
+          }
+          _lastWaitLogByHost[host] = now;
+          final g = _gameByKey[key] ?? '';
+          final gPart = g.isNotEmpty ? ' game=$g' : '';
+          DebugLog.log('gate', 'wait $host:$port$gPart ms=$w');
+        }
       }
       await clock.delay(w);
     }
@@ -503,11 +513,16 @@ class _GatedUdp implements UdpLink, LocalPortUdp, GatedUdpMetrics {
   void close() => l.close();
 }
 
-class _GatedBulk implements BulkUdp, TimedBulkUdp {
+class _GatedBulk implements BulkUdp, TimedBulkUdp, ClosableBulkUdp {
   _GatedBulk(this.l, this.wire, this.traffic);
   final BulkUdp l;
   final WireGate wire;
   final Traffic traffic;
+  bool _closed = false;
+
+  @override
+  bool get isClosed => _closed || isBulkClosed(l);
+
   @override
   Future<void> send(List<int> b, Endpoint to) async {
     await wire.take(to.host, to.port);
@@ -537,7 +552,10 @@ class _GatedBulk implements BulkUdp, TimedBulkUdp {
   }
 
   @override
-  void close() => l.close();
+  void close() {
+    _closed = true;
+    l.close();
+  }
 }
 
 class _CountedTcp implements TcpLink {

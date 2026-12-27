@@ -93,11 +93,16 @@ Future<List<(String, List<ServerRecord>)>> deepScan(QueryEnv env, List<GameDef> 
   final sw = Watch(env.clock);
   final sentAt = <int, int>{};
   var open = true;
+  bool isAborted() => (cancelled?.call() ?? false) || isBulkClosed(udp);
   Future<void> rx() async {
-    while (open) {
+    while (open && !isAborted()) {
       try {
         final got = await udp.receive(250);
-        if (got == null) continue;
+        if (got == null) {
+          if (!open || isAborted()) break;
+          continue;
+        }
+        if (!open || isAborted()) break;
         final (buf, from) = got;
         if (buf.length > deepScanMaxPacket) continue;
         if (!hostSet.contains(from.host) || !isOwnNetwork(from.host)) continue;
@@ -132,7 +137,7 @@ Future<List<(String, List<ServerRecord>)>> deepScan(QueryEnv env, List<GameDef> 
           break;
         }
       } on Object {
-        if (!open) break;
+        if (!open || isAborted()) break;
       }
     }
   }
@@ -144,16 +149,19 @@ Future<List<(String, List<ServerRecord>)>> deepScan(QueryEnv env, List<GameDef> 
     outer:
     for (final h in hosts) {
       for (final port in ports) {
-        if (cancelled?.call() ?? false) break outer;
+        if (isAborted()) break outer;
         if (skip != null && skip.contains('$h:$port')) continue;
         sentAt[port] = sw.ms;
         for (final p in probes) {
+          if (isAborted()) break outer;
           await udp.send(p, Endpoint(h, port));
           if (++n % deepScanPauseEvery == 0) await env.clock.delay(deepScanPauseMs);
         }
       }
     }
-    await env.clock.delay(listenMs);
+    if (!isAborted()) {
+      await env.clock.delay(listenMs);
+    }
   } finally {
     open = false;
     try {

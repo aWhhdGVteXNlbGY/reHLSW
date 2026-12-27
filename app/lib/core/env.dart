@@ -19,7 +19,7 @@ List<String> startArgs(List<String> args) {
 
 /// Where the program finds its shipped data and keeps the user's files.
 class AppPaths {
-  const AppPaths({required this.shipped, required this.icons, required this.data, required this.user});
+  const AppPaths({required this.shipped, required this.icons, required this.data, required this.user, this.portable = false});
 
   /// Shipped `data/` (games, blacklists, lang).
   final String shipped;
@@ -32,6 +32,9 @@ class AppPaths {
 
   /// The program's files: settings.json, favorites.json, history.json, servers.cache.json.
   final String user;
+
+  /// True when data lives in a portable `data/` folder beside the executable.
+  final bool portable;
 
   /// Release build: `data/shipped` next to the program (copied by the CMake install step);
   /// developer run: the repository's `data/` and `assets/icons/games` above the program or the working folder.
@@ -77,7 +80,13 @@ class AppPaths {
       fs: const plat.IoFs(),
       pid: pid,
     );
-    return AppPaths(shipped: root ?? '$exe/data/shipped', icons: icons ?? '$exe/data/shipped/icons/games', data: folders.data, user: folders.user);
+    return AppPaths(
+      shipped: root ?? '$exe/data/shipped',
+      icons: icons ?? '$exe/data/shipped/icons/games',
+      data: folders.data,
+      user: folders.user,
+      portable: folders.portable,
+    );
   }
 }
 

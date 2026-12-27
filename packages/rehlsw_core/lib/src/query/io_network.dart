@@ -7,6 +7,7 @@ import 'dart:typed_data';
 
 import '../common/bytes.dart' show hexOf;
 import '../common/datagram_sender.dart';
+import '../common/debug_log.dart';
 import '../common/gzip_io.dart' show gunzipBounded;
 import '../common/http_pin_io.dart' show connectPinned, connectRawPinned, stripHostBrackets;
 import '../common/ip.dart' show isOwnNetwork;
@@ -32,7 +33,7 @@ class SystemClock implements Clock, CancellableClock {
   Future<void> delay(int ms) => Future<void>.delayed(ms <= 0 ? Duration.zero : Duration(milliseconds: ms));
 }
 
-class IoNetwork implements Network, PinnedHttp {
+class IoNetwork implements Network, PinnedHttp, UdpHealthMetrics {
   IoNetwork(
     this.clock, {
     Future<RawDatagramSocket> Function()? bindUdp,
@@ -195,9 +196,11 @@ class IoNetwork implements Network, PinnedHttp {
   }
 
   /// UDP packets the system never took (checks; [DatagramSender] waits for a busy socket first).
+  @override
   int unsent = 0;
 
   /// Pass sockets bound again after a send stayed busy or an error event (checks, 16 X91a).
+  @override
   int rebinds = 0;
 
   HttpClient? _http;
@@ -661,7 +664,7 @@ class _IoUdp implements UdpLink, LocalPortUdp {
 /// send stayed busy for the sender's whole wait, that raised an error event or was closed is bound again and the packet
 /// sent once more. The old socket is still read (answers to its packets come there) until [keepOld] newer ones exist or
 /// the pass ends; at most [maxFruitless] binds in a row without a packet taken.
-class _IoBulk implements BulkUdp, TimedBulkUdp {
+class _IoBulk implements BulkUdp, TimedBulkUdp, ClosableBulkUdp {
   _IoBulk(RawDatagramSocket s, this._clock, this._net, {this.broadcast = false})
       : _q = ItemQueue<(Uint8List, Endpoint, int)>(_clock, max: 65536) {
     _use(s);
@@ -681,6 +684,9 @@ class _IoBulk implements BulkUdp, TimedBulkUdp {
   bool _broken = false, _closed = false;
   int rebinds = 0, _fruitless = 0;
   Future<void>? _rebinding;
+
+  @override
+  bool get isClosed => _closed;
 
   /// Sockets of this pass still open (checks).
   int get openSockets => _closed ? 0 : 1 + _old.length;
@@ -729,8 +735,17 @@ class _IoBulk implements BulkUdp, TimedBulkUdp {
       _use(s);
       rebinds++;
       _net.rebinds++;
-    } on SocketException {
+      if (DebugLog.enabled) {
+        DebugLog.log(
+          'net',
+          'udp_rebind rebinds=$rebinds totalRebinds=${_net.rebinds} fruitless=$_fruitless openSockets=$openSockets broadcast=$broadcast',
+        );
+      }
+    } on SocketException catch (e) {
       // keep the old socket: sends fail one by one
+      if (DebugLog.enabled) {
+        DebugLog.log('net', 'udp_rebind failed fruitless=$_fruitless err=${DebugLog.safeVal('err', '$e', maxLen: 96)}');
+      }
       return;
     }
     _old.add((old, sub));

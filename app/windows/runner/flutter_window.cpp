@@ -104,7 +104,16 @@ bool FlutterWindow::OnCreate() {
       return true;
     }
     if (m == "exitApp") {
-      BeginExit();
+      exiting_ = true;
+      close_pending_ = false;
+      if (tray_) {
+        tray_->Remove();
+      }
+      if (GetHandle() != nullptr) {
+        KillTimer(GetHandle(), kExitFallbackTimer);
+        ShowWindow(GetHandle(), SW_HIDE);
+        PostMessageW(GetHandle(), kDestroyWindowMsg, 0, 0);
+      }
       result->Success();
       return true;
     }
@@ -413,9 +422,11 @@ void FlutterWindow::BeginExit() {
   if (tray_) {
     tray_->Remove();
   }
-  if (GetHandle() != nullptr) {
-    KillTimer(GetHandle(), kExitFallbackTimer);
-    PostMessageW(GetHandle(), WM_CLOSE, 0, 0);
+  HWND h = GetHandle();
+  if (h != nullptr) {
+    KillTimer(h, kExitFallbackTimer);
+    ShowWindow(h, SW_HIDE);
+    DestroyWindow(h);
   }
 }
 
@@ -450,6 +461,14 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
     if (auto r = tray_->Handle(hwnd, message, wparam, lparam)) {
       return *r;
     }
+  }
+  if (message == kDestroyWindowMsg) {
+    BeginExit();
+    return 0;
+  }
+  if (message == WM_CLOSE && exiting_) {
+    DestroyWindow(hwnd);
+    return 0;
   }
   if (message == WM_CLOSE && !Win32Window::offscreen && !exiting_) {
     if (close_pending_) {

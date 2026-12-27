@@ -34,6 +34,7 @@ class GoldsrcQueryAdapter {
     int queryPort = 0,
     bool rules = true,
     void Function(LiveResult partial)? onPartial,
+    void Function(LiveDiag diag)? onDiag,
     CancelToken? cancel,
   }) async {
     if (cancel?.isCancelled ?? false) {
@@ -42,7 +43,19 @@ class GoldsrcQueryAdapter {
     final ip = await env.net.resolve(host, 4000);
     if (ip == null || (cancel?.isCancelled ?? false)) {
       if (ip == null && !(cancel?.isCancelled ?? false) && DebugLog.enabled) {
-        DebugLog.log('live', 'game=${d.key} $host:$port miss ping=0ms info=no players=0 rules=0 chal=none burstPkts=0 rtt=0ms reason=resolve');
+        final diag = LiveDiag(
+          game: d.key,
+          host: host,
+          port: port,
+          ok: false,
+          rttMs: 0,
+          reportedPingMs: 0,
+        );
+        if (onDiag != null) {
+          onDiag(diag);
+        } else {
+          DebugLog.log('live', 'game=${d.key} $host:$port miss ping=0ms info=no players=0 rules=0 chal=none burstPkts=0 rtt=0ms reason=resolve');
+        }
       }
       return LiveResult();
     }
@@ -50,7 +63,7 @@ class GoldsrcQueryAdapter {
     if (DebugLog.enabled) {
       env.wire.noteGame(ip, qport, d.key);
     }
-    final c = LiveContext(env, d, host, ip, port, qport, queryPort, onPartial: onPartial, cancel: cancel)..rules = rules;
+    final c = LiveContext(env, d, host, ip, port, qport, queryPort, onPartial: onPartial, onDiag: onDiag, cancel: cancel)..rules = rules;
     c.sw = Watch(env.clock);
     try {
       final udp = await env.net.udp(ip, qport);
@@ -66,7 +79,19 @@ class GoldsrcQueryAdapter {
           udp.close();
         }
       } else if (DebugLog.enabled) {
-        DebugLog.log('live', 'game=${d.key} $host:$port miss ping=0ms info=no players=0 rules=0 chal=none burstPkts=0 rtt=0ms reason=udp_null');
+        final diag = LiveDiag(
+          game: d.key,
+          host: host,
+          port: port,
+          ok: false,
+          rttMs: 0,
+          reportedPingMs: 0,
+        );
+        if (onDiag != null) {
+          onDiag(diag);
+        } else {
+          DebugLog.log('live', 'game=${d.key} $host:$port miss ping=0ms info=no players=0 rules=0 chal=none burstPkts=0 rtt=0ms reason=udp_null');
+        }
       }
     } on PacketError {
       // Partial answers kept.
@@ -97,6 +122,115 @@ class GoldsrcQueryAdapter {
   );
 }
 
+/// Compact delta + 30 s summary logger for active 1-second server trackers.
+class _LiveLogTracker {
+  _LiveLogTracker(this.game, this.host, this.port, {required this.goldsrc});
+
+  static const int summaryIntervalMs = 30000;
+  static const int _rollingCap = 16;
+  static const int _winRttCap = 64;
+
+  final String game;
+  final String host;
+  final int port;
+  final bool goldsrc;
+
+  int _ticks = 0;
+  int _ok = 0;
+  int _miss = 0;
+  int _winStartMs = -1;
+  int _winTicks = 0;
+  int _winOk = 0;
+  int _winMiss = 0;
+  final List<int> _winRtts = <int>[];
+  final List<int> _rollingRtts = <int>[];
+  bool? _lastOk;
+  String _lastChal = '';
+  int _lastPlayers = -1;
+  int _lastBots = -1;
+  String _lastMap = '';
+
+  static int _medianOf(List<int> values) {
+    if (values.isEmpty) return 0;
+    final copy = List<int>.of(values)..sort();
+    return copy[copy.length >> 1];
+  }
+
+  void record(LiveDiag d, int nowMs) {
+    if (!DebugLog.enabled) return;
+    _ticks++;
+    _winTicks++;
+    if (_winStartMs < 0) _winStartMs = nowMs;
+    if (d.ok) {
+      _ok++;
+      _winOk++;
+      if (_winRtts.length < _winRttCap) {
+        _winRtts.add(d.rttMs);
+      }
+    } else {
+      _miss++;
+      _winMiss++;
+    }
+    final rollingMed = _rollingRtts.length >= 3 ? _medianOf(_rollingRtts) : 0;
+    final chalTrigger = goldsrc
+        ? (d.chal == 'fresh' || d.chal == 'rotated' || (_lastChal.isNotEmpty && d.chal != _lastChal))
+        : false;
+    final rttSpike = d.ok && (d.rttMs >= 500 || (rollingMed > 0 && d.rttMs >= rollingMed * 3));
+    final stateFlip = _lastOk != null && _lastOk != d.ok;
+    final contentChanged = d.ok && (d.players != _lastPlayers || d.bots != _lastBots || d.rawMap != _lastMap);
+    final shouldLog = _ticks == 1 || stateFlip || chalTrigger || contentChanged || d.partialWithoutInfo || rttSpike;
+
+    if (shouldLog) {
+      DebugLog.log('live', d.format(includeGoldsrcFields: goldsrc));
+    }
+
+    if (d.ok) {
+      if (_rollingRtts.length >= _rollingCap) {
+        _rollingRtts.removeAt(0);
+      }
+      _rollingRtts.add(d.rttMs);
+      _lastPlayers = d.players;
+      _lastBots = d.bots;
+      _lastMap = d.rawMap;
+    }
+    _lastOk = d.ok;
+    _lastChal = d.chal;
+
+    if (_winTicks > 0 && nowMs - _winStartMs >= summaryIntervalMs) {
+      _emitSummary();
+      _winStartMs = nowMs;
+      _winTicks = 0;
+      _winOk = 0;
+      _winMiss = 0;
+      _winRtts.clear();
+    }
+  }
+
+  void _emitSummary() {
+    var rttMin = 0;
+    var rttMax = 0;
+    final rttMed = _medianOf(_winRtts);
+    if (_winRtts.isNotEmpty) {
+      rttMin = _winRtts.first;
+      rttMax = _winRtts.first;
+      for (final v in _winRtts) {
+        if (v < rttMin) rttMin = v;
+        if (v > rttMax) rttMax = v;
+      }
+    }
+    DebugLog.log(
+      'live',
+      'summary game=$game $host:$port ticks=$_winTicks ok=$_winOk miss=$_winMiss '
+      'rttMin=${rttMin}ms rttMed=${rttMed}ms rttMax=${rttMax}ms',
+    );
+  }
+
+  void stop() {
+    if (!DebugLog.enabled) return;
+    DebugLog.log('live', 'stop game=$game $host:$port ticks=$_ticks ok=$_ok miss=$_miss');
+  }
+}
+
 /// Single-server tracker for GoldSrc/Source that reuses A2S challenges and respects `sv_max_queries_sec`.
 class AdaptiveGoldsrcTracker extends ServerTracker {
   AdaptiveGoldsrcTracker(
@@ -117,6 +251,7 @@ class AdaptiveGoldsrcTracker extends ServerTracker {
   bool _running = false;
   int? _rulesAt;
   Endpoint? _ep;
+  _LiveLogTracker? _liveLog;
   Completer<void>? _wake;
   void Function()? _cancelDelay;
   CancelToken? _tickCancel;
@@ -142,6 +277,7 @@ class AdaptiveGoldsrcTracker extends ServerTracker {
       return;
     }
     _ep = ep;
+    _liveLog = _LiveLogTracker(d.key, ep.host, port, goldsrc: true);
     if (DebugLog.enabled) {
       DebugLog.log('live', 'start ${ep.host}:$port qport=${ep.port} game=${d.key}');
     }
@@ -158,7 +294,10 @@ class AdaptiveGoldsrcTracker extends ServerTracker {
     tc?.cancel();
     final ep = _ep;
     _ep = null;
+    final ll = _liveLog;
+    _liveLog = null;
     if (ep != null) {
+      ll?.stop();
       q.env.gate.untrack(ep.host, ep.port);
       q.env.wire.track(ep.host, ep.port, false);
     }
@@ -204,6 +343,11 @@ class AdaptiveGoldsrcTracker extends ServerTracker {
           queryPort: queryPort,
           rules: rules,
           cancel: tickCancel,
+          onDiag: (diag) {
+            if (_running && !tickCancel.isCancelled) {
+              _liveLog?.record(diag, _clock.nowMs());
+            }
+          },
           onPartial: onPartial == null
               ? null
               : (partial) {
@@ -294,6 +438,7 @@ class PausableServerTracker extends ServerTracker {
   bool _running = false;
   int? _rulesAt;
   Endpoint? _ep;
+  _LiveLogTracker? _liveLog;
   Completer<void>? _wake;
   void Function()? _cancelDelay;
   CancelToken? _tickCancel;
@@ -315,6 +460,7 @@ class PausableServerTracker extends ServerTracker {
       return;
     }
     _ep = ep;
+    _liveLog = _LiveLogTracker(d.key, ep.host, port, goldsrc: false);
     if (DebugLog.enabled) {
       DebugLog.log('live', 'start ${ep.host}:$port qport=${ep.port} game=${d.key}');
     }
@@ -331,7 +477,10 @@ class PausableServerTracker extends ServerTracker {
     tc?.cancel();
     final ep = _ep;
     _ep = null;
+    final ll = _liveLog;
+    _liveLog = null;
     if (ep != null) {
+      ll?.stop();
       q.env.gate.untrack(ep.host, ep.port);
       q.env.wire.track(ep.host, ep.port, false);
     }
@@ -407,7 +556,7 @@ class PausableServerTracker extends ServerTracker {
       final ok = res.info != null;
       if (DebugLog.enabled) {
         final info = res.info;
-        final pingMs = info?.pingMs ?? 0;
+        final nowMs = _clock.nowMs();
         var namedPlayers = 0;
         var blankPlayers = 0;
         for (final p in res.players) {
@@ -417,16 +566,25 @@ class PausableServerTracker extends ServerTracker {
             namedPlayers++;
           }
         }
-        final rawMap = DebugLog.safeVal('map', info?.map ?? '', maxLen: 48);
-        final mode = DebugLog.safeVal('mode', info?.mode ?? '', maxLen: 40);
-        final partialNoInfo = !ok && (res.players.isNotEmpty || res.rules.isNotEmpty)
-            ? ' partial_without_info=true'
-            : '';
-        DebugLog.log(
-          'live',
-          'game=${d.key} $targetHost:$port ${ok ? 'ok' : 'miss'} rttMs=${_clock.nowMs() - at} reportedPingMs=$pingMs '
-          'info=${ok ? 'yes' : 'no'} chal=none players=${info?.players ?? 0}/${info?.max ?? 0} bots=${info?.bots ?? 0} '
-          'namedPlayers=$namedPlayers blankPlayers=$blankPlayers cvars=${res.rules.length} rawMap=$rawMap mode=$mode$partialNoInfo',
+        _liveLog?.record(
+          LiveDiag(
+            game: d.key,
+            host: targetHost,
+            port: port,
+            ok: ok,
+            rttMs: nowMs - at,
+            reportedPingMs: info?.pingMs ?? 0,
+            players: info?.players ?? 0,
+            maxPlayers: info?.max ?? 0,
+            bots: info?.bots ?? 0,
+            namedPlayers: namedPlayers,
+            blankPlayers: blankPlayers,
+            cvars: res.rules.length,
+            rawMap: info?.map ?? '',
+            mode: info?.mode ?? '',
+            partialWithoutInfo: !ok && (res.players.isNotEmpty || res.rules.isNotEmpty),
+          ),
+          nowMs,
         );
       }
       if (ok) {
