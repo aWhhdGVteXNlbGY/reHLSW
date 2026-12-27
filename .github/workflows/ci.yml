@@ -5,6 +5,7 @@ on:
     branches: [main, master]
   pull_request:
     branches: [main, master]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -19,9 +20,12 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: read
+    outputs:
+      run_builds: ${{ steps.changes.outputs.run_builds }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          fetch-depth: 0
           persist-credentials: false
 
       - name: Guard against tracked private tools and secret files
@@ -38,7 +42,62 @@ jobs:
             exit 1
           fi
 
+      - id: changes
+        name: Detect changed paths
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          PUSH_SHA: ${{ github.sha }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          run_builds=true
+          if [ "$EVENT_NAME" = "push" ] || [ "$EVENT_NAME" = "pull_request" ]; then
+            if [ "$EVENT_NAME" = "push" ]; then
+              BASE_SHA="$PUSH_BEFORE"
+              HEAD_SHA="$PUSH_SHA"
+            else
+              BASE_SHA="$PR_BASE"
+              HEAD_SHA="$PR_HEAD"
+            fi
+            if [ -n "$BASE_SHA" ] && [ "$BASE_SHA" != "0000000000000000000000000000000000000000" ] \
+              && [ -n "$HEAD_SHA" ] \
+              && git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null \
+              && git cat-file -e "${HEAD_SHA}^{commit}" 2>/dev/null; then
+              if [ "$EVENT_NAME" = "push" ]; then
+                git diff --name-only -z "$BASE_SHA" "$HEAD_SHA" > "$RUNNER_TEMP/changed_files.nul"
+              else
+                git diff --name-only -z "${BASE_SHA}...${HEAD_SHA}" > "$RUNNER_TEMP/changed_files.nul"
+              fi
+              changed_count=0
+              all_docs_only=true
+              while IFS= read -r -d '' f; do
+                changed_count=$((changed_count + 1))
+                case "$f" in
+                  site/*|docs/*) ;;
+                  */*)
+                    all_docs_only=false
+                    break
+                    ;;
+                  ?*.md) ;;
+                  *)
+                    all_docs_only=false
+                    break
+                    ;;
+                esac
+              done < "$RUNNER_TEMP/changed_files.nul"
+              if [ "$changed_count" -gt 0 ] && [ "$all_docs_only" = "true" ]; then
+                run_builds=false
+              fi
+            fi
+          fi
+          echo "run_builds=$run_builds"
+          echo "run_builds=$run_builds" >> "$GITHUB_OUTPUT"
+
   windows-build:
+    needs: [guard]
+    if: needs.guard.outputs.run_builds == 'true'
     runs-on: windows-2022
     timeout-minutes: 30
     permissions:
@@ -149,6 +208,8 @@ jobs:
           path: dist/ci-portable/reHLSW
 
   windows-core:
+    needs: [guard]
+    if: needs.guard.outputs.run_builds == 'true'
     runs-on: windows-2022
     timeout-minutes: 20
     permissions:
@@ -195,6 +256,8 @@ jobs:
           Pop-Location
 
   windows-app:
+    needs: [guard]
+    if: needs.guard.outputs.run_builds == 'true'
     runs-on: windows-2022
     timeout-minutes: 25
     permissions:
@@ -249,6 +312,8 @@ jobs:
           Pop-Location
 
   linux:
+    needs: [guard]
+    if: needs.guard.outputs.run_builds == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     permissions:
@@ -388,10 +453,13 @@ jobs:
         with:
           name: rehlsw-linux-x64-ci
           retention-days: 14
+          compression-level: 0
           if-no-files-found: error
           path: dist/ci-portable/rehlsw-linux-x64-ci.tar.gz
 
   web:
+    needs: [guard]
+    if: needs.guard.outputs.run_builds == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:

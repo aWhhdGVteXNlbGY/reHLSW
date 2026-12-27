@@ -166,15 +166,20 @@ void main() {
     expect(text, contains('rehlsw-*-linux-x64-symbols.tar.gz'));
   });
 
-  test('SEC-01: release/NOTES.txt exists and parses cleanly', () {
+  test('SEC-01: release/NOTES.txt exists, matches current version, and parses cleanly', () {
     final notes = File('../../release/NOTES.txt');
     expect(notes.existsSync(), isTrue);
-    final raw = notes.readAsStringSync();
+    final raw = notes.readAsStringSync().replaceAll('\r\n', '\n');
     expect(raw.trim(), isNotEmpty);
+    final verSrc = File('../../app/lib/core/version.dart').readAsStringSync();
+    final appVer = RegExp(r"appVersion = '([0-9]+\.[0-9]+\.[0-9]+)'").firstMatch(verSrc)!.group(1)!;
+    expect(raw, startsWith('## $appVer\n'));
+    expect(raw, isNot(contains('https://github.com/')));
     final parsed = ReleaseManifest.readNotes(raw);
-    if (RegExp(r'^## ', multiLine: true).hasMatch(raw)) {
-      expect(parsed, isNotEmpty);
-    }
+    expect(parsed, isNotEmpty);
+    expect(parsed.any((n) => n.version == appVer), isTrue);
+    final metainfo = File('../../packaging/linux/io.github.triple030.reHLSW.metainfo.xml').readAsStringSync();
+    expect(metainfo, contains('<release version="$appVer"'));
   });
 
   test('SEC-01: bin/release.dart self-verifies update.json before writing', () {
@@ -192,5 +197,83 @@ void main() {
     expect(text, contains('uses: ./.github/workflows/package-repo.yml'));
     final pkgRepo = File('../../.github/workflows/package-repo.yml').readAsStringSync();
     expect(pkgRepo, contains('workflow_call:'));
+  });
+
+  test('release.yml creates draft release with verify-tag, draft-only cleanup, metadata checks, and generated body', () {
+    final buildJob = text.substring(text.indexOf('  build:'), text.indexOf('  build-linux:'));
+    final linuxJob = text.substring(text.indexOf('  build-linux:'), text.indexOf('  sign-publish:'));
+    final signJob = text.substring(text.indexOf('  sign-publish:'));
+
+    expect(buildJob, contains(r'^version:\s*([0-9]+\.[0-9]+\.[0-9]+)\+([0-9]+)\s*$'));
+    expect(buildJob, contains('release/NOTES.txt'));
+    expect(buildJob, contains('packaging/linux/io.github.triple030.reHLSW.metainfo.xml'));
+
+    expect(linuxJob, contains(r'^version:[[:space:]]*[0-9]+\.[0-9]+\.[0-9]+\+[0-9]+[[:space:]]*$'));
+    expect(linuxJob, contains('release/NOTES.txt'));
+    expect(linuxJob, contains('packaging/linux/io.github.triple030.reHLSW.metainfo.xml'));
+
+    expect(signJob, contains(r'gh release view "$env:REF_NAME" --json isDraft'));
+    expect(signJob, contains(r'if ($existing.isDraft -eq $true)'));
+    expect(signJob, contains(r'gh release delete "$env:REF_NAME" --yes'));
+    expect(signJob, isNot(contains('--cleanup-tag')));
+    expect(signJob, contains(r'gh release create "$env:REF_NAME" --draft --verify-tag'));
+    expect(signJob, contains(r'--notes-file "$env:RUNNER_TEMP\gh_release_body.md"'));
+    expect(signJob, contains('### Downloads'));
+    expect(signJob, contains('### SHA-256 Checksums'));
+    expect(signJob, contains("dist/release/SHA256SUMS.txt"));
+    expect(signJob, contains("Join-Path (Get-Location) 'release/NOTES.txt'"));
+  });
+
+  test('release.yml archives debug symbols for 90 days and sets compression-level 0 only on Linux uploads', () {
+    final buildJob = text.substring(text.indexOf('  build:'), text.indexOf('  build-linux:'));
+    final linuxJob = text.substring(text.indexOf('  build-linux:'), text.indexOf('  sign-publish:'));
+
+    expect(buildJob, contains('name: release-win-x64-symbols'));
+    expect(buildJob, contains('retention-days: 90'));
+    expect(buildJob, isNot(contains('compression-level: 0')));
+
+    expect(linuxJob, contains(r'name: release-linux-${{ matrix.arch }}-symbols'));
+    expect(linuxJob, contains('retention-days: 90'));
+    expect('compression-level: 0'.allMatches(linuxJob).length, 2);
+  });
+
+  test('package-repo.yml skips pages.yml on drafts, guards prereleases, and supports release event tag', () {
+    final pkgRepo = File('../../.github/workflows/package-repo.yml').readAsStringSync().replaceAll('\r\n', '\n');
+    expect(pkgRepo, contains(r'TARGET_TAG: ${{ inputs.tag || github.event.release.tag_name }}'));
+    expect(pkgRepo, contains("if: github.event_name != 'release' || !github.event.release.prerelease"));
+    expect(pkgRepo, contains('--json isPrerelease --jq .isPrerelease'));
+    expect(pkgRepo, contains('gh release view "\$TARGET_TAG" --json isDraft --jq .isDraft'));
+    expect(pkgRepo, contains('if [ "\$IS_DRAFT" = "true" ]; then'));
+    expect(pkgRepo, contains('gh workflow run pages.yml --ref main --repo "\$GITHUB_REPO"'));
+  });
+
+  test('pages.yml deploys on published non-draft non-prerelease releases', () {
+    final pages = File('../../.github/workflows/pages.yml').readAsStringSync().replaceAll('\r\n', '\n');
+    expect(pages, contains('release:\n    types: [published]'));
+    expect(pages, contains("if: github.event_name != 'release' || (!github.event.release.draft && !github.event.release.prerelease)"));
+  });
+
+  test('ci.yml keeps guard always-on, gates builds on run_builds, and sets compression-level 0 only on Linux', () {
+    final ci = File('../../.github/workflows/ci.yml').readAsStringSync().replaceAll('\r\n', '\n');
+    expect(ci, isNot(contains('paths-ignore')));
+    final guardJob = ci.substring(ci.indexOf('  guard:'), ci.indexOf('  windows-build:'));
+    expect(guardJob, contains('outputs:\n      run_builds: \${{ steps.changes.outputs.run_builds }}'));
+    expect(guardJob, contains('fetch-depth: 0'));
+    expect(guardJob, contains('site/*|docs/*'));
+    expect(guardJob, contains('?*.md'));
+
+    final jobs = ['windows-build', 'windows-core', 'windows-app', 'linux', 'web'];
+    for (var i = 0; i < jobs.length; i++) {
+      final start = ci.indexOf('  ${jobs[i]}:');
+      final end = i + 1 < jobs.length ? ci.indexOf('  ${jobs[i + 1]}:') : ci.length;
+      final section = ci.substring(start, end);
+      expect(section, contains('needs: [guard]'), reason: jobs[i]);
+      expect(section, contains("if: needs.guard.outputs.run_builds == 'true'"), reason: jobs[i]);
+      if (jobs[i] == 'linux') {
+        expect(section, contains('compression-level: 0'));
+      } else if (jobs[i] == 'windows-build') {
+        expect(section, isNot(contains('compression-level: 0')));
+      }
+    }
   });
 }
