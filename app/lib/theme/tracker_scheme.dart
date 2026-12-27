@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'dart:ui';
 
 import 'package:flutter/foundation.dart';
+import 'package:rehlsw_core/rehlsw_core.dart' show DebugLog;
 import 'package:rehlsw_platform/pure.dart' as plat;
 
 import 'colour_model.dart';

@@ -5,6 +5,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import '../catalog/catalog.dart';
+import '../common/debug_log.dart';
 import '../common/plain_failure.dart';
 import '../common/text.dart';
 import '../catalog/game_def.dart';
@@ -225,7 +226,7 @@ class InternetLists {
         droppedByRow.add(f);
       }
     };
-    final scan = _ScanCache(cache, book, env.masters);
+    final scan = _ScanCache(cache, book, env.masters, d.key);
     final rawParts = sourceParts(d.onlineSource);
     if (rawParts.isEmpty) return InternetResult(const [], note: 'There is no online master server for this game yet (LAN only).');
     // Collapse multiple valve: parts of one game into one combined valve: pass so static feed, Web API,
@@ -281,6 +282,13 @@ class InternetLists {
           final snaps = <Seen>[];
           if (!stopped && kept.isNotEmpty) {
             judgeLiveRows(kept, [for (final f in kept) fakeItemOf(f, family: d.family)]);
+          }
+          if (DebugLog.enabled) {
+            final srcSummary = [for (final s in book.finalList) '${s.name}:${s.count}(${s.provider})'].join(',');
+            DebugLog.log(
+              'master',
+              'summary game=${d.key} sources=[$srcSummary] listed=${feedRes.rows.length} answered=${answeredKeys.length} kept=${kept.length} leftOut=${feedRes.leftOut} feedUsed=${feedRes.feedUsed}',
+            );
           }
           return InternetResult(
             kept,
@@ -348,6 +356,13 @@ class InternetLists {
     final stopped = cancelled?.call() ?? false;
     if (!stopped && kept.isNotEmpty) {
       judgeLiveRows(kept, [for (final f in kept) fakeItemOf(f, family: d.family)]);
+    }
+    if (DebugLog.enabled) {
+      final srcSummary = [for (final s in book.finalList) '${s.name}:${s.count}(${s.provider})'].join(',');
+      DebugLog.log(
+        'master',
+        'summary game=${d.key} sources=[$srcSummary] listed=${rows.length} answered=${answeredKeys.length} kept=${kept.length} leftOut=$leftOut feedUsed=$feedUsed',
+      );
     }
     return InternetResult(kept,
         later: (stopped || !runFollowUps)
@@ -639,14 +654,21 @@ class InternetLists {
       c.book.note(name, 0, 'off');
       return <T>[];
     }
+    final startMs = c.clock.nowMs();
     c.book.begin(name);
     try {
       final r = await ask();
       c.book.recordTargets(name, r);
       c.book.note(name, r.length, c.direct(name, r.length));
+      if (DebugLog.enabled) {
+        DebugLog.log('master', 'query game=${c.gameKey} source=$name rows=${r.length} ms=${c.clock.nowMs() - startMs}');
+      }
       return r;
-    } on Object {
+    } on Object catch (e) {
       c.book.note(name, 0, 'direct');
+      if (DebugLog.enabled) {
+        DebugLog.log('master', 'query game=${c.gameKey} source=$name rows=0 ms=${c.clock.nowMs() - startMs} err=$e');
+      }
       rethrow;
     }
   }
@@ -656,6 +678,7 @@ class InternetLists {
       c.book.note(name, 0, 'off');
       return const MasterResult([], '');
     }
+    final startMs = c.clock.nowMs();
     c.book.begin(name);
     var interimCount = 0;
     final wrapped = MasterRun(
@@ -675,9 +698,19 @@ class InternetLists {
       final r = await ask(wrapped);
       c.book.recordTargets(name, r.rows);
       c.book.noteFinal(name, r.rows.length, c.direct(name, r.rows.length));
+      if (DebugLog.enabled) {
+        final notePart = r.note.isEmpty ? '' : ' err=${DebugLog.safeVal('note', r.note, maxLen: 80)}';
+        DebugLog.log(
+          'master',
+          'query game=${c.gameKey} source=$name listed=${interimCount > 0 ? interimCount : r.rows.length} rows=${r.rows.length} ms=${c.clock.nowMs() - startMs}$notePart',
+        );
+      }
       return r;
-    } on Object {
+    } on Object catch (e) {
       c.book.noteFinal(name, 0, 'direct');
+      if (DebugLog.enabled) {
+        DebugLog.log('master', 'query game=${c.gameKey} source=$name rows=0 ms=${c.clock.nowMs() - startMs} err=$e');
+      }
       rethrow;
     }
   }
@@ -1198,9 +1231,10 @@ Future<MasterResult> mta05Master(QueryEnv env, GameDef d, String source, [Master
 /// The cache of one scan: switched off sources are not asked,
 /// every answer is noted; the answers themselves stay in the shared [inner] cache.
 class _ScanCache extends MasterCache {
-  _ScanCache(this.inner, this.book, this.masters) : super(inner.clock);
+  _ScanCache(this.inner, this.book, this.masters, this.gameKey) : super(inner.clock);
   final MasterCache inner;
   final MasterGate masters;
+  final String gameKey;
 
   /// 'dns blocked' for an empty answer of a master whose DNS answer was blocked (rule 67), else 'direct'.
   String direct(String name, int count) => count == 0 && masters.blockedOf(name) != null ? 'dns blocked' : 'direct';
@@ -1218,9 +1252,11 @@ class _ScanCache extends MasterCache {
       book.note(name, 0, 'off');
       return (api ? null : <Never>[]) as T;
     }
+    final startMs = clock.nowMs();
     book.begin(name);
     try {
       final r = await inner.get<T>(key, ask, worthKeeping);
+      final ms = clock.nowMs() - startMs;
       if (r is List) {
         book.recordTargets(name, r);
         if (isFeed) {
@@ -1232,12 +1268,22 @@ class _ScanCache extends MasterCache {
         } else {
           book.note(name, r.length, direct(name, r.length), answered: inner.heard(key));
         }
+        if (DebugLog.enabled) {
+          final prov = isFeed ? 'feed' : direct(name, r.length);
+          DebugLog.log('master', 'query game=$gameKey source=$name provider=$prov rows=${r.length} ms=$ms');
+        }
       } else if (isFeed) {
         book.note(name, 0, 'no answer');
+        if (DebugLog.enabled) {
+          DebugLog.log('master', 'query game=$gameKey source=$name provider=feed rows=0 ms=$ms err=no_answer');
+        }
       }
       return r;
-    } on Object {
+    } on Object catch (e) {
       book.note(name, 0, isFeed ? 'no answer' : 'direct');
+      if (DebugLog.enabled) {
+        DebugLog.log('master', 'query game=$gameKey source=$name rows=0 ms=${clock.nowMs() - startMs} err=$e');
+      }
       rethrow;
     }
   }

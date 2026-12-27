@@ -1091,8 +1091,12 @@ mixin _ServersModelScan on _ServersModelBase {
 
     final candidates = <ListRow>[];
     final seen = Set<ListRow>.identity();
+    var skippedBanned = 0;
     void addCandidate(ListRow r, {bool skipFake = false}) {
-      if (hideFake && isConfirmedBan(r)) return;
+      if (hideFake && isConfirmedBan(r)) {
+        skippedBanned++;
+        return;
+      }
       if (skipFake && r.fake != null) return;
       if (seen.add(r)) {
         candidates.add(r);
@@ -1101,9 +1105,9 @@ mixin _ServersModelScan on _ServersModelBase {
 
     // Wave 0: currently visible viewport + small buffer (-10 above / +15 below) in display order.
     final vLen = filteredView.length;
+    final visStart = vLen > 0 ? _viewportFirst.clamp(0, vLen) : 0;
+    final visEnd = vLen > 0 ? (visStart + _viewportVisible).clamp(0, vLen) : 0;
     if (vLen > 0) {
-      final visStart = _viewportFirst.clamp(0, vLen);
-      final visEnd = (visStart + _viewportVisible).clamp(0, vLen);
       final bufStart = (visStart - 10).clamp(0, vLen);
       final bufEnd = (visEnd + 15).clamp(0, vLen);
       for (var i = visStart; i < visEnd; i++) {
@@ -1142,12 +1146,14 @@ mixin _ServersModelScan on _ServersModelBase {
     final byQuery = <Endpoint, List<ListRow>>{};
     final byGameRow = <String, List<ListRow>>{};
     var queued = 0;
+    var skippedInvite = 0;
     for (final r in candidates) {
       if (queued >= quickRefreshMax) {
         break;
       }
       // Skip invite-only or hostless rows (e.g. OpenTTD invite rows) so UDP requery never marks them silent.
       if (r.rec.invite.isNotEmpty || r.rec.host.isEmpty || r.rec.port <= 0) {
+        skippedInvite++;
         continue;
       }
       final group = byQuery[r.query];
@@ -1166,7 +1172,14 @@ mixin _ServersModelScan on _ServersModelBase {
     bool cancelled() => _disposed || g.scanGen != gen;
     final qrStartMono = _mono();
     if (DebugLog.enabled) {
-      DebugLog.log('scan', 'quickRefresh start game=${d.key} scoped=$scoped targets=${byQuery.length}');
+      final lastVis = visEnd > visStart ? visEnd - 1 : visStart;
+      DebugLog.log(
+        'scan',
+        'quickRefresh start game=${d.key} trigger=${auto ? 'auto' : 'manual'} scoped=$scoped '
+        'total=${g.rows.length} staticMatch=${staticMatched?.length ?? g.rows.length} view=$vLen '
+        'queued=${byQuery.length} skippedBanned=$skippedBanned skippedInvite=$skippedInvite '
+        'first=$visStart last=$lastVis',
+      );
     }
     g
       ..scanning = true
@@ -1341,12 +1354,12 @@ mixin _ServersModelScan on _ServersModelBase {
 
   /// Event-driven stale-viewport refresh: queries visible + buffer rows older than 60 s on desktop UDP games.
   @override
-  Future<void> refreshViewportIfStale() => refreshViewport(periodic: false);
+  Future<void> refreshViewportIfStale({String trigger = 'open'}) => refreshViewport(periodic: false, trigger: trigger);
 
   /// Dedicated rate-limit-safe viewport refresh for visible desktop UDP servers.
   /// Updates rows in place without setting scanning state, hijacking toolbar buttons, or re-sorting mid-reading.
   @override
-  Future<void> refreshViewport({bool periodic = false}) async {
+  Future<void> refreshViewport({bool periodic = false, String trigger = 'manual'}) async {
     if (_disposed || !hostHasQueries || tab != ServersTab.internet || isViewportRefreshPaused) {
       return;
     }
@@ -1398,15 +1411,34 @@ mixin _ServersModelScan on _ServersModelBase {
     // Priority order: visible rows top-to-bottom first, then below buffer (+15), then above buffer (-5).
     final windowRows = <ListRow>[];
     final seenEps = <Endpoint>{};
+    var skippedCooldown = 0;
+    var skippedTracked = 0;
+    var skippedInvite = 0;
+    var skippedPending = 0;
     void consider(ListRow r) {
-      if (r.pending) return;
-      if (r.rec.invite.isNotEmpty || r.rec.host.isEmpty || r.rec.port <= 0) return;
-      if ((_rowRefreshInFlight[r.key] ?? 0) > 0) return;
-      if (gate != null && gate.tracked(r.query.host, r.query.port)) return;
+      if (r.pending) {
+        skippedPending++;
+        return;
+      }
+      if (r.rec.invite.isNotEmpty || r.rec.host.isEmpty || r.rec.port <= 0) {
+        skippedInvite++;
+        return;
+      }
+      if ((_rowRefreshInFlight[r.key] ?? 0) > 0) {
+        skippedCooldown++;
+        return;
+      }
+      if (gate != null && gate.tracked(r.query.host, r.query.port)) {
+        skippedTracked++;
+        return;
+      }
       final need = r.consecutiveSilent >= 2 && _ServersModelBase.viewportDeadBackoff > baseCooldown
           ? _ServersModelBase.viewportDeadBackoff
           : baseCooldown;
-      if (rowAge(r) < need) return;
+      if (rowAge(r) < need) {
+        skippedCooldown++;
+        return;
+      }
       if (seenEps.add(r.query)) {
         windowRows.add(r);
       }
@@ -1472,9 +1504,12 @@ mixin _ServersModelScan on _ServersModelBase {
     _viewportRefreshing = true;
     final vpStartMono = _mono();
     if (DebugLog.enabled) {
+      final lastVis = visEnd > first ? visEnd - 1 : first;
       DebugLog.log(
         'scan',
-        'refreshViewport start game=${d.key} firstRow=$first visibleRows=$visCount targets=${selected.length}',
+        'refreshViewport start game=${d.key} trigger=$trigger total=${g.rows.length} view=$vLen '
+        'queued=${selected.length} skippedCooldown=$skippedCooldown skippedTracked=$skippedTracked '
+        'skippedInvite=$skippedInvite skippedPending=$skippedPending first=$first last=$lastVis visible=$visCount',
       );
     }
     final answeredRows = Set<ListRow>.identity();

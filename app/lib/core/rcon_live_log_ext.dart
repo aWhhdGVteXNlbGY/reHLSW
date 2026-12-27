@@ -93,6 +93,12 @@ extension RconControllerLiveLog on RconController {
         _listeningProtocol = proto;
         _logLinesReceived = 0;
         _lastLogMap = row?.row.map ?? '';
+        if (DebugLog.enabled) {
+          DebugLog.log(
+            'rcon',
+            'event=log_start $_connHost:$_connPort game=$_connGameKey proto=$proto port=$port mode=${logMode.name}',
+          );
+        }
         final note = isHttp
             ? 'Listening HTTP on $logWhere. CS2 posts log batches to this HTTP endpoint.'
             : 'Listening on $logWhere. The server sends its log here as long as it can reach this computer (LAN, or a forwarded UDP port).';
@@ -137,6 +143,12 @@ extension RconControllerLiveLog on RconController {
       final diag = await _firewallChecker(port: _listeningPort, protocol: _listeningProtocol);
       if (_disposed || !logging || _session != session || _logLinesReceived > 0) {
         return;
+      }
+      if (DebugLog.enabled) {
+        DebugLog.log(
+          'rcon',
+          'event=log_no_data $_connHost:$_connPort game=$_connGameKey proto=$_listeningProtocol port=$_listeningPort err=timeout',
+        );
       }
       for (final line in formatNoLogDiagnosis(
         diagnosis: diag,
@@ -245,6 +257,9 @@ extension RconControllerLiveLog on RconController {
   Future<void> stopLog() async {
     if (!logging) {
       return;
+    }
+    if (DebugLog.enabled) {
+      DebugLog.log('rcon', 'event=log_stop $_connHost:$_connPort game=$_connGameKey lines=$_logLinesReceived');
     }
     final l = _link;
     _logSession++;

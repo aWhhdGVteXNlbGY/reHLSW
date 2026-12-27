@@ -13,6 +13,7 @@ import 'dart:ui' as ui;
 import 'package:rehlsw_core/io.dart' show IoLibFs, WinRegistry;
 import 'package:rehlsw_core/rehlsw_core.dart'
     show
+        DebugLog,
         DecodedImage,
         NoRegistry,
         SteamLibrary,
@@ -70,6 +71,7 @@ final class _DecodeJob {
     required this.candidateDirs,
     required this.rootOverride,
     required this.gen,
+    required this.startMs,
   });
 
   final int reqId;
@@ -79,6 +81,7 @@ final class _DecodeJob {
   final List<String> candidateDirs;
   final String? rootOverride;
   final int gen;
+  final int startMs;
 }
 
 bool supportsMapPreviewGame(String game) => _testLoader != null || normalizeMapPreviewGameKey(game) != null;
@@ -142,9 +145,21 @@ Future<ui.Image?> loadMapPreview(
   final reqKey = _requestKey(gameKey, map);
   final cached = _lookupCachedClone(reqKey);
   if (cached != null) {
+    if (DebugLog.enabled) {
+      DebugLog.log(
+        'preview',
+        'game=$gameKey map=$map dirs=[${candidateDirs.length}] hit=true source=cache entry=$reqKey reason=cache_hit size=${cached.width}x${cached.height} ms=0',
+      );
+    }
     return Future<ui.Image?>.value(cached);
   }
   if (_missCache.contains(reqKey)) {
+    if (DebugLog.enabled) {
+      DebugLog.log(
+        'preview',
+        'game=$gameKey map=$map dirs=[${candidateDirs.length}] hit=false source=miss entry=none reason=miss_cache size=0x0 ms=0',
+      );
+    }
     return Future<ui.Image?>.value(null);
   }
 
@@ -164,6 +179,7 @@ Future<ui.Image?> loadMapPreview(
     candidateDirs: List<String>.unmodifiable(candidateDirs),
     rootOverride: _gameRootOverrides[gameKey],
     gen: _cacheGen,
+    startMs: DateTime.now().millisecondsSinceEpoch,
   );
   while (_queue.length >= _maxQueuedJobs) {
     final dropped = _queue.removeFirst();
@@ -268,8 +284,8 @@ Future<void> _pumpWorker() async {
 }
 
 void _onWorkerReply(Object? msg) {
-  if (msg is! (int, String, bool, String?, int, int, int, TransferableTypedData?)) return;
-  final (reqId, gameKey, hasAssets, resolvedName, payloadKind, width, height, ttd) = msg;
+  if (msg is! (int, String, bool, String?, int, int, int, TransferableTypedData?, String, String, String, List<String>)) return;
+  final (reqId, gameKey, hasAssets, resolvedName, payloadKind, width, height, ttd, sourceKind, entryDesc, reason, dirs) = msg;
   final job = _activeJob;
   if (job == null || job.reqId != reqId) {
     return;
@@ -288,9 +304,21 @@ void _onWorkerReply(Object? msg) {
     _gamesWithAssets.remove(gameKey);
   }
 
+  String fmtDirs(List<String> list) {
+    if (list.isEmpty) return '';
+    return list.take(4).map((d) => DebugLog.safeVal('dir', d, maxLen: 60)).join(',');
+  }
+
   if (resolvedName == null || payloadKind == _payloadNone || ttd == null || width <= 0 || height <= 0) {
     if (hasAssets) {
       _recordMiss(job.reqKey);
+    }
+    if (DebugLog.enabled) {
+      final ms = DateTime.now().millisecondsSinceEpoch - job.startMs;
+      DebugLog.log(
+        'preview',
+        'game=$gameKey map=${job.map} dirs=[${fmtDirs(dirs)}] hit=false source=$sourceKind entry=$entryDesc reason=$reason size=0x0 ms=$ms',
+      );
     }
     _completeWaiters(job.reqKey, null);
     if (_queue.isNotEmpty) unawaited(_pumpWorker());
@@ -303,6 +331,13 @@ void _onWorkerReply(Object? msg) {
     _imageCache[resolvedKey] = existing;
     _rememberResolved(job.reqKey, resolvedKey);
     _missCache.remove(job.reqKey);
+    if (DebugLog.enabled) {
+      final ms = DateTime.now().millisecondsSinceEpoch - job.startMs;
+      DebugLog.log(
+        'preview',
+        'game=$gameKey map=${job.map} dirs=[${fmtDirs(dirs)}] hit=true source=$sourceKind entry=$entryDesc reason=resolved_cache size=${existing.width}x${existing.height} ms=$ms',
+      );
+    }
     _completeWaiters(job.reqKey, existing);
     if (_queue.isNotEmpty) unawaited(_pumpWorker());
     return;
@@ -310,7 +345,7 @@ void _onWorkerReply(Object? msg) {
 
   final bytes = ttd.materialize().asUint8List();
   unawaited(
-    _finishImageDecode(job, resolvedKey, payloadKind, width, height, bytes),
+    _finishImageDecode(job, resolvedKey, payloadKind, width, height, bytes, sourceKind, entryDesc, dirs),
   );
   if (_queue.isNotEmpty) {
     unawaited(_pumpWorker());
@@ -324,6 +359,9 @@ Future<void> _finishImageDecode(
   int width,
   int height,
   Uint8List bytes,
+  String sourceKind,
+  String entryDesc,
+  List<String> dirs,
 ) async {
   ui.Image? img;
   try {
@@ -334,7 +372,14 @@ Future<void> _finishImageDecode(
     } else {
       return;
     }
-  } on Object {
+  } on Object catch (e) {
+    if (DebugLog.enabled) {
+      final ms = DateTime.now().millisecondsSinceEpoch - job.startMs;
+      DebugLog.log(
+        'preview',
+        'game=${job.gameKey} map=${job.map} dirs=[${dirs.take(4).join(',')}] hit=false source=$sourceKind entry=$entryDesc reason=decode_err size=0x0 ms=$ms err=$e',
+      );
+    }
     if (job.gen == _cacheGen) {
       _completeWaiters(job.reqKey, null);
     }
@@ -346,6 +391,14 @@ Future<void> _finishImageDecode(
     return;
   }
   final cached = _putImage(job.reqKey, resolvedKey, img);
+  if (DebugLog.enabled) {
+    final ms = DateTime.now().millisecondsSinceEpoch - job.startMs;
+    final dirStr = dirs.take(4).map((d) => DebugLog.safeVal('dir', d, maxLen: 60)).join(',');
+    DebugLog.log(
+      'preview',
+      'game=${job.gameKey} map=${job.map} dirs=[$dirStr] hit=true source=$sourceKind entry=$entryDesc reason=ok size=${cached.width}x${cached.height} ms=$ms',
+    );
+  }
   _completeWaiters(job.reqKey, cached);
 }
 
@@ -488,6 +541,8 @@ final class _WorkerPayload {
     required this.width,
     required this.height,
     required this.bytes,
+    this.sourceKind = 'loose',
+    this.entryDesc = '',
   });
 
   final String resolvedKey;
@@ -495,6 +550,8 @@ final class _WorkerPayload {
   final int width;
   final int height;
   final Uint8List bytes;
+  final String sourceKind;
+  final String entryDesc;
 }
 
 abstract final class _GamePreviewProvider {
@@ -507,6 +564,7 @@ final class _GameIndexState {
   DateTime? lastRootMissAt;
   _GamePreviewProvider? provider;
   bool hasAssets = false;
+  List<String> resolvedRoots = const <String>[];
 }
 
 /// Entrypoint for the persistent background worker isolate: resolves game roots, caches per-game asset
@@ -556,8 +614,8 @@ void _previewWorkerMain(SendPort replyPort) {
     return out;
   }
 
-  void sendMiss(int reqId, String gameKey, bool hasAssets) {
-    replyPort.send((reqId, gameKey, hasAssets, null, _payloadNone, 0, 0, null));
+  void sendMiss(int reqId, String gameKey, bool hasAssets, {String reason = 'not_found', List<String> dirs = const <String>[]}) {
+    replyPort.send((reqId, gameKey, hasAssets, null, _payloadNone, 0, 0, null, 'miss', 'none', reason, dirs));
   }
 
   cmdPort.listen((Object? msg) {
@@ -567,7 +625,7 @@ void _previewWorkerMain(SendPort replyPort) {
 
     final spec = mapPreviewSpecs[gameKey];
     if (spec == null) {
-      sendMiss(reqId, gameKey, false);
+      sendMiss(reqId, gameKey, false, reason: 'unsupported_game');
       return;
     }
 
@@ -583,20 +641,22 @@ void _previewWorkerMain(SendPort replyPort) {
       state.lastRootMissAt = null;
       state.provider = null;
       state.hasAssets = false;
+      state.resolvedRoots = const <String>[];
     }
 
     if (state.provider == null) {
       final missAt = state.lastRootMissAt;
       if (rootOverride == null && missAt != null && DateTime.now().difference(missAt) < _rootRetryTtl) {
-        sendMiss(reqId, gameKey, false);
+        sendMiss(reqId, gameKey, false, reason: 'root_retry_ttl', dirs: state.resolvedRoots);
         return;
       }
 
       final roots = resolveRoots(spec, candidateDirs, rootOverride);
+      state.resolvedRoots = roots;
       if (roots.isEmpty) {
         state.lastRootMissAt = DateTime.now();
         state.hasAssets = false;
-        sendMiss(reqId, gameKey, false);
+        sendMiss(reqId, gameKey, false, reason: 'no_install_dirs', dirs: roots);
         return;
       }
 
@@ -605,7 +665,7 @@ void _previewWorkerMain(SendPort replyPort) {
         if (built == null || built.isEmpty) {
           state.lastRootMissAt = DateTime.now();
           state.hasAssets = false;
-          sendMiss(reqId, gameKey, false);
+          sendMiss(reqId, gameKey, false, reason: 'no_assets_indexed', dirs: roots);
           return;
         }
         state.provider = built;
@@ -615,14 +675,14 @@ void _previewWorkerMain(SendPort replyPort) {
         state.provider = null;
         state.hasAssets = false;
         state.lastRootMissAt = DateTime.now();
-        sendMiss(reqId, gameKey, false);
+        sendMiss(reqId, gameKey, false, reason: 'index_error', dirs: roots);
         return;
       }
     }
 
     final payload = state.provider!.decode(map);
     if (payload == null) {
-      sendMiss(reqId, gameKey, state.hasAssets);
+      sendMiss(reqId, gameKey, state.hasAssets, reason: 'map_not_in_index', dirs: state.resolvedRoots);
       return;
     }
     final ttd = TransferableTypedData.fromList(<TypedData>[payload.bytes]);
@@ -635,11 +695,15 @@ void _previewWorkerMain(SendPort replyPort) {
       payload.width,
       payload.height,
       ttd,
+      payload.sourceKind,
+      payload.entryDesc.isEmpty ? payload.resolvedKey : payload.entryDesc,
+      'ok',
+      state.resolvedRoots,
     ));
   });
 }
 
-_WorkerPayload _rgbaPayload(String key, DecodedImage img) {
+_WorkerPayload _rgbaPayload(String key, DecodedImage img, {String sourceKind = 'loose', String entryDesc = ''}) {
   final scaled = downsampleRgba(img, maxEdge: _maxPreviewEdge);
   return _WorkerPayload(
     resolvedKey: key,
@@ -647,10 +711,12 @@ _WorkerPayload _rgbaPayload(String key, DecodedImage img) {
     width: scaled.width,
     height: scaled.height,
     bytes: scaled.rgba,
+    sourceKind: sourceKind,
+    entryDesc: entryDesc,
   );
 }
 
-_WorkerPayload? _encodedPayload(String key, Uint8List bytes) {
+_WorkerPayload? _encodedPayload(String key, Uint8List bytes, {String sourceKind = 'loose', String entryDesc = ''}) {
   final dims = encodedImageDimensions(bytes);
   if (dims == null || dims.width > _maxEncodedDim || dims.height > _maxEncodedDim) {
     return null;
@@ -661,6 +727,8 @@ _WorkerPayload? _encodedPayload(String key, Uint8List bytes) {
     width: dims.width,
     height: dims.height,
     bytes: bytes,
+    sourceKind: sourceKind,
+    entryDesc: entryDesc,
   );
 }
 
@@ -848,6 +916,8 @@ final class _VpkVtfProvider implements _GamePreviewProvider {
           return _rgbaPayload(
             candidate,
             DecodedImage(width: vtf.width, height: vtf.height, rgba: vtf.rgba),
+            sourceKind: src.sourceKind,
+            entryDesc: '${src.entryDesc}:$candidate',
           );
         }
       }
@@ -871,7 +941,12 @@ final class _VpkEncodedProvider implements _GamePreviewProvider {
       for (final src in _index.sourcesFor(candidate)) {
         final bytes = src.read();
         if (bytes == null || bytes.isEmpty) continue;
-        final payload = _encodedPayload(candidate, bytes);
+        final payload = _encodedPayload(
+          candidate,
+          bytes,
+          sourceKind: src.sourceKind,
+          entryDesc: '${src.entryDesc}:$candidate',
+        );
         if (payload != null) return payload;
       }
     }
@@ -909,7 +984,12 @@ final class _Cs2PreviewProvider implements _GamePreviewProvider {
         if (bytes == null || bytes.isEmpty) continue;
         final png = src.ext == 'vtex_c' ? extractPngFromVtexC(bytes, maxDimension: _maxEncodedDim) : bytes;
         if (png == null) continue;
-        final payload = _encodedPayload(candidate, png);
+        final payload = _encodedPayload(
+          candidate,
+          png,
+          sourceKind: src.sourceKind,
+          entryDesc: '${src.entryDesc}:$candidate',
+        );
         if (payload != null) return payload;
       }
     }
@@ -932,20 +1012,21 @@ final class _Pk3PreviewProvider implements _GamePreviewProvider {
     for (final (key, src) in _index.candidatesFor(norm)) {
       final bytes = src.read();
       if (bytes == null || bytes.isEmpty) continue;
+      final desc = '${src.entryDesc}:$key';
       switch (src.format) {
         case Pk3AssetFormat.jpg:
         case Pk3AssetFormat.png:
-          final payload = _encodedPayload(key, bytes);
+          final payload = _encodedPayload(key, bytes, sourceKind: src.sourceKind, entryDesc: desc);
           if (payload != null) return payload;
         case Pk3AssetFormat.tga:
           final img = decodeTga(bytes);
-          if (img != null) return _rgbaPayload(key, img);
+          if (img != null) return _rgbaPayload(key, img, sourceKind: src.sourceKind, entryDesc: desc);
         case Pk3AssetFormat.dds:
           final img = decodeDds(bytes);
-          if (img != null) return _rgbaPayload(key, img);
+          if (img != null) return _rgbaPayload(key, img, sourceKind: src.sourceKind, entryDesc: desc);
         case Pk3AssetFormat.iwi:
           final img = decodeIwi(bytes);
-          if (img != null) return _rgbaPayload(key, img);
+          if (img != null) return _rgbaPayload(key, img, sourceKind: src.sourceKind, entryDesc: desc);
       }
     }
     return null;
@@ -966,6 +1047,6 @@ final class _Bf2PreviewProvider implements _GamePreviewProvider {
     if (norm.isEmpty) return null;
     final bytes = _index.readPng(norm);
     if (bytes == null || bytes.isEmpty) return null;
-    return _encodedPayload('bf2/$norm', bytes);
+    return _encodedPayload('bf2/$norm', bytes, sourceKind: 'loose', entryDesc: 'bf2:$norm');
   }
 }

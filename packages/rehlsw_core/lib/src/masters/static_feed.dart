@@ -6,6 +6,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import '../catalog/game_def.dart';
+import '../common/debug_log.dart';
 import '../common/ip.dart' show isOwnNetwork;
 import '../common/json_bounded.dart';
 import '../common/text.dart';
@@ -965,6 +966,17 @@ class StaticFeed {
     bool forceRefresh = false,
     bool Function()? cancelled,
   }) async {
+    final startMs = env.clock.nowMs();
+    void logFeed({required String status, int bytes = 0, bool cached = false, int rows = 0, String err = ''}) {
+      if (!DebugLog.enabled) return;
+      final ms = env.clock.nowMs() - startMs;
+      final errPart = err.isEmpty ? '' : ' err=$err';
+      DebugLog.log(
+        'feed',
+        'fetch game=${d.key} status=$status bytes=$bytes cached=$cached rows=$rows ms=$ms$errPart',
+      );
+    }
+
     if (cancelled?.call() ?? false) {
       lastStop = 'cancelled';
       return null;
@@ -972,6 +984,7 @@ class StaticFeed {
     final url = feedGameUrl(feedUrl, d.key, allowLocal: allowLocal);
     if (url == null) {
       lastStop = 'invalid feed URL';
+      logFeed(status: 'invalid', err: lastStop);
       return null;
     }
     final cacheKey = '$url|${d.key}';
@@ -988,6 +1001,7 @@ class StaticFeed {
         _cache.remove(cacheKey);
         _cache[cacheKey] = cached;
         lastStop = '';
+        logFeed(status: 'fresh', cached: true, rows: cached.rows.length);
         return [for (final r in cached.rows) r.game == d.name ? r : r.copyWith(game: d.name)];
       }
     }
@@ -998,14 +1012,17 @@ class StaticFeed {
         final age = beforeNow.difference(cached.updated);
         if (age <= maxAge && age >= const Duration(hours: -1)) {
           lastStop = '';
+          logFeed(status: 'backoff_cache', cached: true, rows: cached.rows.length);
           return [for (final r in cached.rows) r.game == d.name ? r : r.copyWith(game: d.name)];
         }
       }
       lastStop = 'feed temporarily unavailable';
+      logFeed(status: 'backoff', err: lastStop);
       return null;
     }
     if (_isStaleCoolingDown(url, beforeNowMs)) {
       lastStop = 'feed snapshot is stale';
+      logFeed(status: 'stale_cooldown', err: lastStop);
       return null;
     }
     final headers = <String, String>{
@@ -1023,13 +1040,14 @@ class StaticFeed {
         headers: headers,
         cancelled: cancelled,
       );
-    } on Object {
+    } on Object catch (e) {
       if (cancelled?.call() ?? false) {
         lastStop = 'cancelled';
         return null;
       }
       _recordHostBackoff(host, wallNow().toUtc().millisecondsSinceEpoch, noAnswer: true);
       lastStop = 'no answer';
+      logFeed(status: 'err', err: '$e');
       return null;
     }
     if (wasCancelled || (cancelled?.call() ?? false)) {
@@ -1041,6 +1059,7 @@ class StaticFeed {
     if (ans == null) {
       _recordHostBackoff(host, nowMs, noAnswer: true);
       lastStop = 'no answer';
+      logFeed(status: 'no_answer', err: lastStop);
       return null;
     }
     if (ans.status == 304) {
@@ -1055,6 +1074,7 @@ class StaticFeed {
             _cache[cacheKey] = _CachedFeed(nextTag.isNotEmpty ? nextTag : cached.etag, cached.updated, now, cached.rows);
           }
           lastStop = '';
+          logFeed(status: '304', cached: true, rows: cached.rows.length);
           return [for (final r in cached.rows) r.game == d.name ? r : r.copyWith(game: d.name)];
         }
         if (_keeps(cacheKey, request)) {
@@ -1062,22 +1082,27 @@ class StaticFeed {
           _recordStaleCooldown(url, nowMs);
         }
         lastStop = 'feed snapshot is stale';
+        logFeed(status: '304', err: lastStop);
         return null;
       }
       lastStop = 'unexpected 304';
+      logFeed(status: '304', err: lastStop);
       return null;
     }
     if (ans.status == 404) {
       lastStop = 'not found (404)';
+      logFeed(status: '404', bytes: ans.body.length, err: lastStop);
       return null;
     }
     if (ans.status == 429 || ans.status >= 500) {
       _recordHostBackoff(host, nowMs, retryAfter: ans.headers['retry-after']);
       lastStop = 'HTTP ${ans.status}';
+      logFeed(status: '${ans.status}', bytes: ans.body.length, err: lastStop);
       return null;
     }
     if (ans.status < 200 || ans.status > 299) {
       lastStop = 'HTTP ${ans.status}';
+      logFeed(status: '${ans.status}', bytes: ans.body.length, err: lastStop);
       return null;
     }
     _clearHostBackoff(host);
@@ -1085,10 +1110,12 @@ class StaticFeed {
     final isGzip = _looksGzip(body);
     if (body.isEmpty || body.length > (isGzip ? maxCompressedBytes : maxDecompressedBytes)) {
       lastStop = 'empty or oversized feed';
+      logFeed(status: '${ans.status}', bytes: body.length, err: lastStop);
       return null;
     }
     if (!isGzip && body[0] != 0x7b) {
       lastStop = 'unsupported feed encoding';
+      logFeed(status: '${ans.status}', bytes: body.length, err: lastStop);
       return null;
     }
     final isolateThreshold = isGzip ? staticFeedGzipIsolateThresholdBytes : staticFeedIsolateThresholdBytes;
@@ -1122,11 +1149,13 @@ class StaticFeed {
     }
     if (snap == null) {
       lastStop = stop;
+      logFeed(status: '${ans.status}', bytes: body.length, err: lastStop);
       return null;
     }
     if (snap.stale) {
       if (request > _clearedAt) _recordStaleCooldown(url, nowMs);
       lastStop = 'feed snapshot is stale';
+      logFeed(status: '${ans.status}', bytes: body.length, err: lastStop);
       return null;
     }
     _clearStaleCooldown(url);
@@ -1139,19 +1168,29 @@ class StaticFeed {
       _cache[cacheKey] = _CachedFeed(etag, snap.updated, now, snap.rows);
     }
     lastStop = '';
+    logFeed(status: '${ans.status}', bytes: body.length, cached: false, rows: snap.rows.length);
     return List.of(snap.rows);
   }
 
   /// Fetches `<feedUrl>/banlist.tsv.gz` with ETag/304 caching and bounded gunzip, returning raw BanList v2 or v3 TSV text or null.
   Future<String?> fetchBanList(String feedUrl) async {
+    final startMs = env.clock.nowMs();
+    void logBan({required String status, int bytes = 0, bool cached = false, String err = ''}) {
+      if (!DebugLog.enabled) return;
+      final errPart = err.isEmpty ? '' : ' err=$err';
+      DebugLog.log('feed', 'banlist status=$status bytes=$bytes cached=$cached ms=${env.clock.nowMs() - startMs}$errPart');
+    }
+
     final url = feedBanListUrl(feedUrl, allowLocal: allowLocal);
     if (url == null) {
       lastStop = 'invalid feed URL';
+      logBan(status: 'invalid', err: lastStop);
       return null;
     }
     final host = _hostKey(url);
     if (_isHostBackedOff(host, wallNow().toUtc().millisecondsSinceEpoch)) {
       lastStop = 'feed temporarily unavailable';
+      logBan(status: 'backoff', err: lastStop);
       return null;
     }
     final cached = _banCache[url];
@@ -1168,16 +1207,18 @@ class StaticFeed {
         timeoutMs: timeoutMs,
         headers: headers,
       );
-    } on Object {
+    } on Object catch (e) {
       // in a browser the ban list never stops the game lists of the same host
       if (!transportUnpacks) _recordHostBackoff(host, wallNow().toUtc().millisecondsSinceEpoch);
       lastStop = 'no answer';
+      logBan(status: 'err', err: '$e');
       return null;
     }
     final nowMs = wallNow().toUtc().millisecondsSinceEpoch;
     if (ans == null) {
       if (!transportUnpacks) _recordHostBackoff(host, nowMs);
       lastStop = 'no answer';
+      logBan(status: 'no_answer', err: lastStop);
       return null;
     }
     if (ans.status == 304) {
@@ -1188,22 +1229,27 @@ class StaticFeed {
           _banCache[url] = _CachedBanList(nextTag, cached.text);
         }
         lastStop = '';
+        logBan(status: '304', cached: true);
         return cached.text;
       }
       lastStop = 'unexpected 304';
+      logBan(status: '304', err: lastStop);
       return null;
     }
     if (ans.status == 404) {
       lastStop = 'not found (404)';
+      logBan(status: '404', bytes: ans.body.length, err: lastStop);
       return null;
     }
     if (ans.status == 429 || ans.status >= 500) {
       _recordHostBackoff(host, nowMs, retryAfter: ans.headers['retry-after']);
       lastStop = 'HTTP ${ans.status}';
+      logBan(status: '${ans.status}', bytes: ans.body.length, err: lastStop);
       return null;
     }
     if (ans.status < 200 || ans.status > 299) {
       lastStop = 'HTTP ${ans.status}';
+      logBan(status: '${ans.status}', bytes: ans.body.length, err: lastStop);
       return null;
     }
     _clearHostBackoff(host);
@@ -1211,6 +1257,7 @@ class StaticFeed {
     final isGzip = _looksGzip(body);
     if (body.isEmpty || body.length > (isGzip ? staticFeedBanListMaxCompressedBytes : staticFeedBanListMaxDecompressedBytes)) {
       lastStop = 'empty or oversized banlist';
+      logBan(status: '${ans.status}', bytes: body.length, err: lastStop);
       return null;
     }
     final Uint8List rawBytes;
@@ -1218,6 +1265,7 @@ class StaticFeed {
       final unpacked = boundedGunzip(body, maxBytes: staticFeedBanListMaxDecompressedBytes);
       if (unpacked == null) {
         lastStop = 'invalid or oversized gzip payload';
+        logBan(status: '${ans.status}', bytes: body.length, err: lastStop);
         return null;
       }
       rawBytes = unpacked;
@@ -1232,6 +1280,7 @@ class StaticFeed {
     final firstLine = (nl < 0 ? text : text.substring(0, nl)).trimRight();
     if (firstLine != banListVersion && firstLine != banListV3Version) {
       lastStop = 'invalid banlist header';
+      logBan(status: '${ans.status}', bytes: body.length, err: lastStop);
       return null;
     }
     final etag = (ans.headers['etag'] ?? '').trim();
@@ -1242,6 +1291,7 @@ class StaticFeed {
       _banCache[url] = _CachedBanList(etag, text);
     }
     lastStop = '';
+    logBan(status: '${ans.status}', bytes: body.length, cached: false);
     return text;
   }
 
@@ -1252,9 +1302,17 @@ class StaticFeed {
     bool forceRefresh = false,
     bool includeWebGames = false,
   }) async {
+    final startMs = env.clock.nowMs();
+    void logIdx({required String status, int bytes = 0, bool cached = false, int games = 0, String err = ''}) {
+      if (!DebugLog.enabled) return;
+      final errPart = err.isEmpty ? '' : ' err=$err';
+      DebugLog.log('feed', 'index status=$status bytes=$bytes cached=$cached games=$games ms=${env.clock.nowMs() - startMs}$errPart');
+    }
+
     final url = feedIndexUrl(feedUrl, allowLocal: allowLocal);
     if (url == null) {
       lastStop = 'invalid feed URL';
+      logIdx(status: 'invalid', err: lastStop);
       return null;
     }
     final cached = _indexCache[url];
@@ -1266,16 +1324,21 @@ class StaticFeed {
         _indexCache.remove(url);
         _indexCache[url] = cached;
         lastStop = '';
-        return cached.keys(includeWebGames: includeWebGames);
+        final out = cached.keys(includeWebGames: includeWebGames);
+        logIdx(status: 'fresh', cached: true, games: out.length);
+        return out;
       }
     }
     final host = _hostKey(url);
     if (_isHostBackedOff(host, beforeNowMs)) {
       if (transportUnpacks && cached != null) {
         lastStop = '';
-        return cached.keys(includeWebGames: includeWebGames);
+        final out = cached.keys(includeWebGames: includeWebGames);
+        logIdx(status: 'backoff_cache', cached: true, games: out.length);
+        return out;
       }
       lastStop = 'feed temporarily unavailable';
+      logIdx(status: 'backoff', err: lastStop);
       return null;
     }
     final headers = <String, String>{
@@ -1291,10 +1354,11 @@ class StaticFeed {
         timeoutMs: timeoutMs,
         headers: headers,
       );
-    } on Object {
+    } on Object catch (e) {
       // In a browser a failed index check never blocks game feeds on the same host.
       if (!transportUnpacks) _recordHostBackoff(host, wallNow().toUtc().millisecondsSinceEpoch);
       lastStop = 'no answer';
+      logIdx(status: 'err', err: '$e');
       return null;
     }
     final now = wallNow().toUtc();
@@ -1302,6 +1366,7 @@ class StaticFeed {
     if (ans == null) {
       if (!transportUnpacks) _recordHostBackoff(host, nowMs);
       lastStop = 'no answer';
+      logIdx(status: 'no_answer', err: lastStop);
       return null;
     }
     if (ans.status == 304) {
@@ -1318,22 +1383,28 @@ class StaticFeed {
           );
         }
         lastStop = '';
-        return cached.keys(includeWebGames: includeWebGames);
+        final out = cached.keys(includeWebGames: includeWebGames);
+        logIdx(status: '304', cached: true, games: out.length);
+        return out;
       }
       lastStop = 'unexpected 304';
+      logIdx(status: '304', err: lastStop);
       return null;
     }
     if (ans.status == 404) {
       lastStop = 'not found (404)';
+      logIdx(status: '404', bytes: ans.body.length, err: lastStop);
       return null;
     }
     if (ans.status == 429 || ans.status >= 500) {
       _recordHostBackoff(host, nowMs, retryAfter: ans.headers['retry-after']);
       lastStop = 'HTTP ${ans.status}';
+      logIdx(status: '${ans.status}', bytes: ans.body.length, err: lastStop);
       return null;
     }
     if (ans.status < 200 || ans.status > 299) {
       lastStop = 'HTTP ${ans.status}';
+      logIdx(status: '${ans.status}', bytes: ans.body.length, err: lastStop);
       return null;
     }
     _clearHostBackoff(host);
@@ -1341,6 +1412,7 @@ class StaticFeed {
     final isGzip = _looksGzip(body);
     if (body.isEmpty || body.length > (isGzip ? staticFeedIndexMaxCompressedBytes : staticFeedIndexMaxDecompressedBytes)) {
       lastStop = 'empty or oversized index';
+      logIdx(status: '${ans.status}', bytes: body.length, err: lastStop);
       return null;
     }
     final Uint8List rawBytes;
@@ -1348,12 +1420,14 @@ class StaticFeed {
       final unpacked = boundedGunzip(body, maxBytes: staticFeedIndexMaxDecompressedBytes);
       if (unpacked == null) {
         lastStop = 'invalid or oversized gzip payload';
+        logIdx(status: '${ans.status}', bytes: body.length, err: lastStop);
         return null;
       }
       rawBytes = unpacked;
     } else {
       if (body[0] != 0x7b) {
         lastStop = 'unsupported index encoding';
+        logIdx(status: '${ans.status}', bytes: body.length, err: lastStop);
         return null;
       }
       rawBytes = body;
@@ -1361,6 +1435,7 @@ class StaticFeed {
     final doc = boundedJsonBytes(rawBytes, maxBytes: staticFeedIndexMaxDecompressedBytes, maxDepth: 12);
     if (doc is! Map || doc['v'] != staticFeedSchemaVersion || doc['games'] is! Map) {
       lastStop = 'invalid index JSON';
+      logIdx(status: '${ans.status}', bytes: body.length, err: lastStop);
       return null;
     }
     Set<String> extractKeys(Object? rawMap) {
@@ -1386,6 +1461,8 @@ class StaticFeed {
       _indexCache[url] = entry;
     }
     lastStop = '';
-    return entry.keys(includeWebGames: includeWebGames);
+    final out = entry.keys(includeWebGames: includeWebGames);
+    logIdx(status: '${ans.status}', bytes: body.length, cached: false, games: out.length);
+    return out;
   }
 }

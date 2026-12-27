@@ -6,7 +6,7 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:rehlsw_core/rehlsw_core.dart'
-    show Q3Text, ServerRecord, TextSafe, detailMapName, formatWonBaseVersion, l4d2MapInfo, rehldsWonTooltip, rowDim;
+    show DebugLog, Q3Text, ServerRecord, TextSafe, detailMapName, formatWonBaseVersion, l4d2MapInfo, rehldsWonTooltip, rowDim;
 
 import '../../core/geo_service.dart';
 import '../../core/host_caps.dart';
@@ -1037,6 +1037,7 @@ class ServerListController extends ChangeNotifier {
     if (_pendingScrollSelected) {
       return;
     }
+    final prevFirst = firstRow;
     final a = _anchor;
     if (sorted) {
       final sel = model.selected;
@@ -1048,6 +1049,12 @@ class ServerListController extends ChangeNotifier {
         firstRow = math.max(0, i - _anchorOffset);
       } else {
         firstRow = _firstRowFor(i);
+      }
+      if (DebugLog.enabled && firstRow != prevFirst) {
+        DebugLog.log(
+          'ui',
+          'reanchor game=${model.debugGameKey} first=$prevFirst->$firstRow anchor=${(sel ?? a)?.key ?? 'none'} reason=sort',
+        );
       }
       return;
     }
@@ -1066,6 +1073,12 @@ class ServerListController extends ChangeNotifier {
     }
     if (i >= 0) {
       firstRow = math.max(0, i - _anchorOffset);
+      if (DebugLog.enabled && firstRow != prevFirst) {
+        DebugLog.log(
+          'ui',
+          'reanchor game=${model.debugGameKey} first=$prevFirst->$firstRow anchor=${a.key} reason=anchor',
+        );
+      }
     }
   }
 

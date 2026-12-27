@@ -1,5 +1,6 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/painting.dart' show Offset, Size;
+import 'package:rehlsw_core/rehlsw_core.dart' show DebugLog;
 import 'package:rehlsw_platform/pure.dart' as plat;
 
 import '../theme/classic_skins.g.dart';
@@ -21,10 +22,10 @@ class UiSettings extends ChangeNotifier {
 
   /// `ui.density` (13 S75): the size preset (compact, default, large; an old `design` is compact).
   plat.SizePreset get preset => plat.SizePreset.of(settings.get('ui.density'));
-  void setPreset(plat.SizePreset p) => _set(() => settings.set('ui.density', p.name));
+  void setPreset(plat.SizePreset p) => _set(() => settings.set('ui.density', p.name), cfgKey: 'ui.density', cfgVal: p.name);
 
   /// The language (13 S65d): saved with the batch like every choice that shows at once.
-  void setLanguage(String key) => _set(() => settings.language = key);
+  void setLanguage(String key) => _set(() => settings.language = key, cfgKey: 'language', cfgVal: key);
 
   /// `ZoomStep` within the range of the text font (S31, S34).
   int get textStep => settings.chatFont.clampStep(settings.zoomStep);
@@ -56,7 +57,7 @@ class UiSettings extends ChangeNotifier {
     if (opacity == next && settings.get('ui.opacity') == '$next') {
       return;
     }
-    _set(() => settings.set('ui.opacity', '$next'));
+    _set(() => settings.set('ui.opacity', '$next'), cfgKey: 'ui.opacity', cfgVal: '$next');
   }
 
   bool _composited = true;
@@ -408,54 +409,74 @@ class UiSettings extends ChangeNotifier {
   RehlswColors? _customOverrideColors;
 
   /// Choosing a skin keeps a shared curated, user, or custom editor theme when supported, otherwise selects its default theme (S23, S28).
-  void setSkin(String s) => _set(() {
+  void setSkin(String s) {
     final resolved = plat.Skins.byName(s)?.name ?? plat.Skins.defaultSkin;
+    if (DebugLog.enabled && plat.Skins.byName(s) == null && s.isNotEmpty) {
+      DebugLog.logOnce('asset:skin:$s', 'asset', 'miss kind=skin key=$s fallback=$resolved');
+    }
     final cur = theme;
     final kept = cur == custom ? customScheme : null;
     final keepCustom = kept != null;
     final nextTheme = (TrackerSchemeRegistry.hasUserScheme(cur) || keepCustom) ? cur : plat.Skins.themeOnSkinChange(resolved, cur);
-    // 13 S28c: a kept Custom scheme that comes from another skin takes the subtle borders of reHLSW
-    if (kept != null && resolved == colourSkin && skin != colourSkin && kept.borderStyle != TrackerBorderStyle.subtle) {
-      settings.set('ui.theme.custom', kept.copyWith(name: custom, borderStyle: TrackerBorderStyle.subtle).toYaml());
-    }
-    settings
-      ..set('ui.skin', resolved)
-      ..set('ui.theme', nextTheme);
-    if (plat.Skins.isCurated(nextTheme) || TrackerSchemeRegistry.hasUserScheme(nextTheme)) {
-      settings.set('ui.colour.base', nextTheme);
-    }
-  });
+    _set(
+      () {
+        // 13 S28c: a kept Custom scheme that comes from another skin takes the subtle borders of reHLSW
+        if (kept != null && resolved == colourSkin && skin != colourSkin && kept.borderStyle != TrackerBorderStyle.subtle) {
+          settings.set('ui.theme.custom', kept.copyWith(name: custom, borderStyle: TrackerBorderStyle.subtle).toYaml());
+        }
+        settings
+          ..set('ui.skin', resolved)
+          ..set('ui.theme', nextTheme);
+        if (plat.Skins.isCurated(nextTheme) || TrackerSchemeRegistry.hasUserScheme(nextTheme)) {
+          settings.set('ui.colour.base', nextTheme);
+        }
+      },
+      cfgKey: 'ui.skin',
+      cfgVal: '$resolved/$nextTheme',
+    );
+  }
 
   /// Choosing another theme of the active skin applies live (S23, S28); a reHLSW preset also becomes the base (S80).
-  void setTheme(String t) => _set(() {
-    final s = plat.Skins.byName(skin);
-    if (s == null || !themeNames.contains(t)) {
-      return;
-    }
-    if (t != custom) {
-      settings.set('ui.colour.base', t);
-    }
-    settings
-      ..set('ui.skin', s.name)
-      ..set('ui.theme', t);
-  });
+  void setTheme(String t) => _set(
+    () {
+      final s = plat.Skins.byName(skin);
+      if (s == null || !themeNames.contains(t)) {
+        if (DebugLog.enabled && t.isNotEmpty) {
+          DebugLog.logOnce('asset:skin:theme:$t', 'asset', 'miss kind=skin key=$t skin=$skin');
+        }
+        return;
+      }
+      if (t != custom) {
+        settings.set('ui.colour.base', t);
+      }
+      settings
+        ..set('ui.skin', s.name)
+        ..set('ui.theme', t);
+    },
+    cfgKey: 'ui.theme',
+    cfgVal: t,
+  );
 
   /// Bright or Dark of the active skin when it has both (13 S93), else of reHLSW.
-  void setBright(bool v) => _set(() {
-    if (oneWindow) {
-      // reHLSW Retro keeps its skin (S100v)
+  void setBright(bool v) => _set(
+    () {
+      if (oneWindow) {
+        // reHLSW Retro keeps its skin (S100v)
+        settings
+          ..set('ui.skin', skin)
+          ..set('ui.theme', v ? plat.Skins.retroBright : plat.Skins.retroDark);
+        return;
+      }
+      final s = plat.Skins.byName(skin);
+      final t = '${s?.name} ${v ? 'Bright' : 'Dark'}';
+      final keep = s != null && s.themes.contains(t);
       settings
-        ..set('ui.skin', skin)
-        ..set('ui.theme', v ? plat.Skins.retroBright : plat.Skins.retroDark);
-      return;
-    }
-    final s = plat.Skins.byName(skin);
-    final t = '${s?.name} ${v ? 'Bright' : 'Dark'}';
-    final keep = s != null && s.themes.contains(t);
-    settings
-      ..set('ui.skin', keep ? s.name : 'reHLSW')
-      ..set('ui.theme', keep ? t : (v ? 'reHLSW Bright' : 'reHLSW Dark'));
-  });
+        ..set('ui.skin', keep ? s.name : 'reHLSW')
+        ..set('ui.theme', keep ? t : (v ? 'reHLSW Bright' : 'reHLSW Dark'));
+    },
+    cfgKey: 'ui.bright',
+    cfgVal: '$v',
+  );
 
   /// Smooth Window Rendering (`ui.smooth`): GNOME 50 style pop-in animation for newly opened windows and dialogs.
   bool get smoothWindows => settings.getBool('ui.smooth', false);
@@ -503,10 +524,14 @@ class UiSettings extends ChangeNotifier {
 
   /// Windows "Show animations" is off (13 S56b): no pop in, whatever `ui.smooth` says. Set once at start.
   static bool reduceMotion = false;
-  void setSmoothWindows(bool v) => _set(() => settings.setBool('ui.smooth', v));
+  void setSmoothWindows(bool v) => _set(() => settings.setBool('ui.smooth', v), cfgKey: 'ui.smooth', cfgVal: '$v');
 
-  void stepText(int delta) => _set(() => settings.zoomStep = settings.chatFont.clampStep(textStep + delta));
-  void resetText() => _set(() => settings.zoomStep = 0);
+  void stepText(int delta) {
+    final next = settings.chatFont.clampStep(textStep + delta);
+    _set(() => settings.zoomStep = next, cfgKey: 'ui.zoomStep', cfgVal: '$next');
+  }
+
+  void resetText() => _set(() => settings.zoomStep = 0, cfgKey: 'ui.zoomStep', cfgVal: '0');
 
   double? _num(String key, double min, double max) {
     final v = double.tryParse(settings.get(key));
@@ -525,9 +550,9 @@ class UiSettings extends ChangeNotifier {
   bool get sidebar => settings.getBool('srv.sidebar', true);
   bool get filters => settings.getBool('srv.filters', true);
   bool get info => settings.getBool('srv.info', hostHasDesktop || _serverChosen);
-  void setSidebar(bool v) => _set(() => settings.setBool('srv.sidebar', v));
-  void setFilters(bool v) => _set(() => settings.setBool('srv.filters', v));
-  void setInfo(bool v) => _set(() => settings.setBool('srv.info', v));
+  void setSidebar(bool v) => _set(() => settings.setBool('srv.sidebar', v), cfgKey: 'srv.sidebar', cfgVal: '$v');
+  void setFilters(bool v) => _set(() => settings.setBool('srv.filters', v), cfgKey: 'srv.filters', cfgVal: '$v');
+  void setInfo(bool v) => _set(() => settings.setBool('srv.info', v), cfgKey: 'srv.info', cfgVal: '$v');
 
   /// In a browser the Preview band stays closed until a server is chosen, so the list has the room. Once the user opened
   /// or closed it, only that counts.
@@ -547,7 +572,7 @@ class UiSettings extends ChangeNotifier {
   /// Rcon band shown (`srv.rcon`) and its dragged height (`srv.rconH`).
   bool get rcon => settings.getBool('srv.rcon', false);
   double? get rconHeight => _num('srv.rconH', 40, 2000);
-  void setRcon(bool v) => _set(() => settings.setBool('srv.rcon', v));
+  void setRcon(bool v) => _set(() => settings.setBool('srv.rcon', v), cfgKey: 'srv.rcon', cfgVal: '$v');
   void setRconHeight(double h) => _set(() => settings.set('srv.rconH', h.toStringAsFixed(0)));
 
   /// The Games window's AVAILABLE GAMES group folded (`games.availableClosed`), every look.
@@ -775,8 +800,11 @@ class UiSettings extends ChangeNotifier {
     notifyListeners();
   }
 
-  void _set(VoidCallback change) {
+  void _set(VoidCallback change, {String? cfgKey, String? cfgVal}) {
     change();
+    if (DebugLog.enabled && cfgKey != null) {
+      DebugLog.log('cfg', 'set key=$cfgKey val=${DebugLog.safeVal(cfgKey, cfgVal ?? '')}');
+    }
     notifyListeners();
     _save();
   }

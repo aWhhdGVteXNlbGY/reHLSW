@@ -473,6 +473,7 @@ class AppLibrary {
   SaveWatchFs? saveWatch;
 
   static AppLibrary load(Catalog c, String userDir, String shipped) {
+    final sw = DebugLog.enabled ? (Stopwatch()..start()) : null;
     final watch = SaveWatchFs(const IoLibFs());
     final lib = Library(watch, userDir)..load();
     List<ClientManifest> readClients() {
@@ -494,7 +495,8 @@ class AppLibrary {
     } on FileSystemException {
       // no runtimes known
     }
-    return AppLibrary(
+    final repaired = DebugLog.enabled ? <String>[] : null;
+    final appLib = AppLibrary(
         c,
         lib,
         clients: clients,
@@ -503,9 +505,16 @@ class AppLibrary {
         redist: redist,
       )
       ..saveWatch = watch
-      ..repairEntries()
+      ..repairEntries(repairedLog: repaired)
       ..scheduleSyncInstalledMods()
       ..scheduleDetectVersions();
+    if (DebugLog.enabled && sw != null) {
+      DebugLog.log(
+        'lib',
+        'load count=${lib.entries.length} repaired=[${(repaired ?? const <String>[]).join(',')}] ms=${sw.elapsedMilliseconds}',
+      );
+    }
+    return appLib;
   }
 
   bool _syncingMods = false;
@@ -917,40 +926,66 @@ class AppLibrary {
   /// 08 G12a: the same search in steps of at most 8 ms with the event loop served between them; a second call while
   /// one runs gets the running one's result. If a startup rescan is running when the user triggers a manual scan,
   /// waits for the startup scan and then runs the manual scan.
-  Future<int> findInstalledAsync({bool respectDismissed = false}) {
+  Future<int> findInstalledAsync({bool respectDismissed = false, String reason = 'manual'}) {
     final active = _finding;
     if (active != null) {
       if (!respectDismissed && _findingRespectedDismissed) {
-        return active.then((_) => findInstalledAsync(respectDismissed: false));
+        return active.then((_) => findInstalledAsync(respectDismissed: false, reason: reason));
       }
       return active;
     }
     _findingRespectedDismissed = respectDismissed;
-    return _finding = _findAsync(respectDismissed: respectDismissed).whenComplete(() {
+    return _finding = _findAsync(respectDismissed: respectDismissed, reason: reason).whenComplete(() {
       _finding = null;
       _findingRespectedDismissed = false;
     });
   }
 
-  Future<int> _findAsync({required bool respectDismissed}) async {
+  Future<int> _findAsync({required bool respectDismissed, required String reason}) async {
+    final totalSw = DebugLog.enabled ? (Stopwatch()..start()) : null;
     final found = _FoundCount();
+    final addedNames = DebugLog.enabled ? <String>[] : null;
+    final skipped = <int>[0];
     final clock = Stopwatch()..start();
-    for (final _ in _findSteps(found, respectDismissed: respectDismissed)) {
+    for (final _ in _findSteps(found, respectDismissed: respectDismissed, addedNames: addedNames, skippedDismissed: skipped)) {
       if (clock.elapsedMilliseconds >= 6) {
         await Future<void>.delayed(const Duration(milliseconds: 4));
         clock.reset();
       }
     }
+    if (DebugLog.enabled && totalSw != null) {
+      final names = addedNames ?? const <String>[];
+      final shown = names.length <= 12 ? names.join(',') : '${names.take(12).join(',')},+${names.length - 12}';
+      DebugLog.log(
+        'lib',
+        'scan reason=$reason added=[$shown] count=${found.n} skippedDismissed=${skipped[0]} ms=${totalSw.elapsedMilliseconds}',
+      );
+    }
     return found.n;
   }
 
-  Iterable<void> _findSteps(_FoundCount found, {required bool respectDismissed}) sync* {
+  Iterable<void> _findSteps(
+    _FoundCount found, {
+    required bool respectDismissed,
+    List<String>? addedNames,
+    List<int>? skippedDismissed,
+  }) sync* {
+    void noteAdded(String name) {
+      if (addedNames != null && name.isNotEmpty) addedNames.add(name);
+    }
+    void noteSkipped() {
+      if (skippedDismissed != null) skippedDismissed[0]++;
+    }
     yield null;
     final clearedDismissed = !respectDismissed && lib.dismissed.isNotEmpty;
     if (clearedDismissed) {
       lib.clearDismissed();
     }
-    found.n += _syncInstalledMods(respectDismissed: respectDismissed, saveAndTouch: false);
+    final syncedMods = _syncInstalledMods(respectDismissed: respectDismissed, saveAndTouch: false);
+    if (syncedMods > 0) {
+      found.n += syncedMods;
+      noteAdded('mods:$syncedMods');
+    }
     final finder = GameFinder(catalog, fs, registry: registry, versions: versions);
     final exes = [for (final e in lib.entries) e.exePath];
     for (final f in finder.findNewSteps(exes)) {
@@ -959,11 +994,13 @@ class AppLibrary {
         continue;
       }
       if (respectDismissed && lib.isDismissedExe(f.exe)) {
+        noteSkipped();
         continue;
       }
       lib.undismissExe(f.exe);
       clearDismissedModsForExe(f.exe);
       lib.entries.addAll(_entriesFor(finder, f.def, f.exe, title: finder.foundTitle(f)));
+      noteAdded(f.def.key);
       found.n++;
     }
     try {
@@ -981,11 +1018,13 @@ class AppLibrary {
           hlExe = fs.exists(hlWin) ? hlWin : (fs.exists(hlLin) ? hlLin : '');
           if (hl != null && hlExe.isNotEmpty && !lib.hasProgram(hlExe)) {
             if (respectDismissed && (lib.isDismissedSteam(app.id) || lib.isDismissedExe(hlExe))) {
+              noteSkipped();
               if (app.id == 70) continue;
             } else {
               lib.undismissExe(hlExe);
               clearDismissedModsForExe(hlExe);
               lib.entries.addAll(_entriesFor(finder, hl, hlExe));
+              noteAdded(hl.key);
               found.n++;
               if (app.id == 70) continue;
             }
@@ -997,6 +1036,7 @@ class AppLibrary {
             continue;
           }
           if (respectDismissed && hlExe.isNotEmpty && (lib.isDismissedExe(hlExe) || _isModDismissed(pnorm(hlExe), goldMod))) {
+            noteSkipped();
             continue;
           }
         }
@@ -1008,12 +1048,17 @@ class AppLibrary {
           continue;
         }
         if (respectDismissed && lib.isDismissedSteam(app.id)) {
+          noteSkipped();
           continue;
         }
         if (d.steamExe != null && d.steamExe!.isNotEmpty) {
           final mpExe = steam.appExecutable(app, d.steamExe!);
           if (mpExe != null) {
-            if (lib.hasProgram(mpExe) || (respectDismissed && lib.isDismissedExe(mpExe))) {
+            if (lib.hasProgram(mpExe)) {
+              continue;
+            }
+            if (respectDismissed && lib.isDismissedExe(mpExe)) {
+              noteSkipped();
               continue;
             }
             lib.undismissExe(mpExe);
@@ -1030,6 +1075,7 @@ class AppLibrary {
                 ..joinLauncher = ''
                 ..launchOptions = _templates.defaultOptions(d),
             );
+            noteAdded(d.key);
             found.n++;
             continue;
           }
@@ -1039,7 +1085,11 @@ class AppLibrary {
               steam.appExecutable(app, 'gmod.exe') ??
               steam.appExecutable(app, 'hl2.exe');
           if (gmodExe != null) {
-            if (lib.hasProgram(gmodExe) || (respectDismissed && lib.isDismissedExe(gmodExe))) {
+            if (lib.hasProgram(gmodExe)) {
+              continue;
+            }
+            if (respectDismissed && lib.isDismissedExe(gmodExe)) {
+              noteSkipped();
               continue;
             }
             lib.undismissExe(gmodExe);
@@ -1053,6 +1103,7 @@ class AppLibrary {
                 ..steamAppId = app.id
                 ..launchOptions = _templates.defaultOptions(d),
             );
+            noteAdded(d.key);
             found.n++;
             continue;
           }
@@ -1063,6 +1114,7 @@ class AppLibrary {
             ..gameKey = d.key
             ..steamAppId = app.id,
         );
+        noteAdded(d.key);
         found.n++;
       }
     } on Object {
@@ -1089,12 +1141,16 @@ class AppLibrary {
             final rawExe = pjoin(folder, file);
             final exe = rawExe.contains('~') ? fs.realPath(rawExe) : rawExe;
             if (lib.hasProgram(exe)) continue;
-            if (respectDismissed && lib.isDismissedExe(exe)) continue;
+            if (respectDismissed && lib.isDismissedExe(exe)) {
+              noteSkipped();
+              continue;
+            }
             final def = finder.defForExe(exe);
             if (def == null) continue;
             lib.undismissExe(exe);
             clearDismissedModsForExe(exe);
             lib.entries.addAll(_entriesFor(finder, def, exe));
+            noteAdded(def.key);
             found.n++;
           }
         }
@@ -1200,7 +1256,7 @@ class AppLibrary {
 
   /// Entries made before these rules: a hl.exe entry still named like its game gets its version title;
   /// once (marker file in the data folder) every entry without parameters gets its template's defaults.
-  void repairEntries() {
+  void repairEntries({List<String>? repairedLog}) {
     final finder = GameFinder(catalog, fs, registry: registry, versions: versions);
     final marker = pjoin(lib.folder, 'defaults-v1');
     final first = !fs.exists(marker);
@@ -1211,6 +1267,9 @@ class AppLibrary {
     final joinMarker = pjoin(lib.folder, 'join-launcher-v1');
     final joinFirst = !fs.exists(joinMarker);
     var changed = false;
+    void noteRepair(String tag) {
+      if (repairedLog != null && !repairedLog.contains(tag)) repairedLog.add(tag);
+    }
     // Expand Windows 8.3 short paths (e.g. COUNTE~2 -> Counter-Strike) and drop auto-detected duplicates they caused.
     final expandedShortIds = <String>{};
     for (final e in lib.entries) {
@@ -1239,6 +1298,7 @@ class AppLibrary {
       }
     }
     if (expandedShortIds.isNotEmpty) {
+      noteRepair('shortPaths:${expandedShortIds.length}');
       final seen = <String>{};
       final drop = <String>{};
       for (final e in lib.entries) {
@@ -1259,6 +1319,7 @@ class AppLibrary {
         if (e.incomplete && (e.exePath.isEmpty || !fs.exists(e.exePath))) e,
     ];
     if (staleIncomplete.isNotEmpty) {
+      noteRepair('staleIncomplete:${staleIncomplete.length}');
       for (final e in staleIncomplete) {
         lib.entries.remove(e);
         if (e.path.isNotEmpty && fs.dirExists(e.path)) {
@@ -1290,6 +1351,7 @@ class AppLibrary {
         return mod != null && e.exePath.isEmpty && presentSteamMods.contains(mod);
       });
       if (lib.entries.length != before) {
+        noteRepair('dupSteamMods:${before - lib.entries.length}');
         changed = true;
       }
     }
@@ -1463,6 +1525,9 @@ class AppLibrary {
     }
     _pruneDismissedModsForAbsentExes();
     if (changed) {
+      if (repairedLog != null && repairedLog.isEmpty) {
+        repairedLog.add('entries');
+      }
       _invalidateDerived();
       lib.save();
     }

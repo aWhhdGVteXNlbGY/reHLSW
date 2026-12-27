@@ -99,6 +99,16 @@ abstract class UdpLink {
   void close();
 }
 
+/// Optional [UdpLink] capability exposing the OS-assigned local ephemeral UDP port.
+abstract class LocalPortUdp {
+  int get localPort;
+}
+
+/// Optional [UdpLink] capability exposing cumulative [WireGate] wait time in milliseconds.
+abstract class GatedUdpMetrics {
+  int get gateWaitMs;
+}
+
 abstract class TcpLink {
   Future<void> write(List<int> b);
 

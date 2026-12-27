@@ -611,17 +611,32 @@ abstract class _ServersModelBase extends ChangeNotifier {
     }
   }
 
+  /// Diagnostic game key for `--debug-log` lines (`counterstrike16`, `all`, etc.).
+  String get debugGameKey {
+    final real = realOf(game).$1;
+    if (real.isEmpty) return 'all';
+    return catalog.byName(real)?.key ?? real;
+  }
+
   /// Updates OS window lifecycle state (hidden/paused/inactive/resumed) for background refresh pausing.
-  void setAppLifecycle({required bool hidden, required bool inactive}) {
+  void setAppLifecycle({required bool hidden, required bool inactive, String stateName = ''}) {
     if (_disposed) {
       return;
     }
+    final prevHidden = _appHidden;
+    final prevPaused = isTrafficPaused;
     if (hidden) {
       _unfocusPauseTimer?.cancel();
       _unfocusPauseTimer = null;
       if (!_appHidden) {
         _appHidden = true;
         _cancelViewportRefresh();
+      }
+      if (DebugLog.enabled && (!prevHidden || prevPaused != isTrafficPaused)) {
+        DebugLog.log(
+          'app',
+          'lifecycle state=${stateName.isNotEmpty ? stateName : 'hidden'} trafficPaused=$isTrafficPaused viewportPaused=$isViewportRefreshPaused',
+        );
       }
       return;
     }
@@ -635,7 +650,16 @@ abstract class _ServersModelBase extends ChangeNotifier {
           }
           _unfocusedPaused = true;
           _cancelViewportRefresh();
+          if (DebugLog.enabled) {
+            DebugLog.log('app', 'lifecycle state=unfocused_timeout trafficPaused=$isTrafficPaused viewportPaused=$isViewportRefreshPaused');
+          }
         });
+      }
+      if (DebugLog.enabled && prevHidden) {
+        DebugLog.log(
+          'app',
+          'lifecycle state=${stateName.isNotEmpty ? stateName : 'inactive'} trafficPaused=$isTrafficPaused viewportPaused=$isViewportRefreshPaused',
+        );
       }
       return;
     }
@@ -647,9 +671,15 @@ abstract class _ServersModelBase extends ChangeNotifier {
     if (_minimizedNoTraffic) {
       setMinimizedNoTraffic(false);
     }
+    if (DebugLog.enabled && (wasPaused || prevPaused != isTrafficPaused)) {
+      DebugLog.log(
+        'app',
+        'lifecycle state=${stateName.isNotEmpty ? stateName : 'resumed'} trafficPaused=$isTrafficPaused viewportPaused=$isViewportRefreshPaused',
+      );
+    }
     _syncPeriodicViewportTimer();
     if (wasPaused && hostHasQueries && tab == ServersTab.internet && !isViewportRefreshPaused) {
-      unawaited(refreshViewportIfStale());
+      unawaited(refreshViewportIfStale(trigger: 'resume'));
     }
   }
 
@@ -666,7 +696,10 @@ abstract class _ServersModelBase extends ChangeNotifier {
     _scrollViewportTimer = Timer(viewportScrollDebounce, () {
       _scrollViewportTimer = null;
       if (!_disposed && !isViewportRefreshPaused && tab == ServersTab.internet) {
-        unawaited(refreshViewportIfStale());
+        if (DebugLog.enabled) {
+          DebugLog.log('ui', 'viewport game=$debugGameKey first=$_viewportFirst visible=$_viewportVisible');
+        }
+        unawaited(refreshViewportIfStale(trigger: 'scroll'));
       }
     });
   }
@@ -687,7 +720,7 @@ abstract class _ServersModelBase extends ChangeNotifier {
       return;
     }
     if (!isViewportRefreshPaused && tab == ServersTab.internet) {
-      await refreshViewport(periodic: true);
+      await refreshViewport(periodic: true, trigger: 'timer');
     }
     // Fixed-delay: start the next countdown only after the current wave finishes.
     _syncPeriodicViewportTimer();
@@ -807,6 +840,12 @@ abstract class _ServersModelBase extends ChangeNotifier {
       }
       _syncPeriodicViewportTimer();
     }
+    if (DebugLog.enabled) {
+      DebugLog.log(
+        'app',
+        'lifecycle state=${paused ? 'minimized_no_traffic' : 'restored_traffic'} trafficPaused=$isTrafficPaused viewportPaused=$isViewportRefreshPaused',
+      );
+    }
     _changed(view: false);
   }
 
@@ -827,6 +866,12 @@ abstract class _ServersModelBase extends ChangeNotifier {
         _auto ??= Timer.periodic(const Duration(seconds: refreshCheckSeconds), (_) => unawaited(refreshEntries()));
       }
       _syncPeriodicViewportTimer();
+    }
+    if (DebugLog.enabled && wasPlaying != nowPlaying) {
+      DebugLog.log(
+        'app',
+        'lifecycle state=${nowPlaying ? 'playing' : 'stopped_playing'} trafficPaused=$isTrafficPaused viewportPaused=$isViewportRefreshPaused',
+      );
     }
     _changed(view: false);
   }
@@ -1668,7 +1713,15 @@ abstract class _ServersModelBase extends ChangeNotifier {
   }
 
   void _setting(String key, String value) {
+    final prev = settings.ini[key];
     settings.set(key, value);
+    if (DebugLog.enabled &&
+        prev != value &&
+        !key.startsWith('srv.scroll.') &&
+        !key.startsWith('srv.sel.') &&
+        key != 'srv.mru') {
+      DebugLog.log('cfg', 'set key=$key val=${DebugLog.safeVal(key, value)}');
+    }
     _save();
   }
 
@@ -1763,9 +1816,12 @@ abstract class _ServersModelBase extends ChangeNotifier {
       _hydrateAllPendingCache();
     }
     final l = _internet.values.where((g) => g.at != null && g.rows.isNotEmpty).toList()..sort((a, b) => b.at!.compareTo(a.at!));
-    final job = _CacheJob([
-      for (final g in l.take(cacheListsMax)) (g.game, g.at!.toUtc().toIso8601String(), g.leftOut, [for (final r in g.rows) r.rec]),
-    ]);
+    final job = _CacheJob(
+      [
+        for (final g in l.take(cacheListsMax)) (g.game, g.at!.toUtc().toIso8601String(), g.leftOut, [for (final r in g.rows) r.rec]),
+      ],
+      startMono: _mono(),
+    );
     _cacheJob = job;
     if (job.lists.fold<int>(0, (n, x) => n + x.$4.length) <= cacheSlice) {
       // a small file in one go
@@ -1813,6 +1869,13 @@ abstract class _ServersModelBase extends ChangeNotifier {
     retrySaves();
   }
 
+  int _pendingCacheGames = 0;
+  int _pendingCacheRows = 0;
+  Duration? _pendingCacheStartMono;
+  int _inFlightCacheGames = 0;
+  int _inFlightCacheRows = 0;
+  Duration? _inFlightCacheStartMono;
+
   void _cacheStep(_CacheJob job, {bool all = false, bool syncWrite = false}) {
     if (!identical(job, _cacheJob)) {
       return;
@@ -1829,30 +1892,43 @@ abstract class _ServersModelBase extends ChangeNotifier {
       BoundLog.sink?.call('servers.cache.json reached ${_CacheJob.fileMax} bytes: older rows and lists are not kept');
     }
     final bytes = job.out.takeBytes();
+    final gamesCount = job.lists.length;
+    final rowsCount = job.encoded;
+    final startMono = job.startMono;
     if (syncWrite || !writesCacheAway(fs)) {
       _cacheGen++;
       _pendingCacheBytes = null;
       _inFlightCacheBytes = null;
       _writeBytes('servers.cache.json', bytes);
+      if (DebugLog.enabled) {
+        final ms = startMono == null ? 0 : (_mono() - startMono).inMilliseconds;
+        DebugLog.log('cache', 'save games=$gamesCount rows=$rowsCount bytes=${bytes.length} ms=$ms');
+      }
       return;
     }
-    _writeCacheAsync(bytes);
+    _writeCacheAsync(bytes, games: gamesCount, rows: rowsCount, startMono: startMono);
   }
 
-  void _writeCacheAsync(Uint8List bytes) {
+  void _writeCacheAsync(Uint8List bytes, {int games = 0, int rows = 0, Duration? startMono}) {
     if (_held.contains('servers.cache.json')) {
       return;
     }
     if (_cacheWriteInFlight) {
       _pendingCacheBytes = bytes;
+      _pendingCacheGames = games;
+      _pendingCacheRows = rows;
+      _pendingCacheStartMono = startMono;
       return;
     }
-    _startCacheWrite(bytes);
+    _startCacheWrite(bytes, games: games, rows: rows, startMono: startMono);
   }
 
-  void _startCacheWrite(Uint8List bytes) {
+  void _startCacheWrite(Uint8List bytes, {int games = 0, int rows = 0, Duration? startMono}) {
     _cacheWriteInFlight = true;
     _inFlightCacheBytes = bytes;
+    _inFlightCacheGames = games;
+    _inFlightCacheRows = rows;
+    _inFlightCacheStartMono = startMono;
     final done = _cacheWriteDone ??= Completer<void>();
     final seq = ++_cacheWriteSeq;
     final gen = ++_cacheGen;
@@ -1881,12 +1957,22 @@ abstract class _ServersModelBase extends ChangeNotifier {
             }
           }
         }
+        final loggedGames = _inFlightCacheGames;
+        final loggedRows = _inFlightCacheRows;
+        final loggedStart = _inFlightCacheStartMono;
         _cacheWriteInFlight = false;
         _inFlightCacheBytes = null;
+        if (!stale && DebugLog.enabled) {
+          final ms = loggedStart == null ? 0 : (_mono() - loggedStart).inMilliseconds;
+          DebugLog.log('cache', 'save games=$loggedGames rows=$loggedRows bytes=${bytes.length} ms=$ms ok=$ok');
+        }
         final next = _pendingCacheBytes;
+        final nextGames = _pendingCacheGames;
+        final nextRows = _pendingCacheRows;
+        final nextStart = _pendingCacheStartMono;
         _pendingCacheBytes = null;
         if (next != null && !_disposed && !_held.contains('servers.cache.json')) {
-          _startCacheWrite(next);
+          _startCacheWrite(next, games: nextGames, rows: nextRows, startMono: nextStart);
           return;
         }
         if (!stale) {
@@ -1939,14 +2025,24 @@ abstract class _ServersModelBase extends ChangeNotifier {
 
   static const int _isolateCacheSliceMinBytes = 16384;
 
+  Duration? _cacheLoadStartMono;
+
   void _loadCache() {
-    _lastCacheSaveMono = _mono();
+    final startMono = _mono();
+    _cacheLoadStartMono = startMono;
+    _lastCacheSaveMono = startMono;
     final b = _readBytes('servers.cache.json', _CacheJob.fileMax);
     if (b == null || b.isEmpty) {
+      if (DebugLog.enabled) {
+        DebugLog.log('cache', 'load games=0 rows=0 ms=${(_mono() - startMono).inMilliseconds}');
+      }
       return;
     }
     final slices = _splitCacheLists(b);
     if (slices == null || slices.isEmpty) {
+      if (DebugLog.enabled) {
+        DebugLog.log('cache', 'load games=0 rows=0 ms=${(_mono() - startMono).inMilliseconds}');
+      }
       return;
     }
     for (final (rawGame, slice) in slices) {
@@ -1956,11 +2052,24 @@ abstract class _ServersModelBase extends ChangeNotifier {
       }
     }
     if (_pendingCacheSlices.isEmpty) {
+      if (DebugLog.enabled) {
+        DebugLog.log('cache', 'load games=0 rows=0 ms=${(_mono() - startMono).inMilliseconds}');
+      }
       return;
     }
     final active = realOf(_game[ServersTab.internet] ?? '').$1;
     if (active.isNotEmpty) {
       _loadDeferredGame(active);
+    }
+    if (DebugLog.enabled) {
+      var rows = 0;
+      for (final g in _internet.values) {
+        rows += g.rows.length;
+      }
+      DebugLog.log(
+        'cache',
+        'load games=${_internet.length} pending=${_pendingCacheSlices.length} rows=$rows ms=${(_mono() - startMono).inMilliseconds}',
+      );
     }
     if (_pendingCacheSlices.isNotEmpty) {
       _scheduleDeferredCacheLoad();
@@ -2179,9 +2288,18 @@ abstract class _ServersModelBase extends ChangeNotifier {
   }
 
   void _completeDeferredCacheLoad() {
+    final wasScheduled = _deferredCacheScheduled;
     _deferredCacheScheduled = false;
     _deferredCacheTimer?.cancel();
     _deferredCacheTimer = null;
+    if (wasScheduled && !_disposed && DebugLog.enabled) {
+      var rows = 0;
+      for (final g in _internet.values) {
+        rows += g.rows.length;
+      }
+      final ms = _cacheLoadStartMono == null ? 0 : (_mono() - _cacheLoadStartMono!).inMilliseconds;
+      DebugLog.log('cache', 'load_done games=${_internet.length} rows=$rows ms=$ms');
+    }
     final done = _deferredCacheDone;
     _deferredCacheDone = null;
     if (done != null && !done.isCompleted) {
@@ -2226,7 +2344,11 @@ abstract class _ServersModelBase extends ChangeNotifier {
       }
     }
     _geoCountries = null;
+    _viewRebuildReason = 'tab';
     _changed();
+    if (DebugLog.enabled) {
+      DebugLog.log('ui', 'tab tab=${t.label.toLowerCase()} game=$debugGameKey');
+    }
     if (t == ServersTab.internet) {
       _showInternet(realOf(game).$1);
     } else if (t == ServersTab.lists || t == ServersTab.history) {
@@ -2352,6 +2474,7 @@ abstract class _ServersModelBase extends ChangeNotifier {
     if (real == null) {
       return;
     }
+    final sw = DebugLog.enabled ? (Stopwatch()..start()) : null;
     final isMod = name.indexOf(modSep) > 0;
     if (real != game) {
       _viewportGen++;
@@ -2390,7 +2513,21 @@ abstract class _ServersModelBase extends ChangeNotifier {
         _touchInternet(realGame);
       }
     }
+    _viewRebuildReason = 'game';
     _changed();
+    if (DebugLog.enabled && sw != null) {
+      final (catGame, mod) = realOf(real);
+      final d = catalog.byName(catGame);
+      final cachedRows = tab == ServersTab.internet ? (_internet[catGame]?.rows.length ?? 0) : _source.length;
+      final viewRows = view.length;
+      DebugLog.log(
+        'ui',
+        'game name=${catGame.isEmpty ? 'all' : catGame} key=${d?.key ?? 'all'} mod=$mod cachedRows=$cachedRows viewRows=$viewRows loadMs=${sw.elapsedMilliseconds}',
+      );
+      if (tab == ServersTab.internet) {
+        DebugLog.log('ui', 'viewport game=${d?.key ?? 'all'} first=$_viewportFirst visible=$_viewportVisible');
+      }
+    }
     if (tab == ServersTab.internet && real.isNotEmpty) {
       _showInternet(realOf(real).$1);
     }
@@ -3352,7 +3489,7 @@ abstract class _ServersModelBase extends ChangeNotifier {
     }
     final d = catalog.byName(name);
     if (!g.scanning && g.rows.isNotEmpty && supportsViewportRefresh(d)) {
-      unawaited(refreshViewportIfStale());
+      unawaited(refreshViewportIfStale(trigger: 'open'));
       return;
     }
     final since = g.lastAuto ?? g.at;
@@ -3449,6 +3586,7 @@ abstract class _ServersModelBase extends ChangeNotifier {
   bool _sortOnly = false;
   bool _flipOnly = false;
   bool _orderDirty = false;
+  String _viewRebuildReason = 'init';
 
   int _bumpViewEpoch() => _viewEpoch = _nextViewEpoch++;
 
@@ -3572,8 +3710,8 @@ abstract class _ServersModelBase extends ChangeNotifier {
   Future<void> quickRefresh({bool auto = false});
   Future<void> refreshRow(ListRow r, {bool force = false});
   bool supportsViewportRefresh(GameDef? d);
-  Future<void> refreshViewport({bool periodic = false});
-  Future<void> refreshViewportIfStale();
+  Future<void> refreshViewport({bool periodic = false, String trigger = 'manual'});
+  Future<void> refreshViewportIfStale({String trigger = 'open'});
   bool _hasUdpCarrier(GameDef d);
   void stopRefresh();
   Future<void> refreshEntries({bool all = false});
@@ -4067,6 +4205,7 @@ abstract class _ServersModelBase extends ChangeNotifier {
       catalogChanged();
       return;
     }
+    _viewRebuildReason = 'touched';
     _changed();
   }
 
@@ -4126,6 +4265,7 @@ abstract class _ServersModelBase extends ChangeNotifier {
     if (_disposed) {
       return;
     }
+    _viewRebuildReason = 'scan';
     _narrowOnly = false;
     _sortOnly = false;
     _flipOnly = false;
@@ -4277,9 +4417,10 @@ class _WallClock implements Clock {
 /// The rows of a streaming scan waiting for the next flush (05 L0).
 /// One servers.cache.json write in slices: `{"Schema":2,"Lists":[{"Game":..,"At":..,"LeftOut":..,"Rows":[..]},..]}`.
 class _CacheJob {
-  _CacheJob(this.lists);
+  _CacheJob(this.lists, {this.startMono});
 
   final List<(String, String, int, List<ServerRecord>)> lists;
+  final Duration? startMono;
   final BytesBuilder out = BytesBuilder(copy: false);
   int _list = -1, _row = 0;
 

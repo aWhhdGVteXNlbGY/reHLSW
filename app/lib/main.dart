@@ -126,6 +126,11 @@ Future<void> _start(List<String> args, ErrorLog log) async {
   if (debugLogPath != null) {
     debugLog = DebugLogFile(debugLogPath)..attach();
     ShutdownHooks.register(debugLog.close);
+    log.onAdd = (text) {
+      if (DebugLog.enabled) {
+        DebugLog.log('err', text);
+      }
+    };
     final sys = plat.SystemInfo.current;
     DebugLog.log('app', 'start version=$appVersion os=${sys.os}/${sys.arch} log=$debugLogPath');
   }
@@ -610,6 +615,13 @@ Future<void> _start(List<String> args, ErrorLog log) async {
       ),
     );
   }
+  if (DebugLog.enabled) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (DebugLog.enabled) {
+        DebugLog.log('app', 'ready startupMs=${appClock.elapsedMilliseconds}');
+      }
+    });
+  }
   // 01 rule 47: the readable copy of the shipped game files and the usergames templates, off the UI thread.
   if (shot == null) {
     final shippedPath = paths.shipped;
@@ -630,7 +642,7 @@ Future<void> _start(List<String> args, ErrorLog log) async {
   // lightweight rescan on subsequent starts that skips entries the user removed.
   if (env.settings.get('lib.found') != '1') {
     Timer(const Duration(seconds: 1), () async {
-      final n = await library.findInstalledAsync();
+      final n = await library.findInstalledAsync(reason: 'startup');
       env.settings.set('lib.found', '1');
       env.store.saveSoon();
       if (n > 0) {
@@ -640,7 +652,7 @@ Future<void> _start(List<String> args, ErrorLog log) async {
     });
   } else if (shot == null && !check.on) {
     Timer(const Duration(seconds: 2), () async {
-      final n = await library.findInstalledAsync(respectDismissed: true);
+      final n = await library.findInstalledAsync(respectDismissed: true, reason: 'startup');
       if (n > 0) {
         model.note = '${counted(n, 'installed game')} found.';
         model.touched();

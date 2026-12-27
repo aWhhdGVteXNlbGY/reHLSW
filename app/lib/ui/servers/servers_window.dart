@@ -7,7 +7,7 @@ import 'package:flutter/scheduler.dart' show SchedulerPhase;
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:rehlsw_core/rehlsw_core.dart'
-    show FileProblem, ProcessLauncher, ProtectedStore, GameAct, GameKeys, counted, JoinEntry, StartPlan, LibraryEntry, JoinRow, chooseRows, gameMenuActs, gameMenuName, rememberChoice, DeepLink, DeepLinkGate, MatchStore, RconError, modOfLaunch;
+    show DebugLog, FileProblem, ProcessLauncher, ProtectedStore, GameAct, GameKeys, counted, JoinEntry, StartPlan, LibraryEntry, JoinRow, chooseRows, gameMenuActs, gameMenuName, rememberChoice, DeepLink, DeepLinkGate, MatchStore, RconError, modOfLaunch;
 import 'package:rehlsw_platform/pure.dart' as plat;
 
 import '../../core/bands.dart';
@@ -646,15 +646,15 @@ class _ServersWindowState extends State<ServersWindow> with WidgetsBindingObserv
       case AppLifecycleState.hidden:
       case AppLifecycleState.paused:
       case AppLifecycleState.detached:
-        _m.setAppLifecycle(hidden: true, inactive: false);
+        _m.setAppLifecycle(hidden: true, inactive: false, stateName: state.name);
         RconController.setTrafficPaused(_m.isTrafficPaused);
       case AppLifecycleState.inactive:
-        _m.setAppLifecycle(hidden: false, inactive: true);
+        _m.setAppLifecycle(hidden: false, inactive: true, stateName: state.name);
       case AppLifecycleState.resumed:
         if (_m.minimizedNoTraffic) {
           _m.setMinimizedNoTraffic(false);
         }
-        _m.setAppLifecycle(hidden: false, inactive: false);
+        _m.setAppLifecycle(hidden: false, inactive: false, stateName: state.name);
         RconController.setTrafficPaused(_m.isTrafficPaused);
         _details.follow(_detailsShown);
     }
@@ -1010,6 +1010,9 @@ class _ServersWindowState extends State<ServersWindow> with WidgetsBindingObserv
         return;
       }
       closed = true;
+      if (DebugLog.enabled) {
+        DebugLog.log('win', 'close kind=settings overlay=true');
+      }
       if (e.mounted) {
         e.remove();
       }
@@ -1102,6 +1105,9 @@ class _ServersWindowState extends State<ServersWindow> with WidgetsBindingObserv
     overlay.insert(e);
     _settingsHere = e;
     _closeSettingsHere = close;
+    if (DebugLog.enabled) {
+      DebugLog.log('win', 'open kind=settings overlay=true');
+    }
   }
 
   OverlayEntry? _settingsHere;
@@ -1176,6 +1182,9 @@ class _ServersWindowState extends State<ServersWindow> with WidgetsBindingObserv
         return;
       }
       closed = true;
+      if (DebugLog.enabled) {
+        DebugLog.log('win', 'close kind=$kind overlay=true');
+      }
       if (identical(_infoHere[key], e)) {
         _infoHere.remove(key);
       }
@@ -1564,7 +1573,12 @@ class _ServersWindowState extends State<ServersWindow> with WidgetsBindingObserv
 
   void _setFilters(bool on) => _ui.setFilters(on);
 
-  void _setRcon(bool on) => _ui.setRcon(on);
+  void _setRcon(bool on) {
+    if (_ui.rcon != on && DebugLog.enabled) {
+      DebugLog.log('win', '${on ? 'open' : 'close'} kind=rcon');
+    }
+    _ui.setRcon(on);
+  }
 
   /// 07 J10f: a game started by Launch is a game start too (the Games window, every game menu): it moves up in the
   /// recent games and "Close all windows when a game starts" applies.

@@ -608,7 +608,7 @@ class IoNetwork implements Network, PinnedHttp {
   }
 }
 
-class _IoUdp implements UdpLink {
+class _IoUdp implements UdpLink, LocalPortUdp {
   _IoUdp(this._s, this._ip, this._port, Clock clock, this._net)
       : _q = PacketQueue(clock, max: 2000),
         _tx = DatagramSender(_s) {
@@ -634,6 +634,9 @@ class _IoUdp implements UdpLink {
   final DatagramSender _tx;
   final PacketQueue _q;
   late final StreamSubscription<RawSocketEvent> _sub;
+
+  @override
+  int get localPort => _s.port;
 
   @override
   Future<void> send(List<int> b) async {

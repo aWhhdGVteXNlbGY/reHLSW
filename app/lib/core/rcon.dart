@@ -570,10 +570,17 @@ class RconController extends ChangeNotifier {
     }
     final port = set.$1.extraPort ? rconPortOf(rconPort)! : r.rec.port;
     final gameKey = catalog.byName(r.rec.game)?.key ?? '';
+    final rconStart = DebugLog.enabled ? (Stopwatch()..start()) : null;
+    if (DebugLog.enabled) {
+      DebugLog.log('rcon', 'event=connect ${r.rec.host}:$port game=$gameKey proto=${set.$1.protocol}');
+    }
     RconLink link;
     try {
       link = _upgradeLinkIfNeeded(open(r.rec.host, port, password, set.$1, user: user), set.$1, password, user, gameKey: gameKey);
     } on RconError catch (e) {
+      if (DebugLog.enabled) {
+        DebugLog.log('rcon', 'event=connect_err ${r.rec.host}:$port game=$gameKey ms=${rconStart?.elapsedMilliseconds ?? 0} err=${_redactLine(e.message)}');
+      }
       _say(e.message, bad: true);
       return;
     }
@@ -600,6 +607,9 @@ class RconController extends ChangeNotifier {
       _connKey = r.key;
       _connGameKey = gameKey;
       state = RconState.connected;
+      if (DebugLog.enabled) {
+        DebugLog.log('rcon', 'event=connect_ok ${r.rec.host}:$port game=$gameKey proto=${set.$1.protocol} ms=${rconStart?.elapsedMilliseconds ?? 0}');
+      }
       maps = const [];
       bans = const [];
       mapsHint = _mapsUnasked;
@@ -630,6 +640,9 @@ class RconController extends ChangeNotifier {
         // the version stays unknown
       }
     } on RconError catch (e) {
+      if (DebugLog.enabled) {
+        DebugLog.log('rcon', 'event=connect_err ${r.rec.host}:$port game=$gameKey ms=${rconStart?.elapsedMilliseconds ?? 0} err=${_redactLine(e.message)}');
+      }
       link.close();
       if (mine == _attempt) {
         _trying = null;
@@ -637,6 +650,9 @@ class RconController extends ChangeNotifier {
         _say(e.message, bad: true);
       }
     } on Object catch (e) {
+      if (DebugLog.enabled) {
+        DebugLog.log('rcon', 'event=connect_err ${r.rec.host}:$port game=$gameKey ms=${rconStart?.elapsedMilliseconds ?? 0} err=${_redactLine('$e')}');
+      }
       logFailure('Rcon connect', e);
       link.close();
       if (mine == _attempt) {
@@ -695,6 +711,9 @@ class RconController extends ChangeNotifier {
 
   void disconnect() {
     final l = _link;
+    if (l != null && DebugLog.enabled) {
+      DebugLog.log('rcon', 'event=disconnect $_connHost:$_connPort game=$_connGameKey');
+    }
     _link = null;
     _session++;
     _logSession++;
@@ -761,6 +780,7 @@ class RconController extends ChangeNotifier {
     statusBad = false;
     _consoleAdd('Connection lost, reconnecting ...');
     _notify();
+    final rconSw = DebugLog.enabled ? (Stopwatch()..start()) : null;
     try {
       await next.connect();
       if (_disposed || mine != _attempt || _key != key || !identical(_link, lost)) {
@@ -771,6 +791,9 @@ class RconController extends ChangeNotifier {
       next.traffic = _traffic;
       _link = next;
       state = RconState.connected;
+      if (DebugLog.enabled) {
+        DebugLog.log('rcon', 'event=reconnect_ok $host:$port game=$gameKey ms=${rconSw?.elapsedMilliseconds ?? 0}');
+      }
       status = 'Connected';
       statusBad = false;
       _consoleAdd('Reconnected.');
@@ -778,6 +801,9 @@ class RconController extends ChangeNotifier {
       _notify();
       return next;
     } on RconError catch (e) {
+      if (DebugLog.enabled) {
+        DebugLog.log('rcon', 'event=reconnect_err $host:$port game=$gameKey ms=${rconSw?.elapsedMilliseconds ?? 0} err=${_redactLine(e.message)}');
+      }
       next.close();
       if (_disposed || mine != _attempt || !identical(_link, lost)) {
         return null;
@@ -788,6 +814,9 @@ class RconController extends ChangeNotifier {
       _say(authFail ? e.message : rconLostMessage, bad: true);
       return null;
     } on Object catch (e) {
+      if (DebugLog.enabled) {
+        DebugLog.log('rcon', 'event=reconnect_err $host:$port game=$gameKey ms=${rconSw?.elapsedMilliseconds ?? 0} err=${_redactLine('$e')}');
+      }
       logFailure('Rcon reconnect', e);
       next.close();
       if (_disposed || mine != _attempt || !identical(_link, lost)) {
@@ -889,12 +918,21 @@ class RconController extends ChangeNotifier {
     _histDraft = '';
     _notify();
     await _guard((l) async {
+      final sw = DebugLog.enabled ? (Stopwatch()..start()) : null;
       _typing = true;
       try {
         final a = await l.exec(t);
+        if (DebugLog.enabled) {
+          DebugLog.log('rcon', 'event=cmd $_connHost:$_connPort game=$_connGameKey ms=${sw?.elapsedMilliseconds ?? 0} respBytes=${a.length}');
+        }
         if (a.isEmpty) {
           _consoleAdd('(no answer)');
         }
+      } on Object catch (e) {
+        if (DebugLog.enabled) {
+          DebugLog.log('rcon', 'event=cmd_err $_connHost:$_connPort game=$_connGameKey ms=${sw?.elapsedMilliseconds ?? 0} err=${_redactLine('$e')}');
+        }
+        rethrow;
       } finally {
         _typing = false;
       }

@@ -4,7 +4,7 @@ import 'dart:math' as math;
 import 'package:flutter/foundation.dart' show ValueListenable, kIsWeb;
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
-import 'package:rehlsw_core/rehlsw_core.dart' show Endpoint, NamedLists, ServerRecord, counted, noAddressTyped, noPortHosts, orderGames, parseAddresses, serverId, withPort;
+import 'package:rehlsw_core/rehlsw_core.dart' show DebugLog, Endpoint, NamedLists, ServerRecord, counted, noAddressTyped, noPortHosts, orderGames, parseAddresses, serverId, withPort;
 
 import '../../core/desktop.dart';
 import '../../core/host_caps.dart';
@@ -661,6 +661,9 @@ void showAddServer(BuildContext context, ServersModel m, {bool queries = hostHas
     _add(m, list, t, game);
   }
 
+  if (DebugLog.enabled) {
+    DebugLog.log('win', 'open kind=add_server');
+  }
   showSkinDialog(
     context,
     title: 'Add a server',
@@ -671,6 +674,9 @@ void showAddServer(BuildContext context, ServersModel m, {bool queries = hostHas
     onClosed: () {
       if (!gone) {
         gone = true;
+        if (DebugLog.enabled) {
+          DebugLog.log('win', 'close kind=add_server');
+        }
         ctl.dispose();
         looking.dispose();
       }

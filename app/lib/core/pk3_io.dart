@@ -25,7 +25,15 @@ enum Pk3AssetFormat { jpg, png, tga, dds, iwi }
 /// One indexed preview asset source (either loose on disk or an entry inside a ZIP `.pk3`/`.iwd`).
 abstract final class Pk3AssetSource {
   Pk3AssetFormat get format;
+  String get sourceKind;
+  String get entryDesc;
   Uint8List? read({int maxBytes = pk3MaxEntryBytes});
+}
+
+String _pk3BaseName(String path) {
+  final norm = path.replaceAll(r'\', '/');
+  final idx = norm.lastIndexOf('/');
+  return idx >= 0 ? norm.substring(idx + 1) : norm;
 }
 
 final class _LoosePk3Source implements Pk3AssetSource {
@@ -34,6 +42,12 @@ final class _LoosePk3Source implements Pk3AssetSource {
   final String path;
   @override
   final Pk3AssetFormat format;
+
+  @override
+  String get sourceKind => 'loose';
+
+  @override
+  String get entryDesc => _pk3BaseName(path);
 
   @override
   Uint8List? read({int maxBytes = pk3MaxEntryBytes}) {
@@ -73,6 +87,12 @@ final class _ZipEntrySource implements Pk3AssetSource {
   final int uncompressedSize;
   @override
   final Pk3AssetFormat format;
+
+  @override
+  String get sourceKind => archivePath.toLowerCase().endsWith('.iwd') ? 'iwd' : 'pk3';
+
+  @override
+  String get entryDesc => _pk3BaseName(archivePath);
 
   @override
   Uint8List? read({int maxBytes = pk3MaxEntryBytes}) {

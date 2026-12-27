@@ -4,6 +4,7 @@ import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/scheduler.dart';
+import 'package:rehlsw_core/rehlsw_core.dart' show DebugLog;
 
 import 'window_trace.dart';
 
@@ -70,7 +71,7 @@ class WindowTiming {
     o.timer?.cancel();
     final at = now();
     final slow = at - o.asked > slowMs * 1000;
-    if (!slow && trace == null) {
+    if (!slow && trace == null && !DebugLog.enabled) {
       return;
     }
     // frame timings come in batches: the line waits for those of the frames up to the show
@@ -93,9 +94,17 @@ class WindowTiming {
     }
     final name = o.title.isEmpty ? o.kind : '${o.title} (${o.kind})';
     final total = (end - o.asked) ~/ 1000, made = (o.made - o.asked) ~/ 1000;
-    final frames = raster == 0 && build == 0 ? 'no frame timings' : 'slowest frame build ${build ~/ 1000} ms, raster ${raster ~/ 1000} ms';
+    final buildMs = build ~/ 1000, rasterMs = raster ~/ 1000;
+    final frames = raster == 0 && build == 0 ? 'no frame timings' : 'slowest frame build $buildMs ms, raster $rasterMs ms';
     final what = shownAt == null ? 'not shown by the app after $total ms' : 'shown after $total ms';
-    trace?.call(o.kind, o.title, total, made, build ~/ 1000, raster ~/ 1000, shownAt != null);
+    trace?.call(o.kind, o.title, total, made, buildMs, rasterMs, shownAt != null);
+    if (DebugLog.enabled) {
+      final titlePart = o.title.isEmpty ? '' : ' title=${DebugLog.safeVal('title', o.title, maxLen: 48)}';
+      DebugLog.log(
+        'win',
+        'ready kind=${o.kind}$titlePart totalMs=$total madeMs=$made buildMs=$buildMs rasterMs=$rasterMs shown=${shownAt != null}',
+      );
+    }
     if (!slow) {
       return;
     }

@@ -6,6 +6,7 @@ import 'dart:collection';
 import 'dart:convert';
 
 import '../catalog/game_def.dart';
+import '../common/debug_log.dart';
 import '../common/ip.dart' show isOwnNetwork;
 import '../common/json_bounded.dart';
 import '../common/legacy_text.dart';
@@ -78,6 +79,36 @@ Future<List<ServerRecord>> probeListed(
     cancelled: run.cancelled,
     emptyEps: emptyEps,
   );
+}
+
+/// Fetches an HTTPS master URL and logs status/bytes/ms when [DebugLog.enabled].
+Future<HttpAnswer?> _masterGet(
+  QueryEnv env,
+  GameDef d,
+  String source,
+  String url, {
+  required int maxBytes,
+  required int timeoutMs,
+  Map<String, String>? headers,
+}) async {
+  final startMs = DebugLog.enabled ? env.clock.nowMs() : 0;
+  try {
+    final ans = await env.net.getUrl(url, maxBytes: maxBytes, timeoutMs: timeoutMs, headers: headers);
+    if (DebugLog.enabled) {
+      final ms = env.clock.nowMs() - startMs;
+      if (ans == null) {
+        DebugLog.log('master', 'http game=${d.key} source=$source status=no_answer bytes=0 ms=$ms');
+      } else {
+        DebugLog.log('master', 'http game=${d.key} source=$source status=${ans.status} bytes=${ans.body.length} ms=$ms');
+      }
+    }
+    return ans;
+  } on Object catch (e) {
+    if (DebugLog.enabled) {
+      DebugLog.log('master', 'http game=${d.key} source=$source status=err bytes=0 ms=${env.clock.nowMs() - startMs} err=$e');
+    }
+    rethrow;
+  }
 }
 
 /// The first https address of a master list of the catalog, else [dflt].
@@ -224,7 +255,7 @@ Future<MasterResult> plutoniumMaster(QueryEnv env, GameDef d, String source, [Ma
   final game = sourceArg(source);
   final url = _listUrl(env, 'plutonium', plutoniumUrl);
   if (!_https(url)) return const MasterResult([], 'The Plutonium list address must be https.');
-  final a = await env.net.getUrl(url, maxBytes: 8000000, timeoutMs: 15000);
+  final a = await _masterGet(env, d, 'plutonium', url, maxBytes: 8000000, timeoutMs: 15000);
   if (a == null) return const MasterResult([], 'The Plutonium list could not be read.');
   if (a.status < 200 || a.status > 299) return MasterResult([], 'The Plutonium list answered ${a.status}.');
   final body = utf8.decode(a.body, allowMalformed: true);
@@ -493,7 +524,7 @@ List<DdnetServer> parseDdnet(String json, String gameName) {
 Future<MasterResult> ddnetMaster(QueryEnv env, GameDef d, String source, [MasterRun run = const MasterRun()]) async {
   final url = _listUrl(env, 'ddnet', ddnetUrl);
   if (!_https(url)) return const MasterResult([], 'The DDNet list address must be https.');
-  final a = await env.net.getUrl(url, maxBytes: ddnetMax, timeoutMs: 15000);
+  final a = await _masterGet(env, d, 'ddnet', url, maxBytes: ddnetMax, timeoutMs: 15000);
   if (a == null) return const MasterResult([], 'The DDNet list could not be read.');
   if (a.status < 200 || a.status > 299) return MasterResult([], 'The DDNet list answered ${a.status}.');
   final list = parseDdnet(utf8.decode(a.body, allowMalformed: true), d.name).take(run.limit).toList();
@@ -570,7 +601,7 @@ Future<MasterResult> openMpMaster(QueryEnv env, GameDef d, String source, [Maste
   final arg = sourceArg(source).trim();
   final url = arg.startsWith('https://') ? arg : _listUrl(env, 'openmp', openMpUrl);
   if (!_https(url)) return const MasterResult([], 'The open.mp list address must be https.');
-  final a = await env.net.getUrl(url, maxBytes: openMpMax, timeoutMs: 15000);
+  final a = await _masterGet(env, d, 'openmp', url, maxBytes: openMpMax, timeoutMs: 15000);
   if (a == null) return const MasterResult([], 'The open.mp server list could not be read.');
   if (a.status < 200 || a.status > 299) return MasterResult([], 'The open.mp server list answered ${a.status}.');
   final list = parseOpenMp(utf8.decode(a.body, allowMalformed: true), d.name).take(run.limit).toList();
@@ -627,7 +658,7 @@ Future<MasterResult> soldatMaster(QueryEnv env, GameDef d, String source, [Maste
   final arg = sourceArg(source).trim();
   final url = arg.startsWith('https://') ? arg : _listUrl(env, 'soldat', soldatUrl);
   if (!_https(url)) return const MasterResult([], 'The Soldat server list address must be https.');
-  final a = await env.net.getUrl(url, maxBytes: soldatMax, timeoutMs: 12000);
+  final a = await _masterGet(env, d, 'soldat', url, maxBytes: soldatMax, timeoutMs: 12000);
   if (a == null) return const MasterResult([], 'The Soldat server list did not answer.');
   if (a.status < 200 || a.status > 299) return MasterResult([], 'The Soldat server list answered ${a.status}.');
   final list = parseSoldat(utf8.decode(a.body, allowMalformed: true), d.name).take(run.limit).toList();
@@ -718,7 +749,7 @@ Future<MasterResult> swat4Master(QueryEnv env, GameDef d, String source, [Master
   final arg = sourceArg(source).trim();
   final url = arg.startsWith('https://') ? arg : _listUrl(env, 'swat4', swat4Url);
   if (!_https(url)) return const MasterResult([], 'The SWAT 4 server list address must be https.');
-  final a = await env.net.getUrl(url, maxBytes: swat4Max, timeoutMs: 12000);
+  final a = await _masterGet(env, d, 'swat4', url, maxBytes: swat4Max, timeoutMs: 12000);
   if (a == null) return const MasterResult([], 'The SWAT 4 server list did not answer.');
   if (a.status < 200 || a.status > 299) return MasterResult([], 'The SWAT 4 server list answered ${a.status}.');
   final list = parseSwat4(utf8.decode(a.body, allowMalformed: true), d.name).take(run.limit).toList();
@@ -1758,7 +1789,7 @@ Future<MasterResult> wardogsMaster(QueryEnv env, GameDef d, String source, [Mast
     'accept': 'application/json',
     if (cached != null && cached.etag.isNotEmpty) 'if-none-match': cached.etag,
   };
-  final a = await env.net.getUrl(url, maxBytes: wardogsMax, timeoutMs: 15000, headers: headers);
+  final a = await _masterGet(env, d, 'wardogs', url, maxBytes: wardogsMax, timeoutMs: 15000, headers: headers);
   if (a == null) return const MasterResult([], 'The WARDOGS server list did not answer.');
   if (a.status == 304 && cached != null) {
     final rows = cached.rows.take(run.limit).toList();
@@ -1868,7 +1899,7 @@ Future<MasterResult> ss14Master(QueryEnv env, GameDef d, String source, [MasterR
   final arg = sourceArg(source).trim();
   final url = arg.startsWith('https://') ? arg : _listUrl(env, 'ss14', ss14Url);
   if (!_https(url)) return const MasterResult([], 'The Space Station 14 server list address must be https.');
-  final a = await env.net.getUrl(url, maxBytes: ss14Max, timeoutMs: 15000);
+  final a = await _masterGet(env, d, 'ss14', url, maxBytes: ss14Max, timeoutMs: 15000);
   if (a == null) return const MasterResult([], 'The Space Station 14 server list did not answer.');
   if (a.status < 200 || a.status > 299) return MasterResult([], 'The Space Station 14 server list answered ${a.status}.');
   final list = parseSs14(utf8.decode(a.body, allowMalformed: true), d.name).take(run.limit).toList();
@@ -1931,7 +1962,7 @@ Future<MasterResult> luantiMaster(QueryEnv env, GameDef d, String source, [Maste
   final arg = sourceArg(source).trim();
   final url = arg.startsWith('https://') ? arg : _listUrl(env, 'luanti', luantiUrl);
   if (!_https(url)) return const MasterResult([], 'The Luanti server list address must be https.');
-  final a = await env.net.getUrl(url, maxBytes: luantiMax, timeoutMs: 15000);
+  final a = await _masterGet(env, d, 'luanti', url, maxBytes: luantiMax, timeoutMs: 15000);
   if (a == null) return const MasterResult([], 'The Luanti server list did not answer.');
   if (a.status < 200 || a.status > 299) return MasterResult([], 'The Luanti server list answered ${a.status}.');
   final list = parseLuanti(utf8.decode(a.body, allowMalformed: true), d.name).take(run.limit).toList();
@@ -2009,7 +2040,7 @@ Future<MasterResult> openRct2Master(QueryEnv env, GameDef d, String source, [Mas
   final arg = sourceArg(source).trim();
   final url = arg.startsWith('https://') ? arg : _listUrl(env, 'openrct2', openRct2Url);
   if (!_https(url)) return const MasterResult([], 'The OpenRCT2 server list address must be https.');
-  final a = await env.net.getUrl(url, maxBytes: openRct2Max, timeoutMs: 15000, headers: const {'accept': 'application/json'});
+  final a = await _masterGet(env, d, 'openrct2', url, maxBytes: openRct2Max, timeoutMs: 15000, headers: const {'accept': 'application/json'});
   if (a == null) return const MasterResult([], 'The OpenRCT2 server list did not answer.');
   if (a.status < 200 || a.status > 299) return MasterResult([], 'The OpenRCT2 server list answered ${a.status}.');
   final list = parseOpenRct2(utf8.decode(a.body, allowMalformed: true), d.name).take(run.limit).toList();

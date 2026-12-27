@@ -30,6 +30,8 @@ final RegExp _vpkChunkSuffixRx = RegExp(r'_\d{3}\.vpk$', caseSensitive: false);
 /// One readable map preview asset source (either loose on disk or inside a VPK v1/v2 archive).
 abstract final class VpkAssetSource {
   String get ext;
+  String get sourceKind;
+  String get entryDesc;
   Uint8List? read();
 }
 
@@ -39,6 +41,12 @@ final class _LooseVpkAssetSource implements VpkAssetSource {
   final String path;
   @override
   final String ext;
+
+  @override
+  String get sourceKind => 'loose';
+
+  @override
+  String get entryDesc => _baseNameOf(path);
 
   @override
   Uint8List? read() {
@@ -80,6 +88,12 @@ final class _ArchiveVpkAssetSource implements VpkAssetSource {
   final String ext;
   final String dirPath;
   final String dirVpkPath;
+
+  @override
+  String get sourceKind => 'vpk';
+
+  @override
+  String get entryDesc => _baseNameOf(dirVpkPath);
   final String archivePrefix;
   final int archiveIndex;
   final int entryOffset;

@@ -440,6 +440,9 @@ class SettingsController extends ChangeNotifier {
     } else {
       settings.setBool(GeoService.splitEuRegionsSettingKey, enabled);
     }
+    if (DebugLog.enabled) {
+      DebugLog.log('cfg', 'set key=${GeoService.splitEuRegionsSettingKey} val=$enabled');
+    }
     saveNow?.call();
     notifyListeners();
   }
@@ -455,6 +458,9 @@ class SettingsController extends ChangeNotifier {
       servers!.setFilterByCountry(enabled);
     } else {
       settings.setBool(GeoService.filterByCountrySettingKey, enabled);
+    }
+    if (DebugLog.enabled) {
+      DebugLog.log('cfg', 'set key=${GeoService.filterByCountrySettingKey} val=$enabled');
     }
     saveNow?.call();
     notifyListeners();
@@ -516,6 +522,9 @@ class SettingsController extends ChangeNotifier {
     }
     startWindow = next;
     settings.set('app.startWindow', next);
+    if (DebugLog.enabled) {
+      DebugLog.log('cfg', 'set key=app.startWindow val=$next');
+    }
     saveNow?.call();
     notifyListeners();
   }
@@ -526,6 +535,9 @@ class SettingsController extends ChangeNotifier {
     }
     closeOnLaunch = v;
     settings.setBool('app.closeOnLaunch', v);
+    if (DebugLog.enabled) {
+      DebugLog.log('cfg', 'set key=app.closeOnLaunch val=$v');
+    }
     saveNow?.call();
     notifyListeners();
   }
@@ -536,6 +548,9 @@ class SettingsController extends ChangeNotifier {
     }
     autoUpdates = v;
     settings.setBool('update.auto', v);
+    if (DebugLog.enabled) {
+      DebugLog.log('cfg', 'set key=update.auto val=$v');
+    }
     saveNow?.call();
     notifyListeners();
   }
@@ -546,6 +561,9 @@ class SettingsController extends ChangeNotifier {
     }
     registerLinks = v;
     settings.setBool('links.register', v);
+    if (DebugLog.enabled) {
+      DebugLog.log('cfg', 'set key=links.register val=$v');
+    }
     saveNow?.call();
     withExplicitDeepLink(() => onRegisterLinks?.call(v));
     notifyListeners();

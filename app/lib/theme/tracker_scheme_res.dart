@@ -94,6 +94,9 @@ abstract final class TrackerSchemeRegistry {
         _userFiles[scheme.name] = file;
         loaded++;
       } on FormatException {
+        if (DebugLog.enabled) {
+          DebugLog.logOnce('asset:skin:$file', 'asset', 'miss kind=skin key=$file reason=parse_error');
+        }
         continue;
       }
     }

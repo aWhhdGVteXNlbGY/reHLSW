@@ -42,11 +42,14 @@ class GoldsrcQueryAdapter {
     final ip = await env.net.resolve(host, 4000);
     if (ip == null || (cancel?.isCancelled ?? false)) {
       if (ip == null && !(cancel?.isCancelled ?? false) && DebugLog.enabled) {
-        DebugLog.log('live', '$host:$port miss ping=0ms info=no players=0 rules=0 chal=none burstPkts=0 rtt=0ms reason=resolve');
+        DebugLog.log('live', 'game=${d.key} $host:$port miss ping=0ms info=no players=0 rules=0 chal=none burstPkts=0 rtt=0ms reason=resolve');
       }
       return LiveResult();
     }
     final qport = queryPort > 0 ? queryPort : goldsrcFamily.queryPort(d, port);
+    if (DebugLog.enabled) {
+      env.wire.noteGame(ip, qport, d.key);
+    }
     final c = LiveContext(env, d, host, ip, port, qport, queryPort, onPartial: onPartial, cancel: cancel)..rules = rules;
     c.sw = Watch(env.clock);
     try {
@@ -63,7 +66,7 @@ class GoldsrcQueryAdapter {
           udp.close();
         }
       } else if (DebugLog.enabled) {
-        DebugLog.log('live', '$host:$port miss ping=0ms info=no players=0 rules=0 chal=none burstPkts=0 rtt=0ms reason=udp_null');
+        DebugLog.log('live', 'game=${d.key} $host:$port miss ping=0ms info=no players=0 rules=0 chal=none burstPkts=0 rtt=0ms reason=udp_null');
       }
     } on PacketError {
       // Partial answers kept.
@@ -143,7 +146,7 @@ class AdaptiveGoldsrcTracker extends ServerTracker {
       DebugLog.log('live', 'start ${ep.host}:$port qport=${ep.port} game=${d.key}');
     }
     q.env.gate.track(ep.host, ep.port);
-    q.env.wire.track(ep.host, ep.port, true);
+    q.env.wire.track(ep.host, ep.port, true, game: d.key);
     unawaited(_loop());
   }
 
@@ -218,7 +221,7 @@ class AdaptiveGoldsrcTracker extends ServerTracker {
         );
       } on Object catch (e) {
         if (DebugLog.enabled) {
-          DebugLog.log('live', '$targetHost:$port miss ping=0ms info=no players=0 rules=0 chal=none burstPkts=0 rtt=${_clock.nowMs() - at}ms err=$e');
+          DebugLog.log('live', 'game=${d.key} $targetHost:$port miss rttMs=${_clock.nowMs() - at} info=no players=0/0 cvars=0 chal=none err=$e');
         }
         res = LiveResult();
       }
@@ -316,7 +319,7 @@ class PausableServerTracker extends ServerTracker {
       DebugLog.log('live', 'start ${ep.host}:$port qport=${ep.port} game=${d.key}');
     }
     q.env.gate.track(ep.host, ep.port);
-    q.env.wire.track(ep.host, ep.port, true);
+    q.env.wire.track(ep.host, ep.port, true, game: d.key);
     unawaited(_loop());
   }
 
@@ -390,7 +393,7 @@ class PausableServerTracker extends ServerTracker {
         );
       } on Object catch (e) {
         if (DebugLog.enabled) {
-          DebugLog.log('live', '$targetHost:$port miss ping=0ms info=no players=0 rules=0 chal=none burstPkts=0 rtt=${_clock.nowMs() - at}ms err=$e');
+          DebugLog.log('live', 'game=${d.key} $targetHost:$port miss rttMs=${_clock.nowMs() - at} info=no players=0/0 cvars=0 chal=none err=$e');
         }
         res = LiveResult();
       }
@@ -403,15 +406,27 @@ class PausableServerTracker extends ServerTracker {
       ticks++;
       final ok = res.info != null;
       if (DebugLog.enabled) {
-        final pingMs = res.info?.pingMs ?? 0;
+        final info = res.info;
+        final pingMs = info?.pingMs ?? 0;
+        var namedPlayers = 0;
+        var blankPlayers = 0;
+        for (final p in res.players) {
+          if (p.name.trim().isEmpty) {
+            blankPlayers++;
+          } else {
+            namedPlayers++;
+          }
+        }
+        final rawMap = DebugLog.safeVal('map', info?.map ?? '', maxLen: 48);
+        final mode = DebugLog.safeVal('mode', info?.mode ?? '', maxLen: 40);
         final partialNoInfo = !ok && (res.players.isNotEmpty || res.rules.isNotEmpty)
             ? ' partial_without_info=true'
             : '';
         DebugLog.log(
           'live',
-          '$targetHost:$port ${ok ? 'ok' : 'miss'} ping=${pingMs}ms info=${ok ? 'yes' : 'no'} '
-          'players=${res.players.length} rules=${res.rules.length} chal=none burstPkts=0 '
-          'rtt=${_clock.nowMs() - at}ms$partialNoInfo',
+          'game=${d.key} $targetHost:$port ${ok ? 'ok' : 'miss'} rttMs=${_clock.nowMs() - at} reportedPingMs=$pingMs '
+          'info=${ok ? 'yes' : 'no'} chal=none players=${info?.players ?? 0}/${info?.max ?? 0} bots=${info?.bots ?? 0} '
+          'namedPlayers=$namedPlayers blankPlayers=$blankPlayers cvars=${res.rules.length} rawMap=$rawMap mode=$mode$partialNoInfo',
         );
       }
       if (ok) {

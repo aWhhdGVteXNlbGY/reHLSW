@@ -2,22 +2,25 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:rehlsw/core/debug_log_file.dart';
+import 'package:rehlsw/core/error_log.dart';
 import 'package:rehlsw_core/rehlsw_core.dart';
 
 void main() {
   tearDown(() {
     DebugLog.sink = null;
+    DebugLog.resetOnce();
   });
 
   test('DebugLog is off by default and no-ops safely when disabled', () {
     expect(DebugLog.sink, isNull);
     expect(DebugLog.enabled, isFalse);
     expect(() => DebugLog.log('scan', 'refreshAll start game=counterstrike16 purge=true'), returnsNormally);
+    expect(DebugLog.logOnce('k1', 'asset', 'miss kind=icon key=test'), isFalse);
   });
 
-  test('DebugLogFile.resolvePath activates only on explicit flag or env var', () {
+  test('DebugLogFile.resolvePath activates only on explicit flag or env var and normalizes separators', () {
     const userDir = '/tmp/rehlsw_user';
-    final expectedDefault = '$userDir${Platform.pathSeparator}debug.log';
+    final expectedDefault = DebugLogFile.normalizePath('$userDir${Platform.pathSeparator}debug.log');
 
     expect(DebugLogFile.resolvePath(const <String>[], const <String, String>{}, userDir: userDir), isNull);
     expect(
@@ -30,7 +33,7 @@ void main() {
     );
     expect(
       DebugLogFile.resolvePath(const <String>['--debug-log=/var/tmp/custom.log'], const <String, String>{}, userDir: userDir),
-      '/var/tmp/custom.log',
+      DebugLogFile.normalizePath('/var/tmp/custom.log'),
     );
     expect(
       DebugLogFile.resolvePath(const <String>[], const <String, String>{'REHLSW_DEBUG_LOG': '1'}, userDir: userDir),
@@ -42,8 +45,19 @@ void main() {
         const <String, String>{'REHLSW_DEBUG_LOG': '1'},
         userDir: userDir,
       ),
-      '/var/tmp/override.log',
+      DebugLogFile.normalizePath('/var/tmp/override.log'),
     );
+
+    if (Platform.isWindows) {
+      final mixed = DebugLogFile.resolvePath(
+        const <String>['--debug-log'],
+        const <String, String>{},
+        userDir: r'C:/Users/Peer/Release/data/user',
+      );
+      expect(mixed, r'C:\Users\Peer\Release\data\user\debug.log');
+      expect(mixed, isNot(contains('/')));
+      expect(DebugLogFile.normalizePath(r'\\server/share/logs//debug.log'), r'\\server\share\logs\debug.log');
+    }
   });
 
   test('DebugLogFile writes local timestamps and rotates to debug.prev.log at cap', () {
@@ -84,7 +98,7 @@ void main() {
     expect(DebugLog.enabled, isFalse);
   });
 
-  test('DebugLog.scrub removes passwords, Steam API keys, and auth tokens', () {
+  test('DebugLog.scrub, safeVal, logOnce, and ErrorLog mirror work cleanly', () {
     const raw =
         'connect 1.2.3.4:27015 +password hunter2 -password "my secret" '
         'rcon_password superrcon sv_password=clanpass '
@@ -108,5 +122,23 @@ void main() {
     expect(clean, contains('connect 1.2.3.4:27015'));
     expect(clean, contains('&limit=10'));
     expect(clean, contains('nextline'));
+
+    expect(DebugLog.safeVal('steam.key', 'SECRET123'), '***');
+    expect(DebugLog.safeVal('rcon.pass', 'hunter2'), '***');
+    expect(DebugLog.safeVal('ui.skin', 'reHLSW'), 'reHLSW');
+
+    final seen = <(String, String)>[];
+    DebugLog.sink = (tag, msg) => seen.add((tag, msg));
+    expect(DebugLog.logOnce('asset:icon:foo', 'asset', 'miss kind=icon key=foo'), isTrue);
+    expect(DebugLog.logOnce('asset:icon:foo', 'asset', 'miss kind=icon key=foo'), isFalse);
+    expect(seen.length, 1);
+
+    final errLog = ErrorLog()
+      ..onAdd = (line) {
+        if (DebugLog.enabled) DebugLog.log('err', line);
+      };
+    errLog.add('sample error with rcon_password mysecret');
+    expect(seen.last.$1, 'err');
+    expect(seen.last.$2, isNot(contains('mysecret')));
   });
 }

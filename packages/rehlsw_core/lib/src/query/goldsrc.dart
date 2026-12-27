@@ -78,7 +78,12 @@ bool _isChallenge(Uint8List b) => _ff(b) && b.length >= 9 && b[4] == 0x41;
 ServerRecord? parseSourceInfo(GameDef d, Uint8List r, Endpoint from, int pingMs) {
   if (r.length < 6) return null;
   final rd = ByteReader(r, 6);
-  final name = TextSafe.cleanName(rd.cstr(), TextLimits.name), map = rd.cstr(), folder = rd.cstr(), desc = rd.cstr();
+  final tgt = DebugLog.enabled ? '${from.host}:${from.port}' : null;
+  final gk = DebugLog.enabled ? d.key : null;
+  final name = TextSafe.cleanName(rd.cstr(field: 'name', game: gk, target: tgt), TextLimits.name);
+  final map = rd.cstr(field: 'map', game: gk, target: tgt);
+  final folder = rd.cstr();
+  final desc = rd.cstr();
   var p = rd.pos;
   if (p + 9 > r.length) return null;
   final p0 = p;
@@ -178,8 +183,12 @@ ServerRecord? parseSourceInfo(GameDef d, Uint8List r, Endpoint from, int pingMs)
 /// The old 0x6D "details" answer (rule 20).
 ServerRecord? parseDetails(GameDef d, Uint8List r, Endpoint from, int pingMs) {
   final rd = ByteReader(r, 5);
+  final tgt = DebugLog.enabled ? '${from.host}:${from.port}' : null;
+  final gk = DebugLog.enabled ? d.key : null;
   rd.cstr();
-  final name = TextSafe.cleanName(rd.cstr(), TextLimits.name), map = rd.cstr(), folder = rd.cstr();
+  final name = TextSafe.cleanName(rd.cstr(field: 'name', game: gk, target: tgt), TextLimits.name);
+  final map = rd.cstr(field: 'map', game: gk, target: tgt);
+  final folder = rd.cstr();
   final desc = rd.cstr();
   final p = rd.pos;
   if (p + 3 > r.length) return null;
@@ -743,9 +752,11 @@ class GoldsrcFamily extends QueryFamily {
       }
     }
     final pl = playersPkt ?? _firstWhere(pk, (b) => b.length > 5 && b[4] == 0x44);
-    if (pl != null) _players(pl, res);
+    final tgt = DebugLog.enabled ? '${c.host}:${c.port}' : null;
+    final gk = DebugLog.enabled ? d.key : null;
+    if (pl != null) _players(pl, res, game: gk, target: tgt);
     final ru = _firstWhere(pk, (b) => b.length > 7 && b[4] == 0x45);
-    if (ru != null) _rules(ru, res);
+    if (ru != null) _rules(ru, res, game: gk, target: tgt);
     // rule 26: Arma 3 and DayZ binary mod blocks shown as readable lines instead of raw chunk rules
     if (ru != null && (d.key == 'arma3' || d.key == 'dayz')) {
       final isDayz = d.key == 'dayz';
@@ -837,8 +848,16 @@ class GoldsrcFamily extends QueryFamily {
     final d = c.d, res = c.res, udp = c.udp, sw = c.sw;
     final clock = c.env.clock;
     final liveStartMs = clock.nowMs();
+    final gateWaitStart = udp is GatedUdpMetrics ? (udp as GatedUdpMetrics).gateWaitMs : 0;
     var chalMode = 'none';
+    var triedCachedChal = false;
     var burstPkts = 0;
+    final rxTypes = DebugLog.enabled ? <int>[] : null;
+    void recordRxType(Uint8List b) {
+      if (rxTypes == null || b.length < 5) return;
+      final hdr = b[0] == 0xFE && b[1] == 0xFF && b[2] == 0xFF && b[3] == 0xFF ? 0xFE : (_ff(b) ? b[4] : b[0]);
+      if (!rxTypes.contains(hdr) && rxTypes.length < 16) rxTypes.add(hdr);
+    }
     final joiner = _Joiner();
     var emittedMask = 0;
 
@@ -931,6 +950,7 @@ class GoldsrcFamily extends QueryFamily {
           : c.env.gate.challengeOf(c.ip, c.qport);
       pk = <Uint8List>[];
       if (known != null && !c.isCancelled) {
+        triedCachedChal = true;
         final (ch, forInfo) = known;
         await udp.send(forInfo ? concatBytes([a2sInfoRequest, ch]) : a2sInfoRequest);
         await udp.send(concatBytes([ff4, [0x55], ch]));
@@ -1038,7 +1058,7 @@ class GoldsrcFamily extends QueryFamily {
     if (c.isCancelled) return;
     final ch0 = _firstWhere(pk, _isChallenge);
     if (ch0 != null) {
-      chalMode = 'fresh';
+      chalMode = triedCachedChal ? 'rotated' : 'fresh';
       c.env.gate.clearLegacyGoldSrc(c.ip, c.qport);
       final j0 = joiner.all;
       final hasInfo = _hasA2sInfo(j0);
@@ -1143,29 +1163,54 @@ class GoldsrcFamily extends QueryFamily {
     }
     _finishRehldsWon(c, res);
     if (DebugLog.enabled) {
+      for (final p in pk) {
+        recordRxType(p);
+      }
+      if (pl != null) recordRxType(pl);
       final rtt = clock.nowMs() - liveStartMs;
+      final gateWaitMs = (udp is GatedUdpMetrics ? (udp as GatedUdpMetrics).gateWaitMs : 0) - gateWaitStart;
+      final lport = udp is LocalPortUdp ? (udp as LocalPortUdp).localPort : 0;
       final hasInfo = res.info != null;
-      final pingMs = res.info?.pingMs ?? ping;
+      final info = res.info;
+      final pingMs = info?.pingMs ?? ping;
       final status = hasInfo ? 'ok' : 'miss';
+      var namedPlayers = 0;
+      var blankPlayers = 0;
+      for (final p in res.players) {
+        if (p.name.trim().isEmpty) {
+          blankPlayers++;
+        } else {
+          namedPlayers++;
+        }
+      }
+      final rxStr = rxTypes == null || rxTypes.isEmpty
+          ? 'none'
+          : [for (final t in rxTypes) '0x${t.toRadixString(16).padLeft(2, '0')}'].join(',');
+      final rawMap = DebugLog.safeVal('map', info?.map ?? '', maxLen: 48);
+      final mode = DebugLog.safeVal('mode', info?.mode ?? '', maxLen: 40);
+      final kwRaw = info?.raw?['keywords'] ?? '';
+      final kwPart = kwRaw.isEmpty ? '' : ' keywords=${DebugLog.safeVal('keywords', kwRaw, maxLen: 60)}';
       final partialNoInfo = !hasInfo && (res.players.isNotEmpty || res.rules.isNotEmpty)
           ? ' partial_without_info=true'
           : '';
       DebugLog.log(
         'live',
-        '${c.host}:${c.port} $status ping=${pingMs}ms info=${hasInfo ? 'yes' : 'no'} '
-        'players=${res.players.length} rules=${res.rules.length} chal=$chalMode '
-        'burstPkts=$burstPkts rtt=${rtt}ms$partialNoInfo',
+        'game=${d.key} ${c.host}:${c.port} lport=$lport $status rttMs=$rtt reportedPingMs=$pingMs '
+        'gateWaitMs=$gateWaitMs info=${hasInfo ? 'yes' : 'no'} chal=$chalMode burstPkts=$burstPkts '
+        'rxTypes=$rxStr players=${info?.players ?? 0}/${info?.max ?? 0} bots=${info?.bots ?? 0} '
+        'namedPlayers=$namedPlayers blankPlayers=$blankPlayers cvars=${res.rules.length} '
+        'rawMap=$rawMap mode=$mode$kwPart$partialNoInfo',
       );
     }
   }
 
-  static void _players(Uint8List b, LiveResult res) {
+  static void _players(Uint8List b, LiveResult res, {String? game, String? target}) {
     final n = b[5];
     final rd = ByteReader(b, 6);
     try {
       for (var i = 0; i < n && rd.pos < b.length && i < 256; i++) {
         rd.pos++;
-        final name = rd.cstr();
+        final name = rd.cstr(field: 'player', game: game, target: target);
         if (rd.pos + 8 > b.length) break;
         final score = rd.i32le();
         final t = rd.f32le();
@@ -1176,13 +1221,13 @@ class GoldsrcFamily extends QueryFamily {
     }
   }
 
-  static void _rules(Uint8List b, LiveResult res) {
+  static void _rules(Uint8List b, LiveResult res, {String? game, String? target}) {
     final rd = ByteReader(b, 7);
     try {
       while (rd.pos < b.length && res.rules.length < 4096) {
-        final k = rd.cstr();
+        final k = rd.cstr(field: 'cvar', game: game, target: target);
         if (rd.pos >= b.length + 1 || (k.isEmpty && rd.pos >= b.length)) break;
-        final v = rd.cstr();
+        final v = rd.cstr(field: 'cvar', game: game, target: target);
         res.rules.add((k, v));
       }
     } on PacketError {

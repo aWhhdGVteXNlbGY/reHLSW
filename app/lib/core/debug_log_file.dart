@@ -26,13 +26,23 @@ class DebugLogFile {
   bool _closed = false;
   late final void Function(String tag, String message) _sinkFn = write;
 
+  /// Normalizes mixed `/` and `\` separators for the host OS (preserving Windows UNC prefixes).
+  static String normalizePath(String raw) {
+    if (Platform.isWindows) {
+      final unc = raw.startsWith(r'\\') || raw.startsWith('//');
+      final body = (unc ? raw.substring(2) : raw).replaceAll('/', r'\').replaceAll(RegExp(r'\\{2,}'), r'\');
+      return unc ? '\\\\$body' : body;
+    }
+    return raw.replaceAll(r'\', '/').replaceAll(RegExp(r'/{2,}'), '/');
+  }
+
   /// Resolves the target log path when debug logging is requested, or null when off.
   static String? resolvePath(
     List<String> args,
     Map<String, String> env, {
     required String userDir,
   }) {
-    final defaultPath = '$userDir${Platform.pathSeparator}debug.log';
+    final defaultPath = normalizePath('$userDir${Platform.pathSeparator}debug.log');
     String? flagPath;
     var enabled = false;
     for (final a in args) {
@@ -42,7 +52,7 @@ class DebugLogFile {
         enabled = true;
         final raw = a.substring('--debug-log='.length).trim();
         if (raw.isNotEmpty) {
-          flagPath = raw;
+          flagPath = normalizePath(raw);
         }
       }
     }

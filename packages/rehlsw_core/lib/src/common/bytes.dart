@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'debug_log.dart';
 import 'legacy_text.dart';
 
 /// The one error a packet parser may throw: the packet is short, cut or foreign.
@@ -21,7 +22,7 @@ String latin1Of(List<int> b, [int start = 0, int? end]) {
 
 /// Text of bytes: UTF-8 when they are valid UTF-8, else an old code page by what they look like ([legacyText]: GBK,
 /// Windows-1251, Windows-1252). Never throws on the bytes; a wrong range is a [PacketError].
-String utf8Of(List<int> b, [int start = 0, int? end]) {
+String utf8Of(List<int> b, [int start = 0, int? end, String? field, String? game, String? target]) {
   final e = end ?? b.length;
   if (start < 0 || e > b.length || start > e) throw const PacketError('range');
   if (start == e) return '';
@@ -37,6 +38,15 @@ String utf8Of(List<int> b, [int start = 0, int? end]) {
   try {
     return utf8.decode(part);
   } on FormatException {
+    if (DebugLog.enabled) {
+      final f = field ?? 'raw';
+      final g = game ?? '';
+      final t = target ?? '';
+      final dedupe = 'text:$f:$g:$t';
+      final gPart = g.isNotEmpty ? ' game=$g' : '';
+      final tPart = t.isNotEmpty ? ' $t' : '';
+      DebugLog.logOnce(dedupe, 'text', 'decode_fallback field=$f$gPart$tPart len=${part.length}');
+    }
     return legacyText(part);
   }
 }
@@ -177,14 +187,14 @@ class ByteReader {
   }
 
   /// A zero ended string. At the very end it gives "" and moves one past the end; past the end it throws.
-  String cstr({bool latin1 = false}) {
+  String cstr({bool latin1 = false, String? field, String? game, String? target}) {
     if (pos > b.length) throw const PacketError('cstr');
     final s = pos;
     var p = pos;
     while (p < b.length && b[p] != 0) {
       p++;
     }
-    final r = latin1 ? latin1Of(b, s, p) : utf8Of(b, s, p);
+    final r = latin1 ? latin1Of(b, s, p) : utf8Of(b, s, p, field, game, target);
     pos = p + 1;
     return r;
   }

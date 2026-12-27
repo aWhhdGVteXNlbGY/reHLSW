@@ -7,6 +7,7 @@ import 'dart:math';
 import '../catalog/catalog.dart';
 import '../catalog/game_def.dart';
 import '../catalog/master_entries.dart';
+import '../common/debug_log.dart';
 import '../filter/ban_list.dart';
 import '../filter/fake_rules.dart';
 import '../query/bulk.dart' show ProbeProgress, bulkProbe;
@@ -338,6 +339,7 @@ Future<int> sampleFarms(MasterContext c, GameDef d, Iterable<ServerRecord> rows,
       if (c.farms.of(h, gameKey: d.key) == null && !wholeIpBanned(h, by[h]!)) h
   ].take(farmSampleHosts).toList();
   if (todo.isEmpty) return 0;
+  final sampleStartMs = c.env.clock.nowMs();
   final elsewhere = farmElsewhere([for (final f in list) if (!suspects.contains(f.host.toLowerCase())) (f.host, f.name)]);
   final pick = <String, List<(Endpoint, ServerRecord)>>{};
   for (final h in todo) {
@@ -403,6 +405,12 @@ Future<int> sampleFarms(MasterContext c, GameDef d, Iterable<ServerRecord> rows,
       c.farms.set(h, verdict, gameKey: d.key);
     }
   });
+  if (DebugLog.enabled) {
+    DebugLog.log(
+      'master',
+      'farms game=${d.key} suspects=${todo.length} probed=${eps.length + renamed.length} answered=${fresh.length} silentMega=${silentMegaIps?.length ?? 0} ms=${c.env.clock.nowMs() - sampleStartMs}',
+    );
+  }
   return eps.length + renamed.length;
 }
 
@@ -734,6 +742,12 @@ Future<MasterResult> _finishSteamRows(
     }
     if (run.cancelled?.call() ?? false) return MasterResult(probed);
     final comm = commBg.done ? (await commBg.future).toSet() : Set<Endpoint>.of(commBg.collected);
+    if (DebugLog.enabled) {
+      DebugLog.log(
+        'master',
+        'query game=${d.key} source=valve_community_bg done=${commBg.done} listed=${comm.length} rows=${probed.length} fakes=${fakes.length}',
+      );
+    }
 
     final have = {...rows.keys, ...droppedKeys, for (final f in rows.values) '${f.host}:${f.port}'};
     var more = [for (final e in comm) if (!have.contains(e.toString())) e];

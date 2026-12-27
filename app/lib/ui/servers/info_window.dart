@@ -44,8 +44,8 @@ Map<String, String> infoWindowFill(ListRow r) => <String, String>{'server': info
 
 /// Server info window (06 S0, design window-04): the old app's arrangement in the reHLSW look. Fields
 /// Server, Game, IP Address, Map; Players, Latency and the ping graph; lines Limits, Friendly Fire, Version, AddOns,
-/// Anticheat Tool; "Players on this server:" with # / Player / Score / Ping; Auto-retry; Cvars » left, Connect, Refresh,
-/// Close right. Cvars » widens the window with # / Key / Value. Tracked every second while open (its own
+/// Anticheat Tool; "Players on this server:" with # / Player / Score / Ping; Auto-retry; Cvars >> left, Connect, Refresh,
+/// Close right. Cvars >> widens the window with # / Key / Value. Tracked every second while open (its own
 /// [DetailsController] and core tracker). [onClose] null: a top-level window.
 class ServerInfoWindow extends StatefulWidget {
   const ServerInfoWindow({
@@ -111,6 +111,16 @@ class _ServerInfoWindowState extends State<ServerInfoWindow> {
     super.initState();
     _named = infoName(widget.row);
     _details.addListener(_rename);
+    if (DebugLog.enabled) {
+      final r = widget.row;
+      final d = _details.game;
+      DebugLog.log(
+        'detail',
+        'open ${r.rec.host}:${r.rec.port} game=${d?.key ?? r.rec.game} '
+        'seedPlayers=${_details.live?.players.length ?? 0} seedCvars=${_details.live?.rules.length ?? 0} '
+        'rowPlayers=${r.rec.players}/${r.rec.max}',
+      );
+    }
     // the window's own scope takes the keys unless a part inside has the focus already
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted && !_keys.hasFocus) {

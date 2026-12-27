@@ -196,6 +196,19 @@ mixin _ServersModelFilter on _ServersModelBase {
     if (!_viewDirty) {
       return _view;
     }
+    final sw = DebugLog.enabled ? (Stopwatch()..start()) : null;
+    final reason = _viewRebuildReason;
+    final out = _buildView();
+    if (DebugLog.enabled && sw != null) {
+      final ms = sw.elapsedMilliseconds;
+      if (ms >= 8) {
+        DebugLog.log('ui', 'rebuild game=$debugGameKey reason=$reason rows=${out.length}/${_source.length} ms=$ms');
+      }
+    }
+    return out;
+  }
+
+  List<ListRow> _buildView() {
     if (_sortOnly) {
       final flip = _flipOnly;
       _sortOnly = false;
@@ -879,9 +892,38 @@ mixin _ServersModelFilter on _ServersModelBase {
     if (geoCountry != null) {
       _geoCountries = null;
     }
+    _viewRebuildReason = 'filter';
+    final sw = DebugLog.enabled ? (Stopwatch()..start()) : null;
     _changed(rows: false, narrow: narrows);
     if ((_multi[tab]?.length ?? 0) > 1) {
       _pruneMulti();
+    }
+    if (DebugLog.enabled && sw != null) {
+      final vRows = view.length;
+      final parts = <String>[
+        if (fName.isNotEmpty) 'name=${DebugLog.safeVal('name', fName, maxLen: 32)}',
+        if (fMap.isNotEmpty) 'map=${DebugLog.safeVal('map', fMap, maxLen: 32)}',
+        if (fVersion.isNotEmpty) 'ver=${DebugLog.safeVal('ver', fVersion, maxLen: 24)}',
+        if (fMode.isNotEmpty) 'mode=${DebugLog.safeVal('mode', fMode, maxLen: 24)}',
+        if (fGeoRegion.isNotEmpty) 'region=$fGeoRegion',
+        if (fGeoCountry.isNotEmpty) 'country=$fGeoCountry',
+        if (fLatency > 0) 'lat=<$fLatency',
+        if (fNotFull) 'notFull=1',
+        if (fHasPlayers) 'hasPlayers=1',
+        if (fNoPassword) 'noPass=1',
+        if (fNoBots) 'noBots=1',
+        if (fWdLimitedGear) 'wdLim=1',
+        if (fWdInfantryOnly) 'wdInf=1',
+        if (fWdHardcore) 'wdHc=1',
+        if (fL4d2Official) 'l4d2Off=1',
+        if (hideDead) 'hideDead=1',
+        if (!hideFake) 'hideFake=0',
+      ];
+      final detail = parts.isEmpty ? '' : ' ${parts.join(' ')}';
+      DebugLog.log(
+        'ui',
+        'filter game=$debugGameKey active=${filter.active} viewRows=$vRows totalRows=${_source.length} ms=${sw.elapsedMilliseconds}$detail',
+      );
     }
   }
 
@@ -935,9 +977,18 @@ mixin _ServersModelFilter on _ServersModelBase {
   }
 
   void sortBy(String column) {
+    final sw = DebugLog.enabled ? (Stopwatch()..start()) : null;
     final sameCol = sortColumn == column;
     _setSort(column, sameCol ? !sortAsc : true);
+    _viewRebuildReason = 'sort';
     _changed(rows: false, sortOnly: !_viewDirty, flipOnly: !_viewDirty && sameCol && !_orderDirty && _touchedRows.isEmpty);
+    if (DebugLog.enabled && sw != null) {
+      final vRows = view.length;
+      DebugLog.log(
+        'ui',
+        'sort game=$debugGameKey col=$sortColumn asc=$sortAsc viewRows=$vRows ms=${sw.elapsedMilliseconds}',
+      );
+    }
   }
 
 }

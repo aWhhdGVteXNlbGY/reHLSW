@@ -222,28 +222,54 @@ class WireGate {
 
   final Set<String> _trackedKeys = {};
   final _Buckets _track = _Buckets(12, 1000 / 6);
+  final Map<String, String> _gameByKey = <String, String>{};
+
+  /// Records a diagnostic game key for [ip]:[port] (only when [DebugLog.enabled], bounded).
+  void noteGame(String ip, int port, String gameKey) {
+    if (!DebugLog.enabled || gameKey.isEmpty) return;
+    final k = '$ip:$port';
+    if (_gameByKey.length >= 512 && !_gameByKey.containsKey(k)) {
+      _gameByKey.remove(_gameByKey.keys.first);
+    }
+    _gameByKey[k] = gameKey;
+  }
 
   /// A tracked server (06 S13): one tick a second with the packets of its protocol, 6 a second at most.
-  void track(String ip, int port, bool on) => on ? (_trackedKeys.length < 8 ? _trackedKeys.add('$ip:$port') : null) : _trackedKeys.remove('$ip:$port');
+  void track(String ip, int port, bool on, {String game = ''}) {
+    final k = '$ip:$port';
+    if (on) {
+      if (_trackedKeys.length < 8) _trackedKeys.add(k);
+      if (game.isNotEmpty) noteGame(ip, port, game);
+    } else {
+      _trackedKeys.remove(k);
+    }
+  }
 
   void master(String ip, int port) {
     if (_masters.length < 400) _masters.add('$ip:$port');
   }
 
   Future<void> take(String host, int port) async {
-    if (!gated(host)) return;
+    await takeTimed(host, port);
+  }
+
+  Future<int> takeTimed(String host, int port) async {
+    if (!gated(host)) return 0;
     final key = '$host:$port';
-    if (_masters.contains(key)) return;
+    if (_masters.contains(key)) return 0;
     final now = clock.nowMs();
     final a = (_trackedKeys.contains(key) ? _track : _port).take(key, now), b = _host.take(host, now);
     final w = a > b ? a : b;
     if (w > 0) {
       waits++;
       if (w >= 50 && DebugLog.enabled) {
-        DebugLog.log('gate', 'wait $host:$port ms=$w');
+        final g = _gameByKey[key] ?? '';
+        final gPart = g.isNotEmpty ? ' game=$g' : '';
+        DebugLog.log('gate', 'wait $host:$port$gPart ms=$w');
       }
       await clock.delay(w);
     }
+    return w;
   }
 }
 
@@ -445,16 +471,24 @@ class GatedNetwork implements Network, PinnedHttp, CancellableHttp {
   }
 }
 
-class _GatedUdp implements UdpLink {
+class _GatedUdp implements UdpLink, LocalPortUdp, GatedUdpMetrics {
   _GatedUdp(this.l, this.wire, this.traffic, this.host, this.port);
   final UdpLink l;
   final WireGate wire;
   final Traffic traffic;
   final String host;
   final int port;
+  int _gateWaitMs = 0;
+
+  @override
+  int get localPort => l is LocalPortUdp ? (l as LocalPortUdp).localPort : 0;
+
+  @override
+  int get gateWaitMs => _gateWaitMs;
+
   @override
   Future<void> send(List<int> b) async {
-    await wire.take(host, port);
+    _gateWaitMs += await wire.takeTimed(host, port);
     traffic.sent(b.length);
     return l.send(b);
   }

@@ -1,7 +1,7 @@
 import 'dart:ui' as ui;
 
 import 'package:flutter/widgets.dart';
-import 'package:rehlsw_core/rehlsw_core.dart' show isRegionBadgeCode, regionBadgeLabelOf;
+import 'package:rehlsw_core/rehlsw_core.dart' show DebugLog, isRegionBadgeCode, regionBadgeLabelOf;
 
 import '../../core/geo_service.dart';
 import '../../theme/theme.dart';
@@ -221,6 +221,9 @@ class CountryFlag extends StatelessWidget {
     final atlas = service.atlasImage;
     final src = normalized.length == 2 ? service.flagSrcRect(normalized) : null;
     if (atlas == null || src == null) {
+      if (DebugLog.enabled && atlas != null && normalized.length == 2) {
+        DebugLog.logOnce('asset:flag:$normalized', 'asset', 'miss kind=flag key=$normalized');
+      }
       return collapseWhenMissing ? const SizedBox.shrink() : SizedBox(width: width, height: height);
     }
     final paint = CustomPaint(

@@ -1,5 +1,6 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart' show BuildContext, Offset, Size;
+import 'package:rehlsw_core/rehlsw_core.dart' show DebugLog;
 
 import '../../core/rows.dart';
 import 'native_window.dart';
@@ -190,6 +191,9 @@ class WindowViews extends ChangeNotifier {
     if (kind == null) {
       return;
     }
+    if (DebugLog.enabled) {
+      DebugLog.log('win', 'close kind=$kind view=$view');
+    }
     if (hostsDialog(kind)) {
       dialogGone(kind);
       return;
@@ -222,6 +226,9 @@ class WindowViews extends ChangeNotifier {
     }
     if (_kinds[view] != kind) {
       _kinds[view] = kind;
+      if (DebugLog.enabled) {
+        DebugLog.log('win', 'open kind=$kind view=$view');
+      }
       notifyListeners();
     }
   }

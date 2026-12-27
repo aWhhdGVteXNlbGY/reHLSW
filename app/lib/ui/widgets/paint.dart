@@ -1,6 +1,7 @@
 import 'dart:ui' as ui;
 
 import 'package:flutter/widgets.dart';
+import 'package:rehlsw_core/rehlsw_core.dart' show DebugLog;
 
 import '../../theme/theme.dart';
 import '../generated/icons.g.dart';
@@ -315,6 +316,9 @@ class GameIcon extends StatelessWidget {
         dir.isNotEmpty &&
         (cache.containsKey(name) || (!warmed && _checkHave(path)));
     if (!ok) {
+      if (DebugLog.enabled && name.isNotEmpty) {
+        DebugLog.logOnce('asset:icon:$name', 'asset', 'miss kind=icon key=$name');
+      }
       final base = RehlswTheme.of(context).textDisabled;
       return SizedBox(
         key: placeholder ? const ValueKey<String>('icon-placeholder') : null,

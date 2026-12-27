@@ -624,21 +624,40 @@ class JoinController {
     flow.entries = entries;
   }
 
+  String _gameKeyOf(ListRow r) => model.catalog.byName(r.rec.game)?.key ?? r.rec.game;
+
+  String _runningSample(ListRow r) {
+    final running = system.runningNames();
+    if (running.isEmpty) return '';
+    final d = model.catalog.byName(r.rec.game);
+    final relevant = <String>{
+      for (final e in entries)
+        if (d == null || e.gameKey == d.key || e.also.contains(d.key)) ...watchNames(<String>[e.exe]),
+    };
+    final hits = <String>[
+      for (final n in running)
+        if (relevant.isEmpty || relevant.contains(n.toLowerCase())) n,
+    ];
+    if (hits.isEmpty) return '';
+    return hits.take(8).join(',');
+  }
+
   /// Connect, double click, Enter (J16). The outcome as a short note for the status line.
   /// [pick]: the entry of a program file chosen for this join (J14a).
   Future<JoinOutcome> connect(ListRow r, {bool force = false, String pick = ''}) async {
-    if (DebugLog.enabled) {
-      final full = r.rec.max > 0 && r.total >= r.rec.max;
-      DebugLog.log(
-        'join',
-        'connect ${r.rec.host}:${r.rec.port} game=${r.rec.game} players=${r.total}/${r.rec.max} full=$full',
-      );
-    }
     // 07 J16b: a Connect on another server ends the wait for a slot: the user moved on
     if (retrying != null && retrying!.key != r.key) {
       stopRetry();
     }
     _readEntries();
+    if (DebugLog.enabled) {
+      final full = r.rec.max > 0 && r.total >= r.rec.max;
+      final run = _runningSample(r);
+      DebugLog.log(
+        'join',
+        'connect ${r.rec.host}:${r.rec.port} game=${_gameKeyOf(r)} players=${r.total}/${r.rec.max} full=$full running=[$run]',
+      );
+    }
     final carriers = _carriers(r);
     if (carriers.isNotEmpty) {
       flow.entries = _carrierEntries(r, carriers);
@@ -669,6 +688,20 @@ class JoinController {
   void _after(ListRow r, JoinOutcome out, {JoinEntry? chosenEntry}) {
     if (_disposed) {
       return;
+    }
+    if (DebugLog.enabled) {
+      final action = switch (out.kind) {
+        'started' => 'direct_exe',
+        'steam' => 'steam_uri',
+        'autoRetry' => 'auto_retry',
+        _ => out.kind,
+      };
+      final detail = DebugLog.safeVal('detail', out.detail, maxLen: 64);
+      final detailPart = detail.isEmpty ? '' : ' detail=$detail';
+      DebugLog.log(
+        'join',
+        'result ${r.rec.host}:${r.rec.port} game=${_gameKeyOf(r)} action=$action$detailPart',
+      );
     }
     if (out.kind != 'autoRetry' && retrying?.key == r.key) {
       stopRetry();
@@ -715,7 +748,7 @@ class JoinController {
     bool stale() => _disposed || gen != _retryGen;
     retrying = r;
     if (DebugLog.enabled) {
-      DebugLog.log('join', 'auto-retry start ${r.rec.host}:${r.rec.port}');
+      DebugLog.log('join', 'auto-retry start ${r.rec.host}:${r.rec.port} game=${_gameKeyOf(r)}');
     }
     model.rowsTouched();
     _auto
@@ -757,12 +790,12 @@ class JoinController {
       if (DebugLog.enabled) {
         DebugLog.log(
           'join',
-          'auto-retry tick ${r.rec.host}:${r.rec.port} players=${f == null ? 'miss' : '${f.players}/${f.max}'}',
+          'auto-retry tick ${r.rec.host}:${r.rec.port} game=${_gameKeyOf(r)} players=${f == null ? 'miss' : '${f.players}/${f.max}'}',
         );
       }
       if (_auto.tick(f == null ? null : playersText(f))) {
         if (DebugLog.enabled) {
-          DebugLog.log('join', 'auto-retry trigger ${r.rec.host}:${r.rec.port}');
+          DebugLog.log('join', 'auto-retry trigger ${r.rec.host}:${r.rec.port} game=${_gameKeyOf(r)}');
         }
         stopRetry(logCancel: false);
         final joining = _retryGen;
@@ -1126,17 +1159,18 @@ class JoinController {
 
   /// Directly connects to [r] using a specific locally configured client [entry] (e.g. from the Crossplay `Join with` submenu).
   Future<JoinOutcome> connectWithEntry(ListRow r, JoinEntry entry) async {
-    if (DebugLog.enabled) {
-      final full = r.rec.max > 0 && r.total >= r.rec.max;
-      DebugLog.log(
-        'join',
-        'connect ${r.rec.host}:${r.rec.port} game=${r.rec.game} players=${r.total}/${r.rec.max} full=$full',
-      );
-    }
     if (retrying != null && retrying!.key != r.key) {
       stopRetry();
     }
     _readEntries();
+    if (DebugLog.enabled) {
+      final full = r.rec.max > 0 && r.total >= r.rec.max;
+      final run = _runningSample(r);
+      DebugLog.log(
+        'join',
+        'connect ${r.rec.host}:${r.rec.port} game=${_gameKeyOf(r)} players=${r.total}/${r.rec.max} full=$full running=[$run] via=entry',
+      );
+    }
     final all = entries;
     final chosen = _prepareChosenEntry(entry, r, all);
     if (chosen.incompatible) {
@@ -1165,9 +1199,10 @@ class JoinController {
     }
     if (DebugLog.enabled) {
       final full = r.rec.max > 0 && r.total >= r.rec.max;
+      final run = _runningSample(r);
       DebugLog.log(
         'join',
-        'connect ${r.rec.host}:${r.rec.port} game=${r.rec.game} players=${r.total}/${r.rec.max} full=$full',
+        'connect ${r.rec.host}:${r.rec.port} game=${_gameKeyOf(r)} players=${r.total}/${r.rec.max} full=$full running=[$run] via=other',
       );
     }
     final all = entries;
@@ -1222,7 +1257,7 @@ class JoinController {
     final prev = retrying;
     final had = prev != null;
     if (had && logCancel && DebugLog.enabled) {
-      DebugLog.log('join', 'auto-retry cancel ${prev.rec.host}:${prev.rec.port}');
+      DebugLog.log('join', 'auto-retry cancel ${prev.rec.host}:${prev.rec.port} game=${_gameKeyOf(prev)}');
     }
     _retryGen++;
     _retry?.cancel();

@@ -140,11 +140,39 @@ class DetailsController extends ChangeNotifier with WidgetsBindingObserver {
 
   bool _pinned = false;
 
+  String _lastDetailSig = '';
+
+  void _logDetailUpdate(ListRow r, GameDef d, LiveResult res) {
+    if (!DebugLog.enabled || res.info == null) return;
+    final lines = detailLines(model.catalog, d, res);
+    String pick(String key) => lines.where((x) => x.$1 == key).map((x) => x.$2).firstOrNull ?? '';
+    final addons = DebugLog.safeVal('addons', pick('AddOns'), maxLen: 48);
+    final limits = DebugLog.safeVal('limits', pick('Limits'), maxLen: 48);
+    final sig = '${r.key}|${res.players.length}|${res.rules.length}|$addons|$limits';
+    if (sig == _lastDetailSig) return;
+    _lastDetailSig = sig;
+    DebugLog.log(
+      'detail',
+      'update ${r.rec.host}:${r.rec.port} game=${d.key} players=${res.players.length} cvars=${res.rules.length} '
+      'addons=${addons.isEmpty ? 'none' : addons} limits=${limits.isEmpty ? 'none' : limits}',
+    );
+  }
+
+  void _logSilent(ListRow r, GameDef? d, String reason) {
+    if (!DebugLog.enabled) return;
+    final lastPing = r.pings.isNotEmpty ? r.pings.last : r.rec.pingMs;
+    DebugLog.log(
+      'ui',
+      'silent ${r.rec.host}:${r.rec.port} game=${d?.key ?? r.rec.game} wasOnline=${r.online} lastPing=${lastPing}ms reason=$reason',
+    );
+  }
+
   void _selectRow(ListRow? next) {
     _stopTracking();
     _refreshGen++;
     asking = false;
     _tickSampled = false;
+    _lastDetailSig = '';
     row = next;
     final inviteOnly = next != null && next.rec.host.isEmpty && next.rec.invite.isNotEmpty;
     final wardogs = next != null && model.isWardogsRow(next);
@@ -355,15 +383,14 @@ class DetailsController extends ChangeNotifier with WidgetsBindingObserver {
         recordPing: !alreadySampled,
       );
       r.setPlayers(res.players, reportedCount: res.info!.players);
+      _logDetailUpdate(r, d, res);
     } else {
       _cache.remove(r.key);
       if (live == null) {
         answered = false;
       }
       if (!alreadySampled) {
-        if (DebugLog.enabled) {
-          DebugLog.log('ui', 'silent ${r.rec.host}:${r.rec.port} reason=tracker');
-        }
+        _logSilent(r, d, 'tracker');
         r.silent(at: model.now(), mono: model.mono());
       }
     }
@@ -434,12 +461,11 @@ class DetailsController extends ChangeNotifier with WidgetsBindingObserver {
         _cachePut(r.key, res);
         r.answer(info.copyWith(game: d.name, rehldsWon: info.rehldsWon ?? res.rehldsWon), at: model.now(), mono: model.mono());
         r.setPlayers(res.players, reportedCount: info.players);
+        _logDetailUpdate(r, d, res);
       } else {
         _cache.remove(r.key);
         if (queries) {
-          if (DebugLog.enabled) {
-            DebugLog.log('ui', 'silent ${r.rec.host}:${r.rec.port} reason=refresh');
-          }
+          _logSilent(r, d, 'refresh');
           r.silent(at: model.now(), mono: model.mono());
         }
       }
@@ -453,9 +479,7 @@ class DetailsController extends ChangeNotifier with WidgetsBindingObserver {
       tried = true;
       // without queries the feed failed, not the server: its row stays as it was
       if (!_reuse(r, d) && queries) {
-        if (DebugLog.enabled) {
-          DebugLog.log('ui', 'silent ${r.rec.host}:${r.rec.port} reason=refresh');
-        }
+        _logSilent(r, d, 'refresh_err');
         r.silent(at: model.now(), mono: model.mono());
       }
     } finally {
@@ -498,9 +522,7 @@ class DetailsController extends ChangeNotifier with WidgetsBindingObserver {
       if (f != null) {
         r.answer(f.copyWith(game: d?.name ?? f.game), at: model.now(), mono: model.mono());
       } else if (queries) {
-        if (DebugLog.enabled) {
-          DebugLog.log('ui', 'silent ${r.rec.host}:${r.rec.port} reason=refresh');
-        }
+        _logSilent(r, d, 'refresh');
         r.silent(at: model.now(), mono: model.mono());
       }
     } on Object {
@@ -508,9 +530,7 @@ class DetailsController extends ChangeNotifier with WidgetsBindingObserver {
         return;
       }
       if (queries) {
-        if (DebugLog.enabled) {
-          DebugLog.log('ui', 'silent ${r.rec.host}:${r.rec.port} reason=refresh');
-        }
+        _logSilent(r, d, 'refresh_err');
         r.silent(at: model.now(), mono: model.mono());
       }
     }

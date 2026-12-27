@@ -40,6 +40,29 @@ abstract final class DebugLog {
   );
 
   static final RegExp _lineBreakRx = RegExp(r'[\r\n]+');
+  static final Set<String> _onceKeys = <String>{};
+  static const int _maxOnceKeys = 512;
+
+  /// True when a setting or field key name looks sensitive and its value must be redacted.
+  static bool isSensitiveKey(String key) {
+    final k = key.toLowerCase();
+    return k.contains('pass') ||
+        k.contains('key') ||
+        k.contains('token') ||
+        k.contains('secret') ||
+        k.contains('rcon') ||
+        k.contains('auth');
+  }
+
+  /// Formats a single diagnostic value safely: masks sensitive keys, flattens line breaks, and bounds length.
+  static String safeVal(String key, String value, {int maxLen = 96}) {
+    if (isSensitiveKey(key)) return '***';
+    var clean = scrub(value).trim();
+    if (clean.length > maxLen) {
+      clean = '${clean.substring(0, maxLen)}...';
+    }
+    return clean;
+  }
 
   /// Removes secrets (passwords, Steam API keys, auth tokens) and flattens line breaks.
   static String scrub(String text) {
@@ -63,4 +86,17 @@ abstract final class DebugLog {
       // Diagnostic logging must never break normal execution.
     }
   }
+
+  /// Logs once per session for [dedupeKey] (bounded to avoid unbounded memory growth).
+  static bool logOnce(String dedupeKey, String tag, String message) {
+    if (sink == null) return false;
+    if (_onceKeys.contains(dedupeKey)) return false;
+    if (_onceKeys.length >= _maxOnceKeys) return false;
+    _onceKeys.add(dedupeKey);
+    log(tag, message);
+    return true;
+  }
+
+  /// Clears per-session dedupe keys (used by tests).
+  static void resetOnce() => _onceKeys.clear();
 }
