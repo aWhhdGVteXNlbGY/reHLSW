@@ -136,7 +136,7 @@ void main() {
               };
           for (var i = 1; i < v.length; i++) {
             if (col == 'game') continue;
-            final c = col == 'servers'
+            final c = col == 'servers' || col == 'map'
                 ? compareNatural(key(v[i - 1]) as String, key(v[i]) as String)
                 : Comparable.compare(key(v[i - 1]), key(v[i]));
             expect(asc ? c <= 0 : c >= 0, isTrue, reason: '$col asc=$asc at $i: ${key(v[i - 1])} / ${key(v[i])}');

@@ -8,6 +8,7 @@ import 'package:flutter_test/flutter_test.dart';
 /// File (under lib/) and why its pictures are no part of a window's first frames.
 const Map<String, String> allowed = <String, String>{
   'core/geo_service.dart': 'single 3:2 country flag atlas decoded once asynchronously at start, never per window opening',
+  'core/map_preview_io.dart': 'async on-demand L4D2 VTF map preview decoding in a worker isolate, never during window opening',
   'main.dart': 'check runs only: the shots of the windows (--shot)',
   'theme/kit.dart': 'the kit skins only; no shipped skin has a kit since Tiger went (13 S24a)',
   'theme/kit_raster.dart': 'the kit skins only; no shipped skin has a kit since Tiger went (13 S24a)',
