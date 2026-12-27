@@ -224,16 +224,19 @@ void main() {
     expect(bad, isEmpty);
   });
 
-  test('Steam GoldSrc hl.exe and HL mods (incl. CS 1.6, CZ, TFC) always join via hl.exe directly, never steam://connect', () async {
-    const steamCz = JoinEntry(id: 'hl-steam', title: 'Condition Zero (Steam)', exe: r'C:\Steam\steamapps\common\Half-Life\hl.exe', gameKey: 'halflife_steam', launchOptions: '-game czero', useSteam: true);
+  test('Steam GoldSrc hl.exe and HL mods (incl. CS 1.6, CZ, TFC) join via hl.exe by default and honor explicit useSteam', () async {
+    const steamCz = JoinEntry(id: 'hl-steam', title: 'Condition Zero (Steam)', exe: r'C:\Steam\steamapps\common\Half-Life\hl.exe', gameKey: 'halflife_steam', launchOptions: '-game czero', direct: true);
     final got = await _Run(c, const [steamCz]).join(const JoinRow(host: host, port: 1343, game: 'Half-Life (Steam)', folder: 'czero', proto: 48));
     expect(got, 'started: -game czero +connect $host:1343');
-    const steamCs = JoinEntry(id: 'cs-steam', title: 'Counter-Strike (Steam)', exe: r'C:\Steam\steamapps\common\Half-Life\hl.exe', gameKey: 'halflife_steam', launchOptions: '-game cstrike -console', useSteam: true);
+    const steamCs = JoinEntry(id: 'cs-steam', title: 'Counter-Strike (Steam)', exe: r'C:\Steam\steamapps\common\Half-Life\hl.exe', gameKey: 'halflife_steam', launchOptions: '-game cstrike -console', direct: true);
     final gotCs = await _Run(c, const [steamCs]).join(const JoinRow(host: host, port: 27015, game: 'Counter-Strike 1.6', folder: 'cstrike', proto: 48));
     expect(gotCs, 'started: -console -game cstrike +connect $host:27015');
-    const steamHlBase = JoinEntry(id: 'hl-base', title: 'Half-Life (Steam)', exe: r'C:\Steam\steamapps\common\Half-Life\hl.exe', gameKey: 'halflife_steam', useSteam: true);
+    const steamHlBase = JoinEntry(id: 'hl-base', title: 'Half-Life (Steam)', exe: r'C:\Steam\steamapps\common\Half-Life\hl.exe', gameKey: 'halflife_steam', direct: true);
     final gotTfc = await _Run(c, const [steamHlBase]).join(const JoinRow(host: host, port: 27015, game: 'Team Fortress Classic', folder: 'tfc', proto: 48));
     expect(gotTfc, 'started: -game tfc +connect $host:27015');
+    const steamCsExplicit = JoinEntry(id: 'cs-steam-opt', title: 'Counter-Strike (Steam)', exe: r'C:\Steam\steamapps\common\Half-Life\hl.exe', gameKey: 'counterstrike16', steamAppId: 10, launchOptions: '-game cstrike', useSteam: true);
+    final gotCsSteam = await _Run(c, const [steamCsExplicit]).join(const JoinRow(host: host, port: 27015, game: 'Counter-Strike 1.6', folder: 'cstrike', proto: 48));
+    expect(gotCsSteam, 'steam: steam://connect/$host:27015');
     const wonHl = JoinEntry(id: 'hl-won', title: 'Half-Life (WON)', exe: r'C:\Sierra\Half-Life\hl.exe', gameKey: 'halflife_won');
     final gotWon = await _Run(c, const [wonHl]).join(const JoinRow(host: host, port: 27015, game: 'Half-Life (WON)', folder: 'cstrike', proto: 46));
     expect(gotWon, startsWith('started:'));
@@ -243,15 +246,15 @@ void main() {
     expect(gotDirect, startsWith('started:'));
   });
 
-  test('08 G13c a Steam copy that joins by Steam opens the Steam link; Sven Co-op with svencoop.exe joins directly', () async {
+  test('08 G13c a Steam copy that joins by Steam opens the Steam link; Sven Co-op with svencoop.exe joins directly by default', () async {
     const css = JoinEntry(id: 'css', title: 'Counter-Strike: Source', exe: r'C:\Steam\steamapps\common\Counter-Strike Source\hl2.exe', gameKey: 'cs_source', steamAppId: 240, useSteam: true);
     final gotCss = await _Run(c, const [css]).join(const JoinRow(host: host, port: 27015, game: 'Counter-Strike: Source'));
     expect(gotCss, 'steam: steam://connect/$host:27015');
     const cssExe = JoinEntry(id: 'css', title: 'Counter-Strike: Source', exe: r'C:\Steam\steamapps\common\Counter-Strike Source\hl2.exe', gameKey: 'cs_source', direct: true);
     final gotCssExe = await _Run(c, const [cssExe]).join(const JoinRow(host: host, port: 27015, game: 'Counter-Strike: Source'));
     expect(gotCssExe, startsWith('started:'));
-    // Sven Co-op joins directly via svencoop.exe (steam://connect hangs on passworded servers)
-    const sven = JoinEntry(id: 'sven', title: 'Sven Co-op', exe: r'C:\Steam\steamapps\common\Sven Co-op\svencoop.exe', gameKey: 'svencoop', useSteam: true);
+    // Sven Co-op joins directly via svencoop.exe by default (steam://connect hangs on passworded servers)
+    const sven = JoinEntry(id: 'sven', title: 'Sven Co-op', exe: r'C:\Steam\steamapps\common\Sven Co-op\svencoop.exe', gameKey: 'svencoop', direct: true);
     final gotSven = await _Run(c, const [sven]).join(const JoinRow(host: host, port: 27015, game: 'Sven Co-op', proto: 48));
     expect(gotSven, 'started: +connect $host:27015');
   });

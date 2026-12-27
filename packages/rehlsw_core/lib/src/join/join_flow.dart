@@ -218,6 +218,7 @@ class JoinFlow {
     this.exeVersion,
     this.findSteamHlExe,
     this.findSteamExe,
+    this.runningProcesses,
     this.vrisingPersistenceVersion,
     this.dirExists,
     this.windows = true,
@@ -248,6 +249,9 @@ class JoinFlow {
 
   /// Local Steam client binary (`steam.exe` / `steam`) for `-applaunch` process starts; null falls back to `steam://run`.
   final String? Function()? findSteamExe;
+
+  /// Optional callback returning currently running process names (safe no-op when null, e.g. on Web Lite).
+  final Set<String> Function()? runningProcesses;
 
   /// Reads V Rising PersistenceVersion (default 4) for an optional local install dir.
   final int Function(String? entryDir)? vrisingPersistenceVersion;
@@ -878,6 +882,22 @@ class JoinFlow {
     // 08 G13c: Join servers with Steam (or never set on a Steam copy) opens the Steam link; Game executable starts the program
     // a launcher game set to Start the game directly starts its program: Steam would open its launcher
     final ld = def ?? _def(r.game.isNotEmpty ? r.game : r.title);
+    if (!e.incomplete && isSteamGoldSrcEntry(e)) {
+      final running = runningProcesses?.call();
+      if (running != null && running.isNotEmpty && isGoldSrcExeRunning(e.exe, running)) {
+        final ip = resolvedIp ?? await _ipv4(r.host);
+        final sport = r.qport > 0 ? r.qport : r.port;
+        final steamDef = (ld != null && isSteamDef(ld) && ld.family == 'goldsrc')
+            ? ld
+            : (catalog.byKey(e.gameKey) ?? catalog.byKey('halflife_steam'));
+        final warmUrl = steamUrl(steamDef, steamDef?.name ?? r.game, ip, sport, password: pw);
+        if (warmUrl != null) {
+          final err = await launcher.open(warmUrl);
+          log.log('Join (Steam, already running): ${e.title} $warmUrl -> ${err ?? 'started'}');
+          return err == null ? JoinOutcome('steam', warmUrl, e.exe) : JoinOutcome('failed', err);
+        }
+      }
+    }
     final isVrising = ld?.key == 'vrising';
     final direct = ld != null && isLauncherGame(ld) && (launcherDirect || settings['join.mode.${ld.key}'] == 'direct');
     final bySteam = joinsBySteam(e, launcherDirect: direct, def: ld);

@@ -482,4 +482,204 @@ void main() {
     expect(plan.kind, StartKind.steam);
     expect(plan.url, 'steam://rungameid/393380');
   });
+
+  group('Steam GoldSrc cold-start, warm-start IPC handoff, and explicit Steam launcher', () {
+    const cs16Win = JoinEntry(
+      id: 'cs16-win',
+      title: 'Counter-Strike 1.6',
+      exe: r'C:\Steam\steamapps\common\Half-Life\hl.exe',
+      gameKey: 'counterstrike16',
+      steamAppId: 10,
+      launchOptions: '-game cstrike -console',
+      direct: true,
+    );
+    const cs16Linux = JoinEntry(
+      id: 'cs16-lin',
+      title: 'Counter-Strike 1.6',
+      exe: '/home/user/.steam/steam/steamapps/common/Half-Life/hl_linux',
+      gameKey: 'counterstrike16',
+      steamAppId: 10,
+      launchOptions: '-game cstrike',
+      direct: true,
+    );
+    const wonHl = JoinEntry(
+      id: 'won-hl',
+      title: 'Half-Life 1.1.1.0',
+      exe: r'C:\Sierra\Half-Life\hl.exe',
+      gameKey: 'halflife_won',
+      goldVersion: '1.1.1.0',
+      launchOptions: '-game cstrike',
+      direct: true,
+    );
+    const xashHl = JoinEntry(
+      id: 'xash-hl',
+      title: 'Half-Life (Xash3D)',
+      exe: r'C:\Games\Xash3D\xash3d.exe',
+      gameKey: 'halflife_xash3d',
+      launchOptions: '-game cstrike',
+      direct: true,
+    );
+    const standaloneCs = JoinEntry(
+      id: 'standalone-cs',
+      title: 'Counter-Strike 1.6',
+      exe: r'C:\Games\CS16\hl.exe',
+      gameKey: 'counterstrike16',
+      launchOptions: '-game cstrike',
+      direct: true,
+    );
+
+    Future<(JoinOutcome, FakeLauncher, JoinLog)> runFlow(
+      JoinEntry entry,
+      JoinRow row, {
+      Set<String> Function()? runningProcesses,
+      String? password,
+      bool windows = true,
+    }) async {
+      final clock = FakeClock();
+      final launcher = FakeLauncher();
+      final log = JoinLog();
+      final flow = JoinFlow(
+        catalog: c,
+        clock: clock,
+        ui: ScriptUi(),
+        launcher: launcher,
+        passwords: SavedPasswords(MemStore()),
+        settings: <String, String>{},
+        history: History(),
+        log: log,
+        entries: [entry],
+        quick: (r) async => null,
+        resolve: (h, ms) async => '198.51.100.77',
+        runningProcesses: runningProcesses,
+        windows: windows,
+      );
+      final out = await clock.run(
+        () => flow.connect(row, password: password, force: true, asked: true),
+      );
+      return (out, launcher, log);
+    }
+
+    test('cold start launches hl.exe directly when not already running', () async {
+      final (out, launcher, _) = await runFlow(
+        cs16Win,
+        const JoinRow(host: '198.51.100.7', port: 27015, game: 'Counter-Strike 1.6', folder: 'cstrike', proto: 48),
+        runningProcesses: () => const {'steam', 'hl2', 'rehlsw'},
+      );
+      expect(out.kind, 'started');
+      expect(launcher.opened, isEmpty);
+      expect(launcher.started.single.file, cs16Win.exe);
+      expect(launcher.started.single.args, <String>['-console', '-game', 'cstrike', '+connect', '198.51.100.7:27015']);
+    });
+
+    test('warm start routes via steam://connect when hl.exe or hl_linux is already running (with and without password)', () async {
+      for (final procs in const <Set<String>>[{'hl'}, {'hl.exe'}, {'HL.EXE'}]) {
+        final (out, launcher, log) = await runFlow(
+          cs16Win,
+          const JoinRow(host: 'cs.example.org', port: 27015, game: 'Counter-Strike 1.6', folder: 'cstrike', proto: 48),
+          runningProcesses: () => procs,
+        );
+        expect(out.kind, 'steam', reason: 'procs=$procs');
+        expect(out.exe, cs16Win.exe);
+        expect(launcher.started, isEmpty);
+        expect(launcher.opened.single, 'steam://connect/198.51.100.77:27015');
+        expect(log.lines.join('\n'), contains('Join (Steam, already running):'));
+      }
+
+      // Passworded warm start includes /<password> and redacts it in the log.
+      final (pwOut, pwLauncher, pwLog) = await runFlow(
+        cs16Win,
+        const JoinRow(host: '198.51.100.7', port: 27015, game: 'Counter-Strike 1.6', folder: 'cstrike', proto: 48, locked: true),
+        runningProcesses: () => const {'hl'},
+        password: 'clan_pass1',
+      );
+      expect(pwOut.kind, 'steam');
+      expect(pwLauncher.started, isEmpty);
+      expect(pwLauncher.opened.single, 'steam://connect/198.51.100.7:27015/clan_pass1');
+      expect(pwLog.lines.join('\n'), contains('Join (Steam, already running):'));
+      expect(pwLog.lines.join('\n'), isNot(contains('clan_pass1')));
+
+      // Linux hl_linux warm start (case-insensitive).
+      final (linOut, linLauncher, linLog) = await runFlow(
+        cs16Linux,
+        const JoinRow(host: '198.51.100.8', port: 27016, game: 'Counter-Strike 1.6', folder: 'cstrike', proto: 48),
+        runningProcesses: () => const {'HL_LINUX'},
+        windows: false,
+      );
+      expect(linOut.kind, 'steam');
+      expect(linOut.exe, cs16Linux.exe);
+      expect(linLauncher.started, isEmpty);
+      expect(linLauncher.opened.single, 'steam://connect/198.51.100.8:27016');
+      expect(linLog.lines.join('\n'), contains('Join (Steam, already running):'));
+    });
+
+    test('non-Steam WON, Xash3D, and standalone GoldSrc stay direct even when hl.exe is already running', () async {
+      final (wonOut, wonLauncher, _) = await runFlow(
+        wonHl,
+        const JoinRow(host: '198.51.100.9', port: 27015, game: 'Half-Life (WON)', folder: 'cstrike', proto: 46),
+        runningProcesses: () => const {'hl', 'hl.exe'},
+      );
+      expect(wonOut.kind, 'started');
+      expect(wonLauncher.opened, isEmpty);
+      expect(wonLauncher.started.single.file, wonHl.exe);
+
+      final (xashOut, xashLauncher, _) = await runFlow(
+        xashHl,
+        const JoinRow(host: '198.51.100.9', port: 27015, game: 'Half-Life (Xash3D)', folder: 'cstrike', proto: 48),
+        runningProcesses: () => const {'xash3d', 'xash3d.exe', 'hl', 'hl.exe'},
+      );
+      expect(xashOut.kind, 'started');
+      expect(xashLauncher.opened, isEmpty);
+      expect(xashLauncher.started.single.file, xashHl.exe);
+
+      final (standaloneOut, standaloneLauncher, _) = await runFlow(
+        standaloneCs,
+        const JoinRow(host: '198.51.100.9', port: 27015, game: 'Counter-Strike 1.6', folder: 'cstrike', proto: 48),
+        runningProcesses: () => const {'hl', 'hl.exe'},
+      );
+      expect(standaloneOut.kind, 'started');
+      expect(standaloneLauncher.opened, isEmpty);
+      expect(standaloneLauncher.started.single.file, standaloneCs.exe);
+    });
+
+    test('explicit joinLauncher == steam is preserved through OptionsDraft, joinsUsingSteam, joinsBySteam, and JoinFlow', () async {
+      final fs = MemLibFs()..put(cs16Win.exe, [1]);
+      final entry = LibraryEntry(id: '00000000-0000-0000-0000-000000000010')
+        ..title = 'Counter-Strike 1.6'
+        ..gameKey = 'counterstrike16'
+        ..exePath = cs16Win.exe
+        ..steamAppId = 10
+        ..launcher = 'steam'
+        ..useSteam = true;
+      final lib = Library(fs, '/user')..entries.add(entry);
+
+      // Default (unset joinLauncher): OptionsDraft shows Game executable, joinsUsingSteam/joinsBySteam are false.
+      final draftDefault = OptionsDraft(GameOptions(c, fs, entry), lib);
+      expect(draftDefault.joinLauncher, '');
+      expect(joinsUsingSteam(entry), isFalse);
+      expect(joinsBySteam(joinEntryOf(entry), def: c.byKey('counterstrike16')), isFalse);
+
+      // User explicitly picks Steam in Game Options and saves.
+      draftDefault
+        ..joinLauncher = 'steam'
+        ..apply();
+      expect(entry.joinLauncher, 'steam');
+      expect(joinsUsingSteam(entry), isTrue);
+      expect(joinsBySteam(joinEntryOf(entry), def: c.byKey('counterstrike16')), isTrue);
+
+      // Reopening Game Options preserves the explicit Steam selection.
+      final reopened = OptionsDraft(GameOptions(c, fs, entry), lib);
+      expect(reopened.joinLauncher, 'steam');
+      expect(joinsBySteam(reopened.planned, def: c.byKey('counterstrike16')), isTrue);
+
+      // JoinFlow honors explicit Steam even on cold start (hl.exe not running).
+      final (out, launcher, _) = await runFlow(
+        joinEntryOf(entry),
+        const JoinRow(host: '198.51.100.15', port: 27015, game: 'Counter-Strike 1.6', folder: 'cstrike', proto: 48),
+        runningProcesses: () => const <String>{},
+      );
+      expect(out.kind, 'steam');
+      expect(launcher.started, isEmpty);
+      expect(launcher.opened.single, 'steam://connect/198.51.100.15:27015');
+    });
+  });
 }

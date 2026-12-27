@@ -465,6 +465,7 @@ class JoinController {
     exeVersion: library?.exeVersion,
     findSteamHlExe: library == null ? null : _findSteamHlExe,
     findSteamExe: library == null ? null : () => library!.steam.steamExecutable(),
+    runningProcesses: system.runningNames,
     vrisingPersistenceVersion: library == null ? null : _vrisingPersistenceVersion,
     dirExists: dirExists ??
         (library == null
@@ -1087,20 +1088,18 @@ class JoinController {
   }
 
   /// Resolves the freshest library entry for a manual client pick (`Join with` / `Connect using other client`),
-  /// preserving all user launch options and ensuring Steam GoldSrc mods (incl. CS 1.6) run via `hl.exe` directly
-  /// rather than Steam's `steam://connect` join dialog.
+  /// preserving all user launch options and honoring an explicit Steam join launcher setting.
   JoinEntry _prepareChosenEntry(JoinEntry picked, ListRow r, List<JoinEntry> all) {
     final fresh = all.where((e) => e.id == picked.id).firstOrNull ?? picked;
     final resolved = resolveSteamGoldSrcEntry(fresh, all, findSteamHlExe: library == null ? null : _findSteamHlExe);
-    final isSteamGoldMod = steamGoldSrcDirectKeys.contains(resolved.gameKey) || goldSrcEngineApps.contains(resolved.steamAppId);
     final resolvedExe = resolved.exe.trim();
-    final forceDirect = resolvedExe.isNotEmpty && (isSteamGoldMod || isSteamGoldSrcExe(resolvedExe) || !resolved.useSteam);
+    final useDirect = resolvedExe.isNotEmpty && !resolved.useSteam;
     final serverKey = model.catalog.byName(r.rec.game)?.key ?? '';
     return resolved.copyWith(
       exe: resolvedExe,
       launchOptions: resolved.launchOptions.trim(),
-      useSteam: forceDirect ? false : resolved.useSteam,
-      direct: forceDirect ? true : resolved.direct,
+      useSteam: useDirect ? false : resolved.useSteam,
+      direct: useDirect ? true : resolved.direct,
       gameKey: resolved.gameKey.isNotEmpty ? resolved.gameKey : serverKey,
       also: const <String>[],
     );

@@ -275,7 +275,7 @@ void optionsTests() {
       expect(OptionsDraft(GameOptions(cat, fs, n), Library(fs, 'C:/e')..entries.add(n)).joinLauncher, 'steam');
     });
 
-    test('08 G13c a join goes the way Join servers with says; Steam HL/mods with hl.exe always join via executable', () {
+    test('08 G13c a join goes the way Join servers with says; Steam HL/mods with hl.exe default to executable and honor explicit steam', () {
       LibraryEntry css({String? start, String? join, bool? steam}) => LibraryEntry(id: '00000000-0000-0000-0000-000000000005')
         ..gameKey = 'cs_source'
         ..exePath = r'C:\Steam\steamapps\common\Counter-Strike Source\hl2.exe'
@@ -289,18 +289,25 @@ void optionsTests() {
       expect(way(css(start: 'steam', join: '', steam: true)), (false, true), reason: 'Game executable chosen for the join');
       expect(way(css(start: '', join: 'steam', steam: false)), (true, false), reason: 'Steam chosen for the join, the start by the program');
       expect(way(css(start: '', steam: false)), (false, true), reason: 'never set: the start choice, the program');
-      final hl = LibraryEntry(id: '00000000-0000-0000-0000-000000000008')
+      final hlDefault = LibraryEntry(id: '00000000-0000-0000-0000-000000000008')
+        ..gameKey = 'halflife_steam'
+        ..exePath = r'C:\Steam\steamapps\common\Half-Life\hl.exe'
+        ..steamAppId = 70
+        ..launcher = 'steam'
+        ..useSteam = true;
+      expect(way(hlDefault), (false, true), reason: 'Steam Half-Life / HL mods with hl.exe default to executable when joinLauncher is unset');
+      final hlSteam = LibraryEntry(id: '00000000-0000-0000-0000-000000000009')
         ..gameKey = 'halflife_steam'
         ..exePath = r'C:\Steam\steamapps\common\Half-Life\hl.exe'
         ..steamAppId = 70
         ..launcher = 'steam'
         ..joinLauncher = 'steam'
         ..useSteam = true;
-      expect(way(hl), (false, true), reason: 'Steam Half-Life / HL mods with hl.exe always join via executable');
+      expect(way(hlSteam), (true, false), reason: 'explicit joinLauncher == steam is preserved for Steam Half-Life');
       final sven = LibraryEntry(id: '00000000-0000-0000-0000-000000000006')
         ..gameKey = 'svencoop'
         ..exePath = r'C:\Steam\steamapps\common\Sven Co-op\svencoop.exe';
-      expect(way(sven), (false, true), reason: 'Sven Co-op with svencoop.exe always joins directly via executable');
+      expect(way(sven), (false, true), reason: 'Sven Co-op with svencoop.exe defaults to executable');
       final tf2 = LibraryEntry(id: '00000000-0000-0000-0000-000000000008')
         ..gameKey = 'teamfortress2'
         ..exePath = r'C:\Steam\steamapps\common\Team Fortress 2\tf_win64.exe';
@@ -311,7 +318,8 @@ void optionsTests() {
         ..joinLauncher = '';
       expect(way(none), (true, false), reason: 'without a program by Steam');
       expect(joinsUsingSteam(css(start: 'steam', join: '', steam: true)), isFalse);
-      expect(joinsUsingSteam(hl), isFalse);
+      expect(joinsUsingSteam(hlDefault), isFalse);
+      expect(joinsUsingSteam(hlSteam), isTrue);
     });
 
     test('join mode of a launcher game goes into the settings; config program and sizes', () {

@@ -122,10 +122,10 @@ const String incompleteText = 'The install is not finished.';
 const String steamNotOpenText = 'Steam could not be opened. Is Steam installed?';
 const String optionsDroppedText = 'Started without the launch options: they do not fit a Steam link.';
 
-/// hl.exe inside a Steam library: its mods are Steam apps of their own (08 G13).
+/// hl.exe or hl_linux inside a Steam library: its mods are Steam apps of their own (08 G13).
 bool isSteamGoldSrcExe(String exe) {
   final p = exe.replaceAll('/', r'\').toLowerCase();
-  return p.contains(r'\steamapps\common\') && p.endsWith(r'\hl.exe');
+  return p.contains(r'\steamapps\common\') && (p.endsWith(r'\hl.exe') || p.endsWith(r'\hl_linux'));
 }
 
 /// Steam Half-Life and its hl.exe mods (excluding standalone Sven Co-op 5).
@@ -177,14 +177,42 @@ JoinEntry resolveSteamGoldSrcEntry(
   return e.copyWith(exe: resolvedExe, launchOptions: resolvedOpts, useSteam: false, direct: true);
 }
 
-/// Steam Half-Life and its mods (incl. CS 1.6) with a local executable always join servers directly via the executable,
-/// never through Steam's steam://connect join dialog.
+/// Steam Half-Life and its mods (incl. CS 1.6) with a local executable default to joining servers directly via the
+/// executable on cold start (unless the user explicitly chose Steam in Game Options).
 bool joinsDirectGoldSrc(JoinEntry e, [GameDef? def]) =>
     e.exe.trim().isNotEmpty &&
     (isSteamGoldSrcExe(e.exe) ||
         steamGoldSrcDirectKeys.contains(e.gameKey) ||
         goldSrcEngineApps.contains(e.steamAppId) ||
         (def != null && steamGoldSrcDirectKeys.contains(def.key)));
+
+/// True when [e] is a Steam GoldSrc installation with a local executable (never WON, Xash3D, or standalone non-Steam).
+bool isSteamGoldSrcEntry(JoinEntry e) {
+  if (e.exe.trim().isEmpty || isXash3dEntry(e) || e.gameKey == 'halflife_won') return false;
+  if (isSteamGoldSrcExe(e.exe)) return true;
+  return isSteamInstallEntry(e) &&
+      (steamGoldSrcDirectKeys.contains(e.gameKey) || goldSrcEngineApps.contains(e.steamAppId));
+}
+
+/// True when [running] reports the target GoldSrc executable of [exe] as already running (case-insensitive,
+/// matching both full filenames like `hl.exe` / `hl_linux` and Windows extension-stripped names like `hl` / `svencoop`).
+bool isGoldSrcExeRunning(String exe, Set<String> running) {
+  if (running.isEmpty) return false;
+  final base = exe.trim().replaceAll(r'\', '/').split('/').last.toLowerCase();
+  if (base.isEmpty) return false;
+  final stem = base.endsWith('.exe') ? base.substring(0, base.length - 4) : base;
+  final isHl = base == 'hl.exe' || base == 'hl_linux';
+  final isSven = base == 'svencoop.exe' || base == 'svencoop_linux';
+  for (final raw in running) {
+    final p = raw.trim().toLowerCase();
+    if (p.isEmpty) continue;
+    final pStem = p.endsWith('.exe') ? p.substring(0, p.length - 4) : p;
+    if (p == base || pStem == stem) return true;
+    if (isHl && (p == 'hl_linux' || pStem == 'hl')) return true;
+    if (isSven && (p == 'svencoop_linux' || pStem == 'svencoop')) return true;
+  }
+  return false;
+}
 
 final RegExp _appId = RegExp(r'^[1-9]\d{0,9}$');
 
@@ -238,14 +266,13 @@ String steamStartUrl(int app, String options) {
   return (t.isEmpty ? null : steamRunUrl(app, t)) ?? 'steam://rungameid/$app';
 }
 
-/// Does a join of [e] go by Steam (08 G13c)? No program: always; anti-cheat Steam installs: always; a launcher game set
-/// to direct starts its program (unless anti-cheat requires Steam); Steam Half-Life / HL mods (incl. CS 1.6, Sven Co-op)
-/// with a local executable always join via the executable.
+/// Does a join of [e] go by Steam (08 G13c)? No program: always. Anti-cheat Steam installs: always. A launcher game set
+/// to direct starts its program (unless anti-cheat requires Steam). Explicit `useSteam` on GoldSrc entries is respected.
 bool joinsBySteam(JoinEntry e, {bool launcherDirect = false, GameDef? def}) =>
     e.exe.trim().isEmpty ||
     requiresSteamAntiCheat(e, def) ||
     def?.key == 'vrising' ||
-    (!joinsDirectGoldSrc(e, def) && e.useSteam && !launcherDirect);
+    (e.useSteam && !launcherDirect);
 
 /// Plans the start of [e] (J10b): Launch when [join] is null, else a join with its arguments. [def] is the game started
 /// (the server's game for a join). [launcherDirect]: a launcher game set to Start the game directly (J7).

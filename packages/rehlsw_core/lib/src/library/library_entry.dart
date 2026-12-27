@@ -238,13 +238,15 @@ bool isSteamHalfLifeEntry(LibraryEntry g) {
   if (isXash3DEntry(g)) return false;
   if (const <String>{'halflife_steam', 'counterstrike16', 'cs_cz', 'dod_13', 'tfc', 'svencoop'}.contains(g.gameKey)) return true;
   final p = exe.replaceAll('/', r'\').toLowerCase();
-  return p.contains(r'\steamapps\common\') && p.endsWith(r'\hl.exe');
+  return p.contains(r'\steamapps\common\') && (p.endsWith(r'\hl.exe') || p.endsWith(r'\hl_linux'));
 }
 
-/// Joins by Steam (08 G13c): "Join servers with" Steam, or never set and the start is by Steam; without a program always.
-/// Steam Half-Life and its mods (incl. CS 1.6) with a local executable always join via the executable, never Steam's join dialog.
+/// Joins by Steam (08 G13c): "Join servers with" Steam, or never set and the start is by Steam. Without a program, always.
+/// Steam Half-Life and its mods (incl. CS 1.6) with a local executable default to joining via the executable when unset,
+/// while honoring an explicit Steam choice in Game Options.
 bool joinsUsingSteam(LibraryEntry g) =>
-    g.exePath.trim().isEmpty || (!isSteamHalfLifeEntry(g) && (g.joinLauncher ?? (startsUsingSteam(g) ? 'steam' : '')) == 'steam');
+    g.exePath.trim().isEmpty ||
+    (g.joinLauncher ?? (isSteamHalfLifeEntry(g) ? '' : (startsUsingSteam(g) ? 'steam' : ''))) == 'steam';
 
 /// A Steam app with no program set: only Steam can start it, whatever an older save says (08 G13b).
 bool steamWithoutProgram(LibraryEntry g) => g.exePath.trim().isEmpty && (g.steamAppId > 0 || (g.launchIds?['steam'] ?? '').isNotEmpty);

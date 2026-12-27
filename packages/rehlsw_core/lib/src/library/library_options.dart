@@ -249,8 +249,9 @@ class OptionsDraft {
       config: g.configPath,
       launchOptions: g.launchOptions,
       launcher: start,
-      // Join servers with: Steam Half-Life / mods with an exe always join via Game executable; else follow start choice while unset (G13b)
-      joinLauncher: steamOnly ? 'steam' : (isSteamHalfLifeEntry(g) ? '' : (g.joinLauncher ?? start)),
+      // Join servers with: Steam Half-Life / mods with an exe default to Game executable when unset,
+      // while preserving an explicit choice (G13b, G13c).
+      joinLauncher: steamOnly ? 'steam' : (g.joinLauncher ?? (isSteamHalfLifeEntry(g) ? '' : start)),
       launchId: g.launchIds?[start.isEmpty ? 'steam' : start] ?? (g.steamAppId > 0 ? '${g.steamAppId}' : ''),
       goldVersion: g.goldVersion,
       iconFile: g.iconFile,

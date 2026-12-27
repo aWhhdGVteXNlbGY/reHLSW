@@ -228,6 +228,52 @@ void main() {
     expect(testLauncher.started.single.file, '/mock/games/openarena/openarena.exe');
     expect(testLauncher.started.single.args, <String>['+set', 'fs_game', 'osp', '+connect', '198.51.100.13:27960']);
   });
+
+  test('JoinController hands off Steam CS 1.6 to steam://connect when hl is already running and honors explicit joinLauncher == steam', () async {
+    final fs = MemLibFs();
+    final cs16 = LibraryEntry(id: '88888888-8888-4888-8888-888888888888')
+      ..title = 'Counter-Strike 1.6'
+      ..exePath = steamExe
+      ..gameKey = 'counterstrike16'
+      ..steamAppId = 10
+      ..launchOptions = '-game cstrike';
+    final lib = AppLibrary(catalog, Library(fs, '/user')..entries.add(cs16), fs: fs);
+    final sys = FakeSystem();
+    final testLauncher = FakeLauncher();
+    final jc = JoinController(model: model(), ui: _Ui(), launcher: testLauncher, store: MemStore(), system: sys, library: lib, windows: true);
+    addTearDown(jc.dispose);
+
+    final csRow = ListRow(
+      rec('CS 1.6 Server', '198.51.100.25', 27015, game: 'Counter-Strike 1.6').copyWith(folder: 'cstrike', proto: 48),
+      query: const Endpoint('198.51.100.25', 27015),
+    );
+
+    // Cold start: direct hl.exe launch.
+    final cold = await jc.connect(csRow, force: true);
+    expect(cold.kind, 'started');
+    expect(testLauncher.opened, isEmpty);
+    expect(testLauncher.started.single.file, steamExe);
+
+    // Warm start: Win32.runningNames() reports 'hl' -> steam://connect handoff.
+    testLauncher.started.clear();
+    sys.names.add('hl');
+    final warm = await jc.connect(csRow, force: true);
+    expect(warm.kind, 'steam');
+    expect(testLauncher.started, isEmpty);
+    expect(testLauncher.opened.single, 'steam://connect/198.51.100.25:27015');
+
+    // Explicit joinLauncher == 'steam' respected even on cold start via connectWithEntry.
+    sys.names.clear();
+    testLauncher.opened.clear();
+    OptionsDraft(GameOptions(catalog, fs, cs16), lib.lib)
+      ..joinLauncher = 'steam'
+      ..apply();
+    lib.touched();
+    final explicit = await jc.connectWithEntry(csRow, lib.joinEntries.single);
+    expect(explicit.kind, 'steam');
+    expect(testLauncher.started, isEmpty);
+    expect(testLauncher.opened.single, 'steam://connect/198.51.100.25:27015');
+  });
 }
 
 class _ShortPathFs extends MemLibFs {
