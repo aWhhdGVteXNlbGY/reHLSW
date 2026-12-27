@@ -827,6 +827,148 @@ video {
   background: var(--surface);
 }
 
+/* Fake Server Filter section */
+.ff-meta {
+  margin: 14px 0 0;
+  padding-top: 12px;
+  border-top: 1px solid var(--rule-soft);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.5;
+  color: #787878;
+}
+
+.ff-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px 16px;
+  margin-bottom: 10px;
+}
+
+.ff-head-label {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: #ffffff;
+}
+
+.ff-head-stat {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--ink-dim);
+}
+
+.ff-table-wrap {
+  width: 100%;
+  overflow-x: auto;
+}
+
+.ff-table th,
+.ff-table td {
+  padding: 9px 14px 9px 0;
+}
+
+.ff-table th:last-child,
+.ff-table td:last-child {
+  padding-right: 0;
+}
+
+.ff-table tr[hidden] {
+  display: none;
+}
+
+.ff-game {
+  color: #f0f0f0;
+}
+
+.ff-table .ff-num {
+  text-align: right;
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.ff-table thead th.ff-num {
+  font-size: 10.5px;
+}
+
+.ff-dim {
+  color: var(--ink-dim);
+}
+
+.ff-strong {
+  color: #ffffff;
+  font-weight: 500;
+}
+
+.ff-col-share {
+  width: 186px;
+}
+
+.ff-table th.ff-col-share,
+.ff-table td.ff-col-share {
+  padding-left: 20px;
+  padding-right: 24px;
+}
+
+.ff-share {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+}
+
+.ff-bar-track {
+  display: block;
+  width: 84px;
+  height: 4px;
+  background: #262626;
+  flex-shrink: 0;
+  overflow: hidden;
+}
+
+.ff-bar-fill {
+  display: block;
+  height: 100%;
+  background: #ffffff;
+}
+
+.ff-pct {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+  min-width: 44px;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.ff-col-bans {
+  white-space: nowrap;
+}
+
+.ff-bans-main {
+  display: block;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+  line-height: 1.35;
+}
+
+.ff-toggle-bar {
+  margin-top: 12px;
+}
+
+.ff-notes {
+  margin-top: 28px;
+}
+
 /* Download section with subtle zoomed CD background */
 .ed-section--download {
   position: relative;
@@ -1784,6 +1926,52 @@ video {
   .catalog-scroll .col-proto,
   .catalog-scroll .col-client {
     white-space: normal;
+  }
+
+  .ff-table th,
+  .ff-table td {
+    padding: 8px 12px 8px 0;
+    font-size: 12px;
+  }
+
+  .ff-table .ff-num {
+    font-size: 11.5px;
+  }
+
+  .ff-table .ff-col-total,
+  .ff-table .ff-col-bans {
+    display: none;
+  }
+
+  .ff-col-share {
+    width: 64px;
+    text-align: right;
+  }
+
+  .ff-table th.ff-col-share,
+  .ff-table td.ff-col-share {
+    padding-left: 6px;
+    padding-right: 0;
+  }
+
+  .ff-table thead th.ff-col-share {
+    text-align: right;
+  }
+
+  .ff-share {
+    flex-direction: column-reverse;
+    align-items: flex-end;
+    gap: 4px;
+  }
+
+  .ff-bar-track {
+    width: 52px;
+    height: 3px;
+  }
+
+  .ff-pct {
+    min-width: 0;
+    font-size: 11.5px;
   }
 
   .lightbox-bar {

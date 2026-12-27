@@ -33,6 +33,7 @@
           <a href="#overview" data-nav-target="overview" class="is-active">Overview</a>
           <a href="#features" data-nav-target="features">Screenshots</a>
           <a href="#skins" data-nav-target="skins">Skins</a>
+          <a href="#fake-filter" data-nav-target="fake-filter">Fake Filter</a>
           <a href="#feature-list" data-nav-target="feature-list">Features</a>
           <a href="#download" data-nav-target="download">Download</a>
           <a href="#games" data-nav-target="games">Games</a>
@@ -278,6 +279,189 @@
                 <span class="shot-desc">Adjust colors, borders, and transparency as you go. Save your theme as .yml or import a Valve TrackerScheme.res file.</span>
               </figcaption>
             </figure>
+          </div>
+        </div>
+      </section>
+
+      <section class="ed-section" id="fake-filter" data-nav-section>
+        <div class="ed-aside">
+          <h2 class="ed-heading">Fake Server Filter</h2>
+          <p class="ed-lead">Steam server lists for classic games are flooded with fake player counts and redirect farms. reHLSW checks and filters them automatically.</p>
+          <p class="ff-meta">Snapshot: 2026-12-27. Can be toggled off in Settings.</p>
+        </div>
+        <div class="ed-body">
+          <div class="ff-head">
+            <span class="ff-head-label">Fake filter by game</span>
+            <span class="ff-head-stat">16 games actively filtered, 401,169 fakes hidden</span>
+          </div>
+
+          <div class="ff-table-wrap">
+            <table class="data-table ff-table">
+              <thead>
+                <tr>
+                  <th>Game</th>
+                  <th class="ff-num ff-col-total">Total</th>
+                  <th class="ff-num">Real</th>
+                  <th class="ff-num">Fakes</th>
+                  <th class="ff-col-share">Share</th>
+                  <th class="ff-col-bans">Bans</th>
+                </tr>
+              </thead>
+              <tbody id="ffTableBody">
+                <tr>
+                  <td class="ff-game"><span class="game-cell"><img class="game-ico" src="assets/icons/dayz.png" width="16" height="16" alt="" loading="lazy"><span>DayZ</span></span></td>
+                  <td class="ff-num ff-dim ff-col-total">150,000</td>
+                  <td class="ff-num">9,107</td>
+                  <td class="ff-num ff-strong">140,893</td>
+                  <td class="ff-col-share"><span class="ff-share"><span class="ff-bar-track" aria-hidden="true"><span class="ff-bar-fill" style="width:93.9%"></span></span><span class="ff-pct">93.9%</span></span></td>
+                  <td class="ff-col-bans"><span class="ff-bans-main">1,373 IP / 3,813 Port</span></td>
+                </tr>
+                <tr>
+                  <td class="ff-game"><span class="game-cell"><img class="game-ico" src="assets/icons/hl_steam.png" width="16" height="16" alt="" loading="lazy"><span>Half-Life (Steam)</span></span></td>
+                  <td class="ff-num ff-dim ff-col-total">89,884</td>
+                  <td class="ff-num">9,280</td>
+                  <td class="ff-num ff-strong">80,604</td>
+                  <td class="ff-col-share"><span class="ff-share"><span class="ff-bar-track" aria-hidden="true"><span class="ff-bar-fill" style="width:89.7%"></span></span><span class="ff-pct">89.7%</span></span></td>
+                  <td class="ff-col-bans"><span class="ff-bans-main">965 IP / 2,464 Port</span></td>
+                </tr>
+                <tr>
+                  <td class="ff-game"><span class="game-cell"><img class="game-ico" src="assets/icons/hl_cs.png" width="16" height="16" alt="" loading="lazy"><span>Counter-Strike 1.6</span></span></td>
+                  <td class="ff-num ff-dim ff-col-total">88,256</td>
+                  <td class="ff-num">7,698</td>
+                  <td class="ff-num ff-strong">80,558</td>
+                  <td class="ff-col-share"><span class="ff-share"><span class="ff-bar-track" aria-hidden="true"><span class="ff-bar-fill" style="width:91.3%"></span></span><span class="ff-pct">91.3%</span></span></td>
+                  <td class="ff-col-bans"><span class="ff-bans-main">1,057 IP / 5,217 Port</span></td>
+                </tr>
+                <tr>
+                  <td class="ff-game"><span class="game-cell"><img class="game-ico" src="assets/icons/css.png" width="16" height="16" alt="" loading="lazy"><span>Counter-Strike: Source</span></span></td>
+                  <td class="ff-num ff-dim ff-col-total">52,113</td>
+                  <td class="ff-num">1,600</td>
+                  <td class="ff-num ff-strong">50,513</td>
+                  <td class="ff-col-share"><span class="ff-share"><span class="ff-bar-track" aria-hidden="true"><span class="ff-bar-fill" style="width:96.9%"></span></span><span class="ff-pct">96.9%</span></span></td>
+                  <td class="ff-col-bans"><span class="ff-bans-main">517 IP / 2,406 Port</span></td>
+                </tr>
+                <tr>
+                  <td class="ff-game"><span class="game-cell"><img class="game-ico" src="assets/icons/csgo.png" width="16" height="16" alt="" loading="lazy"><span>Counter-Strike: Global Offensive</span></span></td>
+                  <td class="ff-num ff-dim ff-col-total">39,151</td>
+                  <td class="ff-num">1,122</td>
+                  <td class="ff-num ff-strong">38,029</td>
+                  <td class="ff-col-share"><span class="ff-share"><span class="ff-bar-track" aria-hidden="true"><span class="ff-bar-fill" style="width:97.1%"></span></span><span class="ff-pct">97.1%</span></span></td>
+                  <td class="ff-col-bans"><span class="ff-bans-main">326 IP / 973 Port</span></td>
+                </tr>
+                <tr>
+                  <td class="ff-game"><span class="game-cell"><img class="game-ico" src="assets/icons/cs2.png" width="16" height="16" alt="" loading="lazy"><span>Counter-Strike 2</span></span></td>
+                  <td class="ff-num ff-dim ff-col-total">23,425</td>
+                  <td class="ff-num">12,948</td>
+                  <td class="ff-num ff-strong">10,477</td>
+                  <td class="ff-col-share"><span class="ff-share"><span class="ff-bar-track" aria-hidden="true"><span class="ff-bar-fill" style="width:44.7%"></span></span><span class="ff-pct">44.7%</span></span></td>
+                  <td class="ff-col-bans"><span class="ff-bans-main">190 IP / 2,593 Port</span></td>
+                </tr>
+                <tr data-ff-extra hidden>
+                  <td class="ff-game"><span class="game-cell"><img class="game-ico" src="assets/icons/hl2dm.png" width="16" height="16" alt="" loading="lazy"><span>Half-Life 2: Deathmatch</span></span></td>
+                  <td class="ff-num ff-dim ff-col-total">244</td>
+                  <td class="ff-num">226</td>
+                  <td class="ff-num ff-strong">18</td>
+                  <td class="ff-col-share"><span class="ff-share"><span class="ff-bar-track" aria-hidden="true"><span class="ff-bar-fill" style="width:7.4%"></span></span><span class="ff-pct">7.4%</span></span></td>
+                  <td class="ff-col-bans"><span class="ff-bans-main">16 IP / 50 Port</span></td>
+                </tr>
+                <tr data-ff-extra hidden>
+                  <td class="ff-game"><span class="game-cell"><img class="game-ico" src="assets/icons/hl_cz.png" width="16" height="16" alt="" loading="lazy"><span>Counter-Strike: Condition Zero</span></span></td>
+                  <td class="ff-num ff-dim ff-col-total">412</td>
+                  <td class="ff-num">394</td>
+                  <td class="ff-num ff-strong">18</td>
+                  <td class="ff-col-share"><span class="ff-share"><span class="ff-bar-track" aria-hidden="true"><span class="ff-bar-fill" style="width:4.4%"></span></span><span class="ff-pct">4.4%</span></span></td>
+                  <td class="ff-col-bans"><span class="ff-bans-main">1 IP / 19 Port</span></td>
+                </tr>
+                <tr data-ff-extra hidden>
+                  <td class="ff-game"><span class="game-cell"><img class="game-ico" src="assets/icons/insurgency.png" width="16" height="16" alt="" loading="lazy"><span>Insurgency</span></span></td>
+                  <td class="ff-num ff-dim ff-col-total">186</td>
+                  <td class="ff-num">169</td>
+                  <td class="ff-num ff-strong">17</td>
+                  <td class="ff-col-share"><span class="ff-share"><span class="ff-bar-track" aria-hidden="true"><span class="ff-bar-fill" style="width:9.1%"></span></span><span class="ff-pct">9.1%</span></span></td>
+                  <td class="ff-col-bans"><span class="ff-bans-main">16 IP / 50 Port</span></td>
+                </tr>
+                <tr data-ff-extra hidden>
+                  <td class="ff-game"><span class="game-cell"><img class="game-ico" src="assets/icons/fistfulfrags.png" width="16" height="16" alt="" loading="lazy"><span>Fistful of Frags</span></span></td>
+                  <td class="ff-num ff-dim ff-col-total">115</td>
+                  <td class="ff-num">98</td>
+                  <td class="ff-num ff-strong">17</td>
+                  <td class="ff-col-share"><span class="ff-share"><span class="ff-bar-track" aria-hidden="true"><span class="ff-bar-fill" style="width:14.8%"></span></span><span class="ff-pct">14.8%</span></span></td>
+                  <td class="ff-col-bans"><span class="ff-bans-main">16 IP / 49 Port</span></td>
+                </tr>
+                <tr data-ff-extra hidden>
+                  <td class="ff-game"><span class="game-cell"><img class="game-ico" src="assets/icons/hl_dod.png" width="16" height="16" alt="" loading="lazy"><span>Day of Defeat</span></span></td>
+                  <td class="ff-num ff-dim ff-col-total">175</td>
+                  <td class="ff-num">167</td>
+                  <td class="ff-num ff-strong">8</td>
+                  <td class="ff-col-share"><span class="ff-share"><span class="ff-bar-track" aria-hidden="true"><span class="ff-bar-fill" style="width:4.6%"></span></span><span class="ff-pct">4.6%</span></span></td>
+                  <td class="ff-col-bans"><span class="ff-bans-main">8 Port</span></td>
+                </tr>
+                <tr data-ff-extra hidden>
+                  <td class="ff-game"><span class="game-cell"><img class="game-ico" src="assets/icons/hl_tfc.png" width="16" height="16" alt="" loading="lazy"><span>Team Fortress Classic</span></span></td>
+                  <td class="ff-num ff-dim ff-col-total">167</td>
+                  <td class="ff-num">161</td>
+                  <td class="ff-num ff-strong">6</td>
+                  <td class="ff-col-share"><span class="ff-share"><span class="ff-bar-track" aria-hidden="true"><span class="ff-bar-fill" style="width:3.6%"></span></span><span class="ff-pct">3.6%</span></span></td>
+                  <td class="ff-col-bans"><span class="ff-bans-main">6 Port</span></td>
+                </tr>
+                <tr data-ff-extra hidden>
+                  <td class="ff-game"><span class="game-cell"><img class="game-ico" src="assets/icons/svencoop.png" width="16" height="16" alt="" loading="lazy"><span>Sven Co-op</span></span></td>
+                  <td class="ff-num ff-dim ff-col-total">356</td>
+                  <td class="ff-num">352</td>
+                  <td class="ff-num ff-strong">4</td>
+                  <td class="ff-col-share"><span class="ff-share"><span class="ff-bar-track" aria-hidden="true"><span class="ff-bar-fill" style="width:1.1%"></span></span><span class="ff-pct">1.1%</span></span></td>
+                  <td class="ff-col-bans"><span class="ff-bans-main">4 Port</span></td>
+                </tr>
+                <tr data-ff-extra hidden>
+                  <td class="ff-game"><span class="game-cell"><img class="game-ico" src="assets/icons/dods.png" width="16" height="16" alt="" loading="lazy"><span>Day of Defeat: Source</span></span></td>
+                  <td class="ff-num ff-dim ff-col-total">160</td>
+                  <td class="ff-num">157</td>
+                  <td class="ff-num ff-strong">3</td>
+                  <td class="ff-col-share"><span class="ff-share"><span class="ff-bar-track" aria-hidden="true"><span class="ff-bar-fill" style="width:1.9%"></span></span><span class="ff-pct">1.9%</span></span></td>
+                  <td class="ff-col-bans"><span class="ff-bans-main">3 Port</span></td>
+                </tr>
+                <tr data-ff-extra hidden>
+                  <td class="ff-game"><span class="game-cell"><img class="game-ico" src="assets/icons/blackmesa.png" width="16" height="16" alt="" loading="lazy"><span>Black Mesa</span></span></td>
+                  <td class="ff-num ff-dim ff-col-total">51</td>
+                  <td class="ff-num">49</td>
+                  <td class="ff-num ff-strong">2</td>
+                  <td class="ff-col-share"><span class="ff-share"><span class="ff-bar-track" aria-hidden="true"><span class="ff-bar-fill" style="width:3.9%"></span></span><span class="ff-pct">3.9%</span></span></td>
+                  <td class="ff-col-bans"><span class="ff-bans-main">2 Port</span></td>
+                </tr>
+                <tr data-ff-extra hidden>
+                  <td class="ff-game"><span class="game-cell"><img class="game-ico" src="assets/icons/piratesvikings.png" width="16" height="16" alt="" loading="lazy"><span>Pirates, Vikings, and Knights II</span></span></td>
+                  <td class="ff-num ff-dim ff-col-total">36</td>
+                  <td class="ff-num">34</td>
+                  <td class="ff-num ff-strong">2</td>
+                  <td class="ff-col-share"><span class="ff-share"><span class="ff-bar-track" aria-hidden="true"><span class="ff-bar-fill" style="width:5.6%"></span></span><span class="ff-pct">5.6%</span></span></td>
+                  <td class="ff-col-bans"><span class="ff-bans-main">2 Port</span></td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          <div class="ff-toggle-bar">
+            <button id="ffToggleBtn" class="text-ctrl" type="button" aria-expanded="false" aria-controls="ffTableBody">Show all 16 games (+10)</button>
+          </div>
+
+          <div class="feature-spec-grid ff-notes">
+            <div class="spec-group">
+              <h3>What gets filtered</h3>
+              <ul class="spec-list">
+                <li>Redirect farms advertising hundreds of fake ports from a single IP.</li>
+                <li>Spoofed full or near-full player counts and DayZ ghost farms.</li>
+                <li>Rotating mirrors and broken protocol fakes.</li>
+              </ul>
+            </div>
+
+            <div class="spec-group">
+              <h3>Full control in the app</h3>
+              <ul class="spec-list">
+                <li>Review hidden servers in reHLSW and see why each entry was flagged.</li>
+                <li>Works with the hosted Steam feed or your own Steam Web API key.</li>
+                <li>Toggle the shared blocklist on or off anytime in <span class="mono">Settings &gt; Master Servers &gt; Steam</span>.</li>
+              </ul>
+            </div>
           </div>
         </div>
       </section>

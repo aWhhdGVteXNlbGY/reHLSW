@@ -743,6 +743,22 @@
     }
   });
 
+  /* Fake filter table expand/collapse */
+  var ffToggleBtn = document.getElementById("ffToggleBtn");
+  var ffExtraRows = document.querySelectorAll("#ffTableBody tr[data-ff-extra]");
+  var ffExpanded = false;
+
+  if (ffToggleBtn && ffExtraRows.length) {
+    ffToggleBtn.addEventListener("click", function () {
+      ffExpanded = !ffExpanded;
+      for (var i = 0; i < ffExtraRows.length; i++) {
+        ffExtraRows[i].hidden = !ffExpanded;
+      }
+      ffToggleBtn.setAttribute("aria-expanded", ffExpanded ? "true" : "false");
+      ffToggleBtn.textContent = ffExpanded ? "Show top 6" : "Show all 16 games (+10)";
+    });
+  }
+
   /* Games catalog filter */
   var searchInput = document.getElementById("gameSearch");
   var familyBtns = document.querySelectorAll("[data-family-filter]");
