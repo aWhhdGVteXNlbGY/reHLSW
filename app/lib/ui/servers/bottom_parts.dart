@@ -395,7 +395,7 @@ class _FilterBandState extends State<FilterBand> {
                       if (showGeoRegion)
                         ChoiceBox(
                           key: const ValueKey<String>('filter:region'),
-                          value: md.fGeoRegion.isEmpty ? 'All' : md.fGeoRegion,
+                          value: md.selectedGeoRegion,
                           choices: md.geoRegions,
                           width: modeW,
                           rawOf: md.isWardogsGame ? (c) => c != 'All' : null,

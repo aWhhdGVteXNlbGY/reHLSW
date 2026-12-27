@@ -86,6 +86,7 @@ void main() {
       dead: true,
       fake: false,
     );
+    expect(m.fGeoRegion, 'EU');
     expect(m.filtersAtReset, isFalse);
     m.resetFilters();
     expect(m.fName, isEmpty);

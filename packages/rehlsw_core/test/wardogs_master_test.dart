@@ -365,9 +365,27 @@ void main() {
         ..wdHardcore = true;
       expect(rows.where((r) => fAll3.match(r, cat)).map((r) => r.name), ['All Three Mods']);
 
-      // Specific WARDOGS region filter matches exact sub-region (NA East != NA West)
+      // Specific WARDOGS region filter matches exact sub-region (NA East != NA West, EU North != EU Central)
       final fNaEast = ServerFilter()..geoRegion = 'NA East';
       expect(rows.where((r) => fNaEast.match(r, cat)).map((r) => r.name), ['Inf + LimGear']);
+
+      final euNorthRow = ServerRow(
+        name: 'EU North Server',
+        game: wardogs.name,
+        mode: 'KOTH',
+        region: 'EU North',
+        version: 'Official',
+        invite: 'https://wardogserverlist.com/join?key=inst%7Ceun1',
+      );
+      final euRows = <ServerRow>[...rows, euNorthRow];
+      final fEuNorth = ServerFilter()..geoRegion = 'EU North';
+      expect(euRows.where((r) => fEuNorth.match(r, cat)).map((r) => r.name), ['EU North Server']);
+      final fEuCentral = ServerFilter()..geoRegion = 'EU Central';
+      expect(euRows.where((r) => fEuCentral.match(r, cat)).map((r) => r.name), ['Standard Server']);
+      final fEuBroad = ServerFilter()..geoRegion = 'EU';
+      expect(euRows.where((r) => fEuBroad.match(r, cat)).map((r) => r.name), ['Standard Server', 'EU North Server']);
+      final fEuropeLegacy = ServerFilter()..geoRegion = 'Europe';
+      expect(euRows.where((r) => fEuropeLegacy.match(r, cat)).map((r) => r.name), ['Standard Server', 'EU North Server']);
 
       // Latency filter is ignored for WARDOGS rows
       final fLat = ServerFilter()..maxLatency = 50;

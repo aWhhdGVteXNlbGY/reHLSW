@@ -1056,6 +1056,16 @@ abstract class _ServersModelBase extends ChangeNotifier {
   /// True when the region filter dropdown is active and visible on the current tab/game.
   bool get geoRegionFilterAvailable => isWardogsGame || (tab != ServersTab.lan && GeoService.instance.enabled);
 
+  /// Normalizes a region filter value for the active game/tab.
+  /// On non-WARDOGS tabs, legacy EU or WARDOGS sub-regions map to their canonical [GeoRegion.label] or `''`.
+  String _normalizeGeoRegion(String raw) {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty || isWardogsGame) {
+      return trimmed;
+    }
+    return geoRegionLabelOf(trimmed);
+  }
+
   (String, bool) _sortOfTab(ServersTab t) => switch (t) {
     ServersTab.history => _historySort,
     ServersTab.lists => _listsSort ?? ('#', true),
@@ -1332,6 +1342,8 @@ abstract class _ServersModelBase extends ChangeNotifier {
     ignored = IgnoredServers.fromText(_read('ignored.txt', IgnoredServers.maxFile));
     history = History.fromText(_read('history.json', historyFileMax, readable: History.readable), now: now);
     _invalidateHistoryCache();
+    fGeoRegion = _normalizeGeoRegion(fGeoRegion);
+    _filtersKept = _filterValues();
     _loadCache();
   }
 
@@ -1861,17 +1873,21 @@ abstract class _ServersModelBase extends ChangeNotifier {
       if (active.isNotEmpty) {
         _touchInternet(active);
       }
+    } else {
+      // Lists, History, and Lan open on All games: a game left chosen there would hide entries
+      _allGamesOn(t);
+    }
+    final normGeo = _normalizeGeoRegion(fGeoRegion);
+    if (normGeo != fGeoRegion) {
+      fGeoRegion = normGeo;
+      _saveFilters();
     }
     _changed();
     if (t == ServersTab.internet) {
       _showInternet(realOf(game).$1);
     } else if (t == ServersTab.lists || t == ServersTab.history) {
-      // Lists and History open on All games: a game left chosen there would hide entries
-      _allGamesOn(t);
       unawaited(refreshEntries());
     } else if (t == ServersTab.lan) {
-      // Lan opens on All games and searches on every switch to it without purging existing rows
-      _allGamesOn(ServersTab.lan);
       unawaited(searchLan(purge: false));
     }
   }

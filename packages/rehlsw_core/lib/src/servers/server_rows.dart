@@ -188,10 +188,10 @@ class ServerRow {
     return _resolveGeo()?.countryName ?? '';
   }
 
-  /// Geographic region label (e.g. `EU Central`, `North America`), explicit or resolved via offline GeoIP.
+  /// Geographic region label (e.g. `EU`, `North America`), explicit or resolved via offline GeoIP.
   String get effectiveGeoRegion => geoRegion.isNotEmpty ? geoRegion : (_resolveGeo()?.regionLabel ?? '');
 
-  /// Normalized region bucket key (`eu_central`, `north_america`, ...), explicit or resolved via offline GeoIP.
+  /// Normalized region bucket key (`eu`, `north_america`, ...), explicit or resolved via offline GeoIP.
   String get effectiveGeoRegionKey => geoRegion.isNotEmpty ? geoRegionKeyOf(geoRegion) : (_resolveGeo()?.regionKey ?? '');
 
   /// True when this row represents a WARDOGS server.
@@ -347,7 +347,7 @@ class ServerRow {
   }
 }
 
-/// Normalizes a geographic region label or slug (including WARDOGS sub-regions) to a canonical [GeoRegion.key].
+/// Normalizes a geographic region label or slug (including legacy EU and WARDOGS sub-regions) to a canonical [GeoRegion.key].
 String geoRegionKeyOf(String raw) {
   final s = raw.trim().toLowerCase();
   if (s.isEmpty) return '';
@@ -360,15 +360,23 @@ String geoRegionKeyOf(String raw) {
   if (slug.startsWith('na_') || slug == 'na' || slug == 'north_america') return GeoRegion.northAmerica.key;
   if (slug.startsWith('sa_') || slug == 'south_america') return GeoRegion.southAmerica.key;
   if (slug.startsWith('asia')) return GeoRegion.asia.key;
-  if (slug.startsWith('eu_west')) return GeoRegion.euWest.key;
-  if (slug.startsWith('eu_central')) return GeoRegion.euCentral.key;
-  if (slug.startsWith('eu_east')) return GeoRegion.euEast.key;
-  if (slug.startsWith('eu_north')) return GeoRegion.euNorth.key;
-  if (slug.startsWith('eu_south')) return GeoRegion.euSouth.key;
-  if (slug == 'south_africa' || slug.startsWith('africa')) return GeoRegion.africa.key;
-  if (slug.startsWith('middle_east') || slug == 'me') return GeoRegion.middleEast.key;
-  if (slug.startsWith('oceania') || slug == 'au' || slug == 'nz') return GeoRegion.oceania.key;
+  if (slug == 'eu' || slug == 'europe' || slug.startsWith('eu_')) return GeoRegion.eu.key;
+  if (slug == 'south_africa' || slug.startsWith('africa') || slug.startsWith('za_')) return GeoRegion.africa.key;
+  if (slug.startsWith('middle_east') || slug == 'me' || slug.startsWith('me_')) return GeoRegion.middleEast.key;
+  if (slug.startsWith('oceania') || slug == 'au' || slug == 'nz' || slug == 'oc' || slug.startsWith('oc_')) {
+    return GeoRegion.oceania.key;
+  }
   return slug;
+}
+
+/// Maps a geographic region label or slug (including legacy EU or WARDOGS sub-regions) to a canonical [GeoRegion.label], or `''`.
+String geoRegionLabelOf(String raw) {
+  final key = geoRegionKeyOf(raw);
+  if (key.isEmpty) return '';
+  for (final r in GeoRegion.values) {
+    if (r.key == key) return r.label;
+  }
+  return '';
 }
 
 /// The server reported its bot count itself (A2S of a Steam app, the WON details tail): a certain count, not a ping guess.
@@ -615,9 +623,10 @@ class ServerFilter {
         _geoRegionKey = geoRegionKeyOf(geoRegion);
         _geoRegionLower = geoRegion.trim().toLowerCase();
         _geoRegionWardogsKey = wardogsRegionKeyOf(geoRegion);
-        _geoRegionIsBroad = GeoRegion.values.any(
-          (g) => g.label.toLowerCase() == _geoRegionLower || g.key == _geoRegionLower,
-        );
+        _geoRegionIsBroad = _geoRegionLower == 'europe' ||
+            GeoRegion.values.any(
+              (g) => g.label.toLowerCase() == _geoRegionLower || g.key == _geoRegionLower,
+            );
       }
       final rowGeoKey = r.effectiveGeoRegionKey;
       final rowGeoLower = r.effectiveGeoRegion.trim().toLowerCase();

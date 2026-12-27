@@ -346,6 +346,7 @@ void main() {
         wd.name: [
           _wdRow('id%7C1111', 'NA Low', players: 12, region: 'NA East'),
           _wdRow('id%7C2222', 'EU Low', players: 25, region: 'EU Central'),
+          _wdRow('id%7C2223', 'EU North Mid', players: 40, region: 'EU North'),
           _wdRow('id%7C3333', 'Asia High', players: 80, region: 'Asia East'),
           _wdRow('id%7C4444', 'EU High', players: 99, region: 'EU Central'),
           _wdRow('id%7C5555', 'NA High', players: 90, region: 'NA East'),
@@ -372,10 +373,11 @@ void main() {
       'Asia High',
       'EU High',
       'EU Low',
+      'EU North Mid',
       'NA High',
       'NA Low',
     ]);
-    expect(m.geoRegions, ['All', 'Asia East', 'EU Central', 'NA East']);
+    expect(m.geoRegions, ['All', 'Asia East', 'EU Central', 'EU North', 'NA East']);
     expect(m.modes, ['All', 'Standard', 'Limited Gear', 'Infantry Only', 'Hardcore']);
 
     // Clicking Country again flips region order while keeping populated servers first inside each region
@@ -384,6 +386,7 @@ void main() {
     expect(m.view.map((r) => r.rec.name).toList(), [
       'NA High',
       'NA Low',
+      'EU North Mid',
       'EU High',
       'EU Low',
       'Asia High',

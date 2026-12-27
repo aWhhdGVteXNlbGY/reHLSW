@@ -836,7 +836,7 @@ class _ClassicFilterBar extends StatelessWidget {
                     versionW,
                     ChoiceBox(
                       key: const ValueKey<String>('filter:region'),
-                      value: model.fGeoRegion.isEmpty ? 'All' : model.fGeoRegion,
+                      value: model.selectedGeoRegion,
                       choices: model.geoRegions,
                       width: 140,
                       rawOf: model.isWardogsGame ? (c) => c != 'All' : null,

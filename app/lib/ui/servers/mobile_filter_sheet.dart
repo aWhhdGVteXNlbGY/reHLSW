@@ -142,7 +142,7 @@ class _MobileFilterSheetState extends State<MobileFilterSheet> {
                   _TouchChoiceRow(
                     key: const ValueKey<String>('mobile-filter:region'),
                     label: 'Region',
-                    value: md.fGeoRegion.isEmpty ? 'All' : md.fGeoRegion,
+                    value: md.selectedGeoRegion,
                     choices: md.geoRegions,
                     rawChoices: md.isWardogsGame,
                     onChanged: (v) => md.setFilters(geoRegion: v == 'All' ? '' : v),

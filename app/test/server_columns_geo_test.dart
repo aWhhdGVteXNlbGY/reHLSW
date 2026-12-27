@@ -47,7 +47,7 @@ void main() {
       expect(rectEu, const Rect.fromLTWH(240, 240, 24, 16));
       expect(geo.atlasMeta!.codes.length, 251);
 
-      // 8.8.8.8 is US / North America; 193.99.144.80 (heise.de) is DE / EU Central.
+      // 8.8.8.8 is US / North America; 193.99.144.80 (heise.de) is DE / EU.
       final us = geo.lookup('8.8.8.8');
       expect(us, isNotNull);
       expect(us!.countryCode, 'US');
@@ -57,7 +57,7 @@ void main() {
       expect(de, isNotNull);
       expect(de!.countryCode, 'DE');
       expect(de.countryName, 'Germany');
-      expect(de.regionLabel, 'EU Central');
+      expect(de.regionLabel, 'EU');
 
       // Disabling offline GeoIP suppresses lookups immediately.
       geo.setEnabled(false, syncGlobalHook: false);
@@ -139,7 +139,16 @@ void main() {
         port: 27015,
         countryCode: 'DE',
         countryName: 'Germany',
-        geoRegion: 'EU Central',
+        geoRegion: 'EU',
+      );
+      final frRow = ServerRow(
+        name: 'Paris CS',
+        game: 'Half-Life (Steam)',
+        host: '198.51.100.12',
+        port: 27015,
+        countryCode: 'FR',
+        countryName: 'France',
+        geoRegion: 'EU',
       );
       final usRow = ServerRow(
         name: 'NYC Arena',
@@ -158,7 +167,7 @@ void main() {
         version: 'Official',
         invite: 'https://wardogserverlist.com/join?key=inst%7C1',
       );
-      final wdEuRow = ServerRow(
+      final wdEuCentralRow = ServerRow(
         name: 'WARDOGS EU Central',
         game: 'WARDOGS',
         mode: 'KOTH',
@@ -166,18 +175,123 @@ void main() {
         version: 'Official',
         invite: 'https://wardogserverlist.com/join?key=inst%7C2',
       );
+      final wdEuNorthRow = ServerRow(
+        name: 'WARDOGS EU North',
+        game: 'WARDOGS',
+        mode: 'KOTH',
+        region: 'EU North',
+        version: 'Official',
+        invite: 'https://wardogserverlist.com/join?key=inst%7C3',
+      );
 
-      final fEu = ServerFilter()..geoRegion = 'EU Central';
+      final fEu = ServerFilter()..geoRegion = 'EU';
       expect(fEu.narrowing, isTrue);
       expect(fEu.match(deRow, catalog), isTrue);
+      expect(fEu.match(frRow, catalog), isTrue);
       expect(fEu.match(usRow, catalog), isFalse);
-      expect(fEu.match(wdEuRow, catalog), isTrue);
+      expect(fEu.match(wdEuCentralRow, catalog), isTrue);
+      expect(fEu.match(wdEuNorthRow, catalog), isTrue);
       expect(fEu.match(wdNaRow, catalog), isFalse);
+
+      // WARDOGS sub-region filter still matches only that exact WARDOGS sub-region.
+      final fEuNorth = ServerFilter()..geoRegion = 'EU North';
+      expect(fEuNorth.match(wdEuNorthRow, catalog), isTrue);
+      expect(fEuNorth.match(wdEuCentralRow, catalog), isFalse);
+      expect(fEuNorth.match(wdNaRow, catalog), isFalse);
 
       final fNa = ServerFilter()..geoRegion = 'North America';
       expect(fNa.match(usRow, catalog), isTrue);
       expect(fNa.match(wdNaRow, catalog), isTrue);
       expect(fNa.match(deRow, catalog), isFalse);
+    });
+
+    test('non-WARDOGS geoRegions exposes broad EU and normalizes legacy or WARDOGS sub-regions cleanly', () {
+      const expectedNonWardogs = <String>[
+        'All',
+        'EU',
+        'North America',
+        'South America',
+        'Asia',
+        'Oceania',
+        'Middle East',
+        'Africa',
+      ];
+
+      // Startup migration: legacy persisted EU sub-region normalizes to EU on non-WARDOGS tabs.
+      final persisted = plat.Settings()
+        ..set('srv.game.0', 'Half-Life (Steam)')
+        ..set('srv.f.geoRegion', 'EU Central');
+      final migrated = model(settings: persisted);
+      addTearDown(migrated.dispose);
+      expect(migrated.fGeoRegion, 'EU');
+      expect(migrated.selectedGeoRegion, 'EU');
+      expect(migrated.geoRegions, expectedNonWardogs);
+
+      // Switching tabs from WARDOGS (with EU North selected) to Lists/History falls back to EU cleanly.
+      final wd = catalog.byKey('wardogs')!;
+      final m = model(
+        net: FakeNet(
+          internet: <String, List<ServerRecord>>{
+            wd.name: <ServerRecord>[
+              ServerRecord(
+                host: '',
+                port: 0,
+                name: 'WD North',
+                game: wd.name,
+                map: 'Ozeti',
+                pingMs: 0,
+                mode: 'KOTH',
+                region: 'EU North',
+                version: 'Official',
+                invite: 'https://wardogserverlist.com/join?key=inst%7C1',
+                players: 50,
+                max: 100,
+              ),
+              ServerRecord(
+                host: '',
+                port: 0,
+                name: 'WD Central',
+                game: wd.name,
+                map: 'Ozeti',
+                pingMs: 0,
+                mode: 'KOTH',
+                region: 'EU Central',
+                version: 'Official',
+                invite: 'https://wardogserverlist.com/join?key=inst%7C2',
+                players: 60,
+                max: 100,
+              ),
+            ],
+          },
+        ),
+      );
+      addTearDown(m.dispose);
+      m.chooseGame(wd.name);
+      m.setFilters(geoRegion: 'EU North');
+      expect(m.fGeoRegion, 'EU North');
+      expect(m.selectedGeoRegion, 'EU North');
+
+      m.setTab(ServersTab.lists);
+      expect(m.isWardogsGame, isFalse);
+      expect(m.fGeoRegion, 'EU');
+      expect(m.selectedGeoRegion, 'EU');
+      expect(m.geoRegions, expectedNonWardogs);
+      expect(m.geoRegions.contains(m.selectedGeoRegion), isTrue);
+
+      // Unrecognized values normalize to empty ('All') on non-WARDOGS tabs.
+      m.setFilters(geoRegion: 'Unknown Subregion');
+      expect(m.fGeoRegion, isEmpty);
+      expect(m.selectedGeoRegion, 'All');
+
+      // Switching directly from WARDOGS to another game clears fGeoRegion cleanly.
+      m.setTab(ServersTab.internet);
+      m.chooseGame(wd.name);
+      m.setFilters(geoRegion: 'EU North');
+      expect(m.fGeoRegion, 'EU North');
+      m.chooseGame('Half-Life (Steam)');
+      expect(m.fGeoRegion, isEmpty);
+      expect(m.selectedGeoRegion, 'All');
+      expect(m.geoRegions, expectedNonWardogs);
     });
 
     test('sorting works across country, anticheat, addons, and limits', () {
@@ -203,7 +317,7 @@ void main() {
           no: 1,
           countryCode: 'DE',
           countryName: 'Germany',
-          geoRegion: 'EU Central',
+          geoRegion: 'EU',
           antiCheat: 'BattlEye',
           addons: 'AMX Mod X',
           limits: '20 min',
@@ -313,7 +427,8 @@ void main() {
       expect(tsv, contains('VAC'));
 
       // Global region filter narrows live rows.
-      m.setFilters(geoRegion: 'EU Central');
+      expect(m.geoRegions, const <String>['All', 'EU', 'North America', 'South America', 'Asia', 'Oceania', 'Middle East', 'Africa']);
+      m.setFilters(geoRegion: 'EU');
       expect(m.view.length, 1);
       expect(m.view.first.rec.host, '198.51.100.10');
 

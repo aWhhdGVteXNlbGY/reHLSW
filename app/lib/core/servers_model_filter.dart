@@ -714,11 +714,17 @@ mixin _ServersModelFilter on _ServersModelBase {
       out.sort((a, b) => keys[a]!.compareTo(keys[b]!));
       return <String>['All', ...out];
     }
-    final out = <String>['All', ...GeoService.regionLabels];
-    if (fGeoRegion.isNotEmpty && !out.any((x) => x.toLowerCase() == fGeoRegion.toLowerCase())) {
-      out.add(fGeoRegion);
-    }
-    return out;
+    return <String>['All', ...GeoService.regionLabels];
+  }
+
+  /// Active Region dropdown value, guaranteed to be present in [geoRegions].
+  String get selectedGeoRegion {
+    if (fGeoRegion.isEmpty) return 'All';
+    final choices = geoRegions;
+    if (choices.contains(fGeoRegion)) return fGeoRegion;
+    final norm = _normalizeGeoRegion(fGeoRegion);
+    if (norm.isNotEmpty && choices.contains(norm)) return norm;
+    return 'All';
   }
 
   /// The rows [now] keeps are all among those [old] kept: plain text that holds the old one, without `-word`, `@player`
@@ -764,7 +770,7 @@ mixin _ServersModelFilter on _ServersModelBase {
     fMap = map ?? fMap;
     fVersion = version ?? fVersion;
     fMode = mode ?? fMode;
-    fGeoRegion = geoRegion ?? fGeoRegion;
+    fGeoRegion = geoRegion != null ? _normalizeGeoRegion(geoRegion) : fGeoRegion;
     fLatency = latency ?? fLatency;
     fNotFull = notFull ?? fNotFull;
     fHasPlayers = hasPlayers ?? fHasPlayers;
