@@ -149,4 +149,42 @@ void main() {
     d2.apply();
     expect(g.gameKey, 'ut99');
   });
+
+  test('changing exePath updates source-port clientName or clears it for stock exe while preserving customVersion', () {
+    final fs = MemLibFs();
+    final g = _q3()
+      ..buildVersion = '1.32'
+      ..customVersion = 'LAN 2026';
+    final lib = Library(fs, 'C:/d')..entries.add(g);
+
+    // Stock quake3.exe -> ioquake3.x86_64.exe infers ioquake3, clears buildVersion, preserves customVersion.
+    final d1 = OptionsDraft(GameOptions(cat, fs, g), lib)..exe = 'C:/Games/Quake-3/ioquake3.x86_64.exe';
+    d1.apply();
+    expect(g.clientName, 'ioquake3');
+    expect(g.buildVersion, isNull);
+    expect(g.customVersion, 'LAN 2026');
+
+    // Switching to Quake3e updates clientName to Quake3e and keeps customVersion untouched.
+    final d2 = OptionsDraft(GameOptions(cat, fs, g), lib)..exe = 'C:/Games/Quake-3/quake3e.x64.exe';
+    d2.apply();
+    expect(g.clientName, 'Quake3e');
+    expect(g.customVersion, 'LAN 2026');
+
+    // Switching back to stock quake3.exe clears clientName so stock build version can show.
+    final d3 = OptionsDraft(GameOptions(cat, fs, g), lib)..exe = 'C:/Games/Quake-3/quake3.exe';
+    d3.apply();
+    expect(g.clientName, '');
+    expect(g.customVersion, 'LAN 2026');
+
+    // Editing launch options without changing exe keeps an explicit clientName intact.
+    final nq = LibraryEntry(id: '00000000-0000-0000-0000-000000000009')
+      ..title = 'QuakeWorld'
+      ..gameKey = 'quakeworld'
+      ..exePath = 'C:/Games/nQuake/ezquake.exe'
+      ..clientName = 'nQuake';
+    lib.entries.add(nq);
+    final d4 = OptionsDraft(GameOptions(cat, fs, nq), lib)..launchOptions = '+set cl_onload console';
+    d4.apply();
+    expect(nq.clientName, 'nQuake');
+  });
 }

@@ -259,8 +259,56 @@ class Library {
   final List<LibraryEntry> entries = [];
   final Map<String, String> aliases = {};
 
+  /// User-removed game identities skipped by automatic startup rescans (`steam:<appId>`, `exe:<normPath>`).
+  final Set<String> dismissed = <String>{};
+
   String get file => pjoin(folder, 'library.json');
   String get aliasFile => pjoin(folder, 'names.json');
+
+  static String dismissedSteamKey(int appId) => 'steam:$appId';
+  static String dismissedExeKey(String exe) => 'exe:${pnorm(exe)}';
+
+  static String? _cleanDismissedKey(Object? x) {
+    if (x is! String) return null;
+    final s = x.trim();
+    if (s.isEmpty || s.length > 2000) return null;
+    if (s.startsWith('steam:')) {
+      final id = int.tryParse(s.substring(6));
+      return id != null && id > 0 && id < 100000000 ? 'steam:$id' : null;
+    }
+    if (s.startsWith('exe:')) {
+      final norm = pnorm(s.substring(4));
+      return norm.isNotEmpty ? 'exe:$norm' : null;
+    }
+    return null;
+  }
+
+  bool isDismissedSteam(int appId) => appId > 0 && dismissed.contains(dismissedSteamKey(appId));
+
+  bool isDismissedExe(String exe) {
+    final t = exe.trim();
+    if (t.isEmpty) return false;
+    if (dismissed.contains(dismissedExeKey(t))) return true;
+    final real = fs.realPath(t);
+    return real != t && dismissed.contains(dismissedExeKey(real));
+  }
+
+  void undismissEntry(LibraryEntry e) {
+    if (e.steamAppId > 0) dismissed.remove(dismissedSteamKey(e.steamAppId));
+    undismissExe(e.exePath);
+  }
+
+  void undismissExe(String exe) {
+    final t = exe.trim();
+    if (t.isEmpty) return;
+    dismissed.remove(dismissedExeKey(t));
+    final real = fs.realPath(t);
+    if (real != t) dismissed.remove(dismissedExeKey(real));
+  }
+
+  void clearDismissed() {
+    dismissed.clear();
+  }
 
   /// library.json was there but could not be read: it goes to library.json.bad before the first save over it (G1a).
   bool _unreadable = false;
@@ -268,6 +316,7 @@ class Library {
   /// Reads library.json and names.json; a broken file gives an empty list (never throws).
   void load() {
     entries.clear();
+    dismissed.clear();
     aliases.clear();
     final b = fs.read(file, max: maxLibraryFile);
     final size = fs.size(file) ?? 0;
@@ -281,6 +330,17 @@ class Library {
           for (final x in o.take(5000)) {
             final e = LibraryEntry.fromJson(x);
             if (e != null && !entries.any((y) => y.id == e.id)) entries.add(e);
+          }
+        } else if (o is Map && o['Entries'] is List) {
+          for (final x in (o['Entries'] as List).take(5000)) {
+            final e = LibraryEntry.fromJson(x);
+            if (e != null && !entries.any((y) => y.id == e.id)) entries.add(e);
+          }
+          if (o['Dismissed'] is List) {
+            for (final x in (o['Dismissed'] as List).take(5000)) {
+              final k = _cleanDismissedKey(x);
+              if (k != null) dismissed.add(k);
+            }
           }
         } else if (b.isNotEmpty) {
           _unreadable = true;
@@ -342,7 +402,13 @@ class Library {
       }
     }
     _unreadable = false;
-    saved = _write(file, utf8.encode(enc.convert([for (final e in entries) e.toJson()])));
+    final payload = dismissed.isEmpty
+        ? <Object?>[for (final e in entries) e.toJson()]
+        : <String, Object?>{
+            'Entries': <Object?>[for (final e in entries) e.toJson()],
+            'Dismissed': dismissed.toList()..sort(),
+          };
+    saved = _write(file, utf8.encode(enc.convert(payload)));
   }
 
   void saveAliases() => saved = _write(aliasFile, utf8.encode(jsonEncode(aliases)));
@@ -568,16 +634,40 @@ class Library {
   bool hasProgram(String exe) => exe.isNotEmpty && entries.any((e) => pnorm(e.exePath) == pnorm(exe));
 
   void add(LibraryEntry e) {
+    undismissEntry(e);
     entries.add(e);
     save();
   }
 
   /// Remove from library: no file is touched (G2).
-  bool remove(String id) {
-    final n = entries.length;
-    entries.removeWhere((e) => e.id == id.toLowerCase());
-    if (entries.length == n) return false;
-    aliases.remove(id.toLowerCase());
+  bool remove(String id, {bool recordDismissed = true}) {
+    final idLow = id.toLowerCase();
+    LibraryEntry? removed;
+    for (final e in entries) {
+      if (e.id == idLow) {
+        removed = e;
+        break;
+      }
+    }
+    if (removed == null) return false;
+    entries.remove(removed);
+    aliases.remove(idLow);
+    if (recordDismissed && !removed.incomplete && dismissed.length < 5000) {
+      if (removed.steamAppId > 0 &&
+          modOf(removed).isEmpty &&
+          !entries.any((o) => o.steamAppId == removed!.steamAppId)) {
+        dismissed.add(dismissedSteamKey(removed.steamAppId));
+      }
+      final exe = removed.exePath.trim();
+      if (exe.isNotEmpty) {
+        final real = fs.realPath(exe);
+        final norm = pnorm(real);
+        final stillUsed = entries.any((o) => o.exePath.isNotEmpty && pnorm(fs.realPath(o.exePath)) == norm);
+        if (!stillUsed && norm.isNotEmpty) {
+          dismissed.add('exe:$norm');
+        }
+      }
+    }
     save();
     return true;
   }

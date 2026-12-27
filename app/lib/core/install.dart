@@ -14,6 +14,7 @@ import 'games.dart' show entryName;
 import 'install_row.dart';
 import 'install_worker.dart';
 
+export 'package:rehlsw_core/rehlsw_core.dart' show findProgram;
 export 'install_row.dart';
 
 final RegExp _ghPinnedDownloadRx = RegExp(
@@ -787,36 +788,6 @@ String plainReason(Object e) {
     return e.path == null || e.path!.isEmpty ? why : 'Could not $verb ${e.path}: $why';
   }
   return plainFailure(e);
-}
-
-/// The program of a client in its install folder (08 G34): at the top, else the shortest path of that name up to 4
-/// folders deep, any case (ioquake3/, openarena-0.8.8/ of the archive); null when none.
-String? findProgram(LibFs fs, String dir, String exe) {
-  if (exe.isEmpty) {
-    return null;
-  }
-  final want = exe.toLowerCase();
-  String? best;
-  var seen = 0;
-  void walk(String d, int depth) {
-    if (depth > 4 || ++seen > 5000) {
-      return;
-    }
-    for (final f in fs.files(d)) {
-      final p = pjoin(d, f);
-      if (f.toLowerCase() == want && (best == null || p.length < best!.length)) {
-        best = p;
-      }
-    }
-    for (final x in fs.dirs(d)) {
-      if (!x.endsWith('.part')) {
-        walk(pjoin(d, x), depth + 1);
-      }
-    }
-  }
-
-  walk(dir, 0);
-  return best;
 }
 
 /// Default install folder for [plan] under [installRoot]: uses `plan.folder` unless a library entry for a different

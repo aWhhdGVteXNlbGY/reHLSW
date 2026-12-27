@@ -686,6 +686,115 @@ void dedupeTests() {
     final two = GameFinder(cat, MemLibFs()..put(r'C:\Games\Counter-Strike\cstrike.exe', versionExe('1, 0, 0, 5'))..put(r'C:\Games\COUNTE~2\cstrike.exe', [1]), registry: reg);
     expect(two.findAll().length, 2);
   });
+
+  group('source-port client name detection and nested findProgram', () {
+    test('sourcePortClientName maps unambiguous source ports and leaves stock and standalone binaries empty', () {
+      final expected = <(String, String, String)>[
+        ('quake3', r'C:\Games\Quake-3\ioquake3.x86_64.exe', 'ioquake3'),
+        ('quake3', '/opt/q3/ioquake3.x86_64', 'ioquake3'),
+        ('quake3', r'C:\Games\Q3\ioquake3.x86.exe', 'ioquake3'),
+        ('quake3', r'C:\Games\Q3\ioquake3.exe', 'ioquake3'),
+        ('quake3', r'C:\Games\Q3\quake3e.x64.exe', 'Quake3e'),
+        ('quake3', r'C:\Games\Q3\quake3e-vulkan.x64.exe', 'Quake3e'),
+        ('quake3', r'C:\Games\Q3\cnq3-x64.exe', 'CNQ3'),
+        ('quake3', r'C:\Games\Q3\oDFe.x64.exe', 'oDFe'),
+        ('q3', r'C:\Games\Q3\ioquake3.x86_64.exe', 'ioquake3'),
+        ('quakeworld', r'C:\Games\QW\ezquake-gl.exe', 'ezQuake'),
+        ('quakeworld', '/opt/qw/ezquake-linux-x86_64', 'ezQuake'),
+        ('doom', r'C:\Games\Doom\odamex.exe', 'Odamex'),
+        ('doom2', r'C:\Games\Doom\zandronum.exe', 'Zandronum'),
+        ('wolfenstein_et', r'C:\Games\ET\etl.exe', 'ET: Legacy'),
+        ('quake2', r'C:\Games\Q2\yquake2.exe', 'Yamagi Quake II'),
+        ('quake2', r'C:\Games\Q2\q2pro64.exe', 'Q2PRO'),
+        ('netquake', r'C:\Games\Quake\vkQuake.exe', 'vkQuake'),
+        ('netquake', r'C:\Games\Quake\ironwail.exe', 'Ironwail'),
+        ('netquake', r'C:\Games\Quake\fteqw64.exe', 'FTEQW'),
+        ('moh_allied', r'C:\Games\MoHAA\openmohaa.exe', 'OpenMoHAA'),
+        ('doom3', r'C:\Games\Doom3\dhewm3.exe', 'dhewm3'),
+        ('jediacademy', r'C:\Games\JA\openjk.x86_64.exe', 'OpenJK'),
+        ('jediacademy', r'C:\Games\JA\openjk_sp.x86_64.exe', 'OpenJK'),
+        ('jediknight2', r'C:\Games\JK2\jk2mvmp.exe', 'JK2MV'),
+        ('rtcw', r'C:\Games\RTCW\iowolfmp.x86_64.exe', 'ioRTCW'),
+        ('rtcw', r'C:\Games\RTCW\iortcw.x86_64.exe', 'ioRTCW'),
+      ];
+      for (final (key, exe, want) in expected) {
+        expect(sourcePortClientName(key, exe), want, reason: '$key + $exe');
+      }
+      // Stock binaries and versioned standalone games must stay empty.
+      final stock = <(String, String)>[
+        ('quake3', r'C:\Games\Quake3\quake3.exe'),
+        ('ut99', r'C:\Games\UT\System\UnrealTournament.exe'),
+        ('ut2004', r'C:\Games\UT2004\System\UT2004.exe'),
+        ('wolfenstein_et', r'C:\Games\ET\ET.exe'),
+        ('quake2', r'C:\Games\Q2\quake2.exe'),
+        ('openarena', r'C:\Games\OpenArena\openarena.exe'),
+        ('urbanterror', r'C:\Games\UrT\Quake3-UrT.exe'),
+        ('teeworlds', r'C:\Games\DDNet\DDNet.exe'),
+        ('halflife_won', r'C:\Games\HL\hl.exe'),
+      ];
+      for (final (key, exe) in stock) {
+        expect(sourcePortClientName(key, exe), '', reason: 'stock/standalone: $key + $exe');
+      }
+    });
+
+    test('findProgram locates nested executables case-insensitively and ignores .part folders', () {
+      final fs = MemLibFs()
+        ..put(r'C:\Games\Quake3Arena\ioquake3\ioquake3.x86_64.exe', [0x4D, 0x5A])
+        ..put(r'C:\Games\Quake3Arena\staging.part\ioquake3.x86_64.exe', [0x4D, 0x5A]);
+      expect(findProgram(fs, r'C:\Games\Quake3Arena', 'IOQUAKE3.X86_64.EXE'), r'C:\Games\Quake3Arena\ioquake3\ioquake3.x86_64.exe');
+      expect(findProgram(fs, r'C:\Games\Quake3Arena', 'missing.exe'), isNull);
+    });
+  });
+
+  group('Library dismissed entries and backward-compatible library.json', () {
+    test('old array library.json loads cleanly, removals persist Dismissed, and add/clearDismissed clear it', () {
+      final fs = MemLibFs();
+      const id1 = '11111111-1111-4111-8111-111111111111';
+      const id2 = '22222222-2222-4222-8222-222222222222';
+      const id3 = '33333333-3333-4333-8333-333333333333';
+      // Existing array format without Dismissed loads with zero errors.
+      fs.put('C:/d/library.json', utf8.encode(jsonEncode([
+        {'Id': id1, 'Title': 'Left 4 Dead 2', 'GameKey': 'left4dead2', 'SteamAppId': 550},
+        {'Id': id2, 'Title': 'Quake 3 Arena', 'GameKey': 'quake3', 'ExePath': r'C:\Games\Q3\quake3.exe'},
+        {'Id': id3, 'Title': 'Quake 3 Arena (copy)', 'GameKey': 'quake3', 'ExePath': r'C:\Games\Q3\quake3.exe'},
+      ])));
+      final lib = Library(fs, 'C:/d')..load();
+      expect(lib.entries.length, 3);
+      expect(lib.dismissed, isEmpty);
+      expect(fs.exists('C:/d/library.json.bad'), isFalse);
+
+      // Removing a duplicate exe entry does not dismiss the executable while the original remains.
+      expect(lib.remove(id3), isTrue);
+      expect(lib.dismissed, isEmpty);
+      expect(jsonDecode(utf8.decode(fs.read('C:/d/library.json', max: 1 << 20)!)), isA<List<Object?>>());
+
+      // Removing the Steam entry and the last exe entry records both identities and persists across reload.
+      expect(lib.remove(id1), isTrue);
+      expect(lib.remove(id2), isTrue);
+      expect(lib.isDismissedSteam(550), isTrue);
+      expect(lib.isDismissedExe(r'C:\Games\Q3\quake3.exe'), isTrue);
+
+      final reloaded = Library(fs, 'C:/d')..load();
+      expect(reloaded.entries, isEmpty);
+      expect(reloaded.isDismissedSteam(550), isTrue);
+      expect(reloaded.isDismissedExe(r'C:\Games\Q3\quake3.exe'), isTrue);
+      expect(fs.exists('C:/d/library.json.bad'), isFalse);
+
+      // Re-adding clears the matching dismissal.
+      reloaded.add(LibraryEntry(id: id1)
+        ..title = 'Left 4 Dead 2'
+        ..gameKey = 'left4dead2'
+        ..steamAppId = 550);
+      expect(reloaded.isDismissedSteam(550), isFalse);
+      expect(reloaded.isDismissedExe(r'C:\Games\Q3\quake3.exe'), isTrue);
+
+      // Clearing all dismissals returns library.json to the plain array format on save.
+      reloaded
+        ..clearDismissed()
+        ..save();
+      expect(jsonDecode(utf8.decode(fs.read('C:/d/library.json', max: 1 << 20)!)), isA<List<Object?>>());
+    });
+  });
 }
 
 class _RangeTransport implements DownloadTransport {

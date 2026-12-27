@@ -611,6 +611,11 @@ class AppLibrary {
             ..clientName = baseClient.isNotEmpty ? baseClient : 'Xash3D FWGS'
             ..showVersion = true;
         } else {
+          final baseClient = t.rep.clientName.trim();
+          final inferred = baseClient.isNotEmpty ? baseClient : sourcePortClientName(candidate.gameKey, candidate.exePath);
+          if (inferred.isNotEmpty) {
+            candidate.clientName = inferred;
+          }
           candidate.buildVersion = versions.detectAny(candidate.gameKey, candidate.exePath);
         }
         if (t.def.key == 'halflife_steam') {
@@ -839,17 +844,17 @@ class AppLibrary {
         ..gameKey = d.key
         ..path = dir;
       // the program of its free client, when one of the game's manifests names a file that is there
-      for (final m in clients) {
-        if (m.exe.isNotEmpty && (m.game == d.key || m.games.contains(d.key)) && fs.exists(pjoin(dir, m.exe))) {
-          e
-            ..exePath = pjoin(dir, m.exe)
-            ..workingDirectory = m.startInInstall ? dir : ''
-            ..clientName = m.name
-            ..connectArgs = m.connect;
-          break;
-        }
+      final hit = _matchManifestExe(dir, clientsFor(clients, d.key));
+      if (hit != null) {
+        final (m, found) = hit;
+        e
+          ..exePath = found
+          ..workingDirectory = m.startInInstall ? dir : ''
+          ..clientName = m.name
+          ..connectArgs = m.connect;
       }
       if (e.exePath.isNotEmpty) {
+        lib.undismissEntry(e);
         clearDismissedModsForExe(e.exePath);
       }
       lib.entries.add(e);
@@ -862,26 +867,75 @@ class AppLibrary {
     return n;
   }
 
+  /// Matches a non-Steam client manifest executable inside [dir], preferring direct paths before nested [findProgram] lookup.
+  (ClientManifest, String)? _matchManifestExe(String dir, Iterable<ClientManifest> manifests, {String preferClient = ''}) {
+    final list = <ClientManifest>[
+      for (final m in manifests)
+        if (m.steamApp == 0 && m.exe.isNotEmpty) m,
+    ];
+    if (list.isEmpty) {
+      return null;
+    }
+    if (preferClient.isNotEmpty) {
+      final want = preferClient.toLowerCase();
+      list.sort((a, b) {
+        final am = a.name.toLowerCase() == want ? 0 : 1;
+        final bm = b.name.toLowerCase() == want ? 0 : 1;
+        return am.compareTo(bm);
+      });
+    }
+    for (final m in list) {
+      final direct = pjoin(dir, m.exe);
+      if (fs.exists(direct)) {
+        return (m, direct);
+      }
+    }
+    for (final m in list) {
+      final found = findProgram(fs, dir, pname(m.exe));
+      if (found != null && found.isNotEmpty) {
+        return (m, found);
+      }
+    }
+    return null;
+  }
+
   /// Find installed games, all at once (tests, the core's own callers); [findInstalledAsync] is the one the windows use.
-  int findInstalled() {
+  /// When [respectDismissed] is true (automatic startup rescan), entries the user explicitly removed are skipped.
+  /// When [respectDismissed] is false (manual "Find installed games"), saved dismissals are cleared first.
+  int findInstalled({bool respectDismissed = false}) {
     final found = _FoundCount();
-    _findSteps(found).forEach((_) {});
+    _findSteps(found, respectDismissed: respectDismissed).forEach((_) {});
     return found.n;
   }
 
   Future<int>? _finding;
+  bool _findingRespectedDismissed = false;
 
   /// True while [findInstalledAsync] runs (08 G12a).
   bool get finding => _finding != null;
 
   /// 08 G12a: the same search in steps of at most 8 ms with the event loop served between them; a second call while
-  /// one runs gets the running one's result.
-  Future<int> findInstalledAsync() => _finding ??= _findAsync().whenComplete(() => _finding = null);
+  /// one runs gets the running one's result. If a startup rescan is running when the user triggers a manual scan,
+  /// waits for the startup scan and then runs the manual scan.
+  Future<int> findInstalledAsync({bool respectDismissed = false}) {
+    final active = _finding;
+    if (active != null) {
+      if (!respectDismissed && _findingRespectedDismissed) {
+        return active.then((_) => findInstalledAsync(respectDismissed: false));
+      }
+      return active;
+    }
+    _findingRespectedDismissed = respectDismissed;
+    return _finding = _findAsync(respectDismissed: respectDismissed).whenComplete(() {
+      _finding = null;
+      _findingRespectedDismissed = false;
+    });
+  }
 
-  Future<int> _findAsync() async {
+  Future<int> _findAsync({required bool respectDismissed}) async {
     final found = _FoundCount();
     final clock = Stopwatch()..start();
-    for (final _ in _findSteps(found)) {
+    for (final _ in _findSteps(found, respectDismissed: respectDismissed)) {
       if (clock.elapsedMilliseconds >= 6) {
         await Future<void>.delayed(const Duration(milliseconds: 4));
         clock.reset();
@@ -890,9 +944,13 @@ class AppLibrary {
     return found.n;
   }
 
-  Iterable<void> _findSteps(_FoundCount found) sync* {
+  Iterable<void> _findSteps(_FoundCount found, {required bool respectDismissed}) sync* {
     yield null;
-    found.n += _syncInstalledMods(respectDismissed: false, saveAndTouch: false);
+    final clearedDismissed = !respectDismissed && lib.dismissed.isNotEmpty;
+    if (clearedDismissed) {
+      lib.clearDismissed();
+    }
+    found.n += _syncInstalledMods(respectDismissed: respectDismissed, saveAndTouch: false);
     final finder = GameFinder(catalog, fs, registry: registry, versions: versions);
     final exes = [for (final e in lib.entries) e.exePath];
     for (final f in finder.findNewSteps(exes)) {
@@ -900,6 +958,10 @@ class AppLibrary {
       if (f == null || lib.hasProgram(f.exe)) {
         continue;
       }
+      if (respectDismissed && lib.isDismissedExe(f.exe)) {
+        continue;
+      }
+      lib.undismissExe(f.exe);
       clearDismissedModsForExe(f.exe);
       lib.entries.addAll(_entriesFor(finder, f.def, f.exe, title: finder.foundTitle(f)));
       found.n++;
@@ -911,29 +973,50 @@ class AppLibrary {
           continue;
         }
         // G12: app 70 (or standalone GoldSrc mod apps 10/20/30/40/50/60/80) adds Steam Half-Life (hl.exe or hl_linux) and its mods, app 225840 is Sven Co-op.
+        var hlExe = '';
         if (app.id == 70 || _steamGoldSrcModApps.containsKey(app.id)) {
           final hl = catalog.byKey('halflife_steam');
           final hlWin = pjoin(app.dir, 'hl.exe');
           final hlLin = pjoin(app.dir, 'hl_linux');
-          final hlExe = fs.exists(hlWin) ? hlWin : (fs.exists(hlLin) ? hlLin : '');
+          hlExe = fs.exists(hlWin) ? hlWin : (fs.exists(hlLin) ? hlLin : '');
           if (hl != null && hlExe.isNotEmpty && !lib.hasProgram(hlExe)) {
-            clearDismissedModsForExe(hlExe);
-            lib.entries.addAll(_entriesFor(finder, hl, hlExe));
-            found.n++;
-            if (app.id == 70) continue;
+            if (respectDismissed && (lib.isDismissedSteam(app.id) || lib.isDismissedExe(hlExe))) {
+              if (app.id == 70) continue;
+            } else {
+              lib.undismissExe(hlExe);
+              clearDismissedModsForExe(hlExe);
+              lib.entries.addAll(_entriesFor(finder, hl, hlExe));
+              found.n++;
+              if (app.id == 70) continue;
+            }
           }
         }
         final goldMod = _steamGoldSrcModApps[app.id];
-        if (goldMod != null && lib.entries.any((e) => e.gameKey == 'halflife_steam' && lib.modOf(e).toLowerCase() == goldMod)) {
-          continue;
+        if (goldMod != null) {
+          if (lib.entries.any((e) => e.gameKey == 'halflife_steam' && lib.modOf(e).toLowerCase() == goldMod)) {
+            continue;
+          }
+          if (respectDismissed && hlExe.isNotEmpty && (lib.isDismissedExe(hlExe) || _isModDismissed(pnorm(hlExe), goldMod))) {
+            continue;
+          }
         }
         final d = catalog.games.where((g) => g.steamApp == app.id).firstOrNull;
         if (d == null || lib.entries.any((e) => e.steamAppId == app.id)) {
           continue;
         }
+        if (lib.entries.any((e) => e.gameKey == d.key && e.exePath.isNotEmpty && inSteamApps(e.exePath))) {
+          continue;
+        }
+        if (respectDismissed && lib.isDismissedSteam(app.id)) {
+          continue;
+        }
         if (d.steamExe != null && d.steamExe!.isNotEmpty) {
           final mpExe = steam.appExecutable(app, d.steamExe!);
-          if (mpExe != null && !lib.hasProgram(mpExe)) {
+          if (mpExe != null) {
+            if (lib.hasProgram(mpExe) || (respectDismissed && lib.isDismissedExe(mpExe))) {
+              continue;
+            }
+            lib.undismissExe(mpExe);
             clearDismissedModsForExe(mpExe);
             lib.entries.add(
               LibraryEntry(id: _id(d.key))
@@ -955,7 +1038,11 @@ class AppLibrary {
           final gmodExe = steam.appExecutable(app, 'bin/win64/gmod.exe') ??
               steam.appExecutable(app, 'gmod.exe') ??
               steam.appExecutable(app, 'hl2.exe');
-          if (gmodExe != null && !lib.hasProgram(gmodExe)) {
+          if (gmodExe != null) {
+            if (lib.hasProgram(gmodExe) || (respectDismissed && lib.isDismissedExe(gmodExe))) {
+              continue;
+            }
+            lib.undismissExe(gmodExe);
             clearDismissedModsForExe(gmodExe);
             lib.entries.add(
               LibraryEntry(id: _id(d.key))
@@ -1002,8 +1089,10 @@ class AppLibrary {
             final rawExe = pjoin(folder, file);
             final exe = rawExe.contains('~') ? fs.realPath(rawExe) : rawExe;
             if (lib.hasProgram(exe)) continue;
+            if (respectDismissed && lib.isDismissedExe(exe)) continue;
             final def = finder.defForExe(exe);
             if (def == null) continue;
+            lib.undismissExe(exe);
             clearDismissedModsForExe(exe);
             lib.entries.addAll(_entriesFor(finder, def, exe));
             found.n++;
@@ -1017,6 +1106,8 @@ class AppLibrary {
       detectVersions();
       lib.save();
       touched();
+    } else if (clearedDismissed) {
+      lib.save();
     }
   }
 
@@ -1032,6 +1123,7 @@ class AppLibrary {
   /// Add Game to Library with a checked program file (G16 recognition is the Games window's); [title] defaults to the game.
   JoinEntry? addExe(GameDef d, String exe, {String? title}) {
     final full = exe.contains('~') ? fs.realPath(exe) : exe;
+    lib.undismissExe(full);
     clearDismissedModsForExe(full);
     if (lib.hasProgram(full)) {
       syncInstalledMods(respectDismissed: false, onlyExe: full);
@@ -1068,6 +1160,7 @@ class AppLibrary {
       manual: true,
     );
     for (final e in l) {
+      lib.undismissEntry(e);
       if (e.exePath.isNotEmpty && e.clientName.isEmpty) {
         e.buildVersion = versions.detectAny(e.gameKey, e.exePath);
       }
@@ -1088,6 +1181,7 @@ class AppLibrary {
     final def = _templates.defaultOptions(d);
     final gold = GameFinder.isGoldSrcExe(exe, d);
     final quake = !gold && GameFinder.isQuakeModExe(d);
+    final client = sourcePortClientName(d.key, exe);
     final rows = gold
         ? finder.goldSrcEntries(exe, d)
         : (quake ? finder.quakeEntries(exe, d) : <(String, String)>[(title ?? d.name, '')]);
@@ -1098,6 +1192,7 @@ class AppLibrary {
           ..exePath = exe
           ..gameKey = d.key
           ..path = pdir(exe)
+          ..clientName = client
           ..launchOptions = <String>[r.$2, def].where((x) => x.isNotEmpty).join(' ')
           ..manual = manual,
     ];
@@ -1265,6 +1360,31 @@ class AppLibrary {
               changed = true;
             }
           }
+        }
+      }
+      if (!e.incomplete &&
+          e.exePath.isEmpty &&
+          e.path.isNotEmpty &&
+          !e.path.startsWith(r'\\') &&
+          !e.path.startsWith('//') &&
+          e.steamAppId == 0 &&
+          e.gameKey.isNotEmpty) {
+        final hit = _matchManifestExe(e.path, clientsFor(clients, e.gameKey), preferClient: e.clientName);
+        if (hit != null) {
+          final (m, found) = hit;
+          e
+            ..exePath = found
+            ..clientName = m.name
+            ..workingDirectory = e.workingDirectory.isNotEmpty ? e.workingDirectory : (m.startInInstall ? e.path : '')
+            ..connectArgs = e.connectArgs.isNotEmpty ? e.connectArgs : m.connect;
+          changed = true;
+        }
+      }
+      if (e.exePath.isNotEmpty && e.clientName.isEmpty) {
+        final inferred = sourcePortClientName(e.gameKey, e.exePath);
+        if (inferred.isNotEmpty) {
+          e.clientName = inferred;
+          changed = true;
         }
       }
       final d = catalog.byKey(e.gameKey);

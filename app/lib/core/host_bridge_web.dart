@@ -35,7 +35,7 @@ abstract class AppLibrary {
   List<JoinEntry> executableVersionsFor(String key);
   String userIcon(String game, String folder, {bool base = true, String entry = ''});
   String programIcon(String game, {String entry = ''});
-  Future<int> findInstalledAsync();
+  Future<int> findInstalledAsync({bool respectDismissed = false});
 }
 
 abstract class GameRow {

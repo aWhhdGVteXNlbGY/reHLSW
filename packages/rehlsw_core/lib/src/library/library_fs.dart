@@ -149,6 +149,36 @@ String pnorm(String p) {
 /// A full path: a drive (C:\ or C:/), a UNC path, or a Unix root.
 bool isRooted(String p) => RegExp(r'^([A-Za-z]:[\\/]|[\\/]{2}[^\\/]|/)').hasMatch(p);
 
+/// The program of a client in its install folder (08 G34): at the top, else the shortest path of that name up to 4
+/// folders deep, any case (ioquake3/, openarena-0.8.8/ of the archive), or null when none.
+String? findProgram(LibFs fs, String dir, String exe) {
+  if (exe.isEmpty) {
+    return null;
+  }
+  final want = exe.toLowerCase();
+  String? best;
+  var seen = 0;
+  void walk(String d, int depth) {
+    if (depth > 4 || ++seen > 5000) {
+      return;
+    }
+    for (final f in fs.files(d)) {
+      final p = pjoin(d, f);
+      if (f.toLowerCase() == want && (best == null || p.length < best!.length)) {
+        best = p;
+      }
+    }
+    for (final x in fs.dirs(d)) {
+      if (!x.endsWith('.part')) {
+        walk(pjoin(d, x), depth + 1);
+      }
+    }
+  }
+
+  walk(dir, 0);
+  return best;
+}
+
 /// Files in memory (tests): paths compared with slashes one way.
 class MemLibFs implements LibFs {
   final Map<String, Uint8List> fileData = {};

@@ -5,6 +5,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import '../catalog/catalog.dart';
+import '../catalog/fields.dart';
 import 'library_fs.dart';
 
 const int maxIniBytes = 2 * 1024 * 1024;
@@ -362,4 +363,160 @@ class GameVersions {
     l.sort((a, b) => a.$2 != b.$2 ? b.$2.compareTo(a.$2) : b.$1.compareTo(a.$1));
     return l;
   }
+}
+
+/// Unambiguous, unversioned source-port binaries mapped by (canonical gameKey, lowercase exe basename).
+/// Stock binaries (e.g. quake3.exe, UnrealTournament.exe, UT2004.exe, et.exe) and versioned standalone
+/// games (OpenArena, Urban Terror, DDNet) are omitted so they continue to show their build version.
+const Map<String, Map<String, String>> _sourcePortClients = <String, Map<String, String>>{
+  'quake3': <String, String>{
+    'ioquake3.x86_64.exe': 'ioquake3',
+    'ioquake3.x86.exe': 'ioquake3',
+    'ioquake3.exe': 'ioquake3',
+    'ioquake3.x86_64': 'ioquake3',
+    'ioquake3': 'ioquake3',
+    'quake3e.x64.exe': 'Quake3e',
+    'quake3e-vulkan.x64.exe': 'Quake3e',
+    'quake3e.exe': 'Quake3e',
+    'quake3e.x64': 'Quake3e',
+    'quake3e': 'Quake3e',
+    'cnq3-x64.exe': 'CNQ3',
+    'cnq3.exe': 'CNQ3',
+    'cnq3-x64': 'CNQ3',
+    'cnq3': 'CNQ3',
+    'odfe.x64.exe': 'oDFe',
+    'odfe.exe': 'oDFe',
+    'odfe.x64': 'oDFe',
+    'odfe': 'oDFe',
+  },
+  'quakeworld': <String, String>{
+    'ezquake.exe': 'ezQuake',
+    'ezquake-gl.exe': 'ezQuake',
+    'ezquake-linux-x86_64': 'ezQuake',
+    'ezquake-x86_64.appimage': 'ezQuake',
+    'ezquake': 'ezQuake',
+    'unezquake.exe': 'unezQuake',
+    'unezquake-x86_64.appimage': 'unezQuake',
+    'unezquake': 'unezQuake',
+    'fteqw64.exe': 'FTEQW',
+    'fteqw.exe': 'FTEQW',
+    'fteqw64': 'FTEQW',
+    'fteqw': 'FTEQW',
+  },
+  'netquake': <String, String>{
+    'vkquake.exe': 'vkQuake',
+    'vkquake.appimage': 'vkQuake',
+    'vkquake': 'vkQuake',
+    'ironwail.exe': 'Ironwail',
+    'ironwail': 'Ironwail',
+    'fteqw64.exe': 'FTEQW',
+    'fteqw.exe': 'FTEQW',
+    'fteqw64': 'FTEQW',
+    'fteqw': 'FTEQW',
+    'qss-m-w64.exe': 'QSS-M',
+    'qss-m-l64': 'QSS-M',
+    'qss-m': 'QSS-M',
+  },
+  'quake2': <String, String>{
+    'yquake2.exe': 'Yamagi Quake II',
+    'yquake2': 'Yamagi Quake II',
+    'q2pro64.exe': 'Q2PRO',
+    'q2pro.exe': 'Q2PRO',
+    'q2pro': 'Q2PRO',
+    'q2repro.exe': 'Q2REPRO',
+    'q2repro': 'Q2REPRO',
+  },
+  'doom': <String, String>{
+    'odamex.exe': 'Odamex',
+    'odamex': 'Odamex',
+    'zandronum.exe': 'Zandronum',
+    'zandronum': 'Zandronum',
+    'uzdoom.exe': 'UZDoom',
+    'uzdoom.appimage': 'UZDoom',
+    'uzdoom': 'UZDoom',
+    'lzdoom.exe': 'LZDoom',
+    'lzdoom': 'LZDoom',
+    'gzdoom.exe': 'GZDoom',
+    'gzdoom': 'GZDoom',
+  },
+  'doom2': <String, String>{
+    'odamex.exe': 'Odamex',
+    'odamex': 'Odamex',
+    'zandronum.exe': 'Zandronum',
+    'zandronum': 'Zandronum',
+    'uzdoom.exe': 'UZDoom',
+    'uzdoom.appimage': 'UZDoom',
+    'uzdoom': 'UZDoom',
+    'lzdoom.exe': 'LZDoom',
+    'lzdoom': 'LZDoom',
+    'gzdoom.exe': 'GZDoom',
+    'gzdoom': 'GZDoom',
+  },
+  'odamex': <String, String>{
+    'odamex.exe': 'Odamex',
+    'odamex': 'Odamex',
+  },
+  'zandronum': <String, String>{
+    'zandronum.exe': 'Zandronum',
+    'zandronum': 'Zandronum',
+  },
+  'wolfenstein_et': <String, String>{
+    'etl.exe': 'ET: Legacy',
+    'etl.x86_64': 'ET: Legacy',
+    'etl': 'ET: Legacy',
+  },
+  'moh_allied': <String, String>{
+    'openmohaa.exe': 'OpenMoHAA',
+    'openmohaa': 'OpenMoHAA',
+  },
+  'doom3': <String, String>{
+    'dhewm3.exe': 'dhewm3',
+    'dhewm3': 'dhewm3',
+  },
+  'jediacademy': <String, String>{
+    'openjk.x86_64.exe': 'OpenJK',
+    'openjk_sp.x86_64.exe': 'OpenJK',
+    'openjk.exe': 'OpenJK',
+    'openjk.x86_64': 'OpenJK',
+    'openjk': 'OpenJK',
+    'taystjk.x86_64.exe': 'TaystJK',
+    'taystjk.x86_64': 'TaystJK',
+    'taystjk.exe': 'TaystJK',
+    'taystjk': 'TaystJK',
+  },
+  'jediknight2': <String, String>{
+    'jk2mvmp.exe': 'JK2MV',
+    'jk2mvmp': 'JK2MV',
+  },
+  'rtcw': <String, String>{
+    'iortcw.x86_64.exe': 'ioRTCW',
+    'iowolfmp.x86_64.exe': 'ioRTCW',
+    'iowolfmp.x64.exe': 'ioRTCW',
+    'iowolfmp.exe': 'ioRTCW',
+    'iowolfmp.x86_64': 'ioRTCW',
+    'iowolfmp': 'ioRTCW',
+  },
+  'eliteforce': <String, String>{
+    'ioef-cmod.x86_64.exe': 'ioEF cMod',
+    'ioef-cmod.x86_64': 'ioEF cMod',
+  },
+  'soldat': <String, String>{
+    'opensoldat.exe': 'OpenSoldat',
+    'opensoldat': 'OpenSoldat',
+  },
+  'crysis': <String, String>{
+    'crymp-client64.exe': 'CryMP',
+  },
+};
+
+/// Resolves the canonical source-port client name for [gameKey] and [exePath],
+/// or returns '' for stock binaries and unrecognized executables.
+String sourcePortClientName(String gameKey, String exePath) {
+  final rawKey = gameKey.trim();
+  final rawExe = exePath.trim();
+  if (rawKey.isEmpty || rawExe.isEmpty) return '';
+  final key = GameKeys.norm(rawKey.toLowerCase());
+  final base = pname(rawExe).toLowerCase();
+  if (base.isEmpty) return '';
+  return _sourcePortClients[key]?[base] ?? '';
 }

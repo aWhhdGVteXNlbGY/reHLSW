@@ -351,18 +351,34 @@ class OptionsDraft {
     // 13 S52l: a value left alone is written as the entry has it now, never as it was when the window opened
     refresh();
     final g = entry;
-    if (allMods && exe.trim().isNotEmpty) {
+    final newExe = exe.trim();
+    final oldKey = g.gameKey;
+    final exeChanged = pnorm(g.exePath) != pnorm(newExe);
+    final keyChanged = oldKey != _gameKey;
+    if (allMods && newExe.isNotEmpty) {
       for (final m in mods) {
         final modDir = pdir(m.exePath);
-        m.exePath = exe.trim();
-        if (m.workingDirectory.isNotEmpty && pnorm(m.workingDirectory) == pnorm(modDir)) m.workingDirectory = pdir(exe.trim());
+        final modExeChanged = pnorm(m.exePath) != pnorm(newExe);
+        m.exePath = newExe;
+        if (m.workingDirectory.isNotEmpty && pnorm(m.workingDirectory) == pnorm(modDir)) m.workingDirectory = pdir(newExe);
+        if (modExeChanged) {
+          m.buildVersion = null;
+          m.clientName = sourcePortClientName(m.gameKey, newExe);
+        }
       }
     }
     final detected = options.versions.goldVersionOf(g.exePath);
     final oldV = g.goldVersion.isNotEmpty ? g.goldVersion : detected;
-    if (g.gameKey != _gameKey || pnorm(g.exePath) != pnorm(exe.trim())) g.buildVersion = null;
+    if (keyChanged || exeChanged) {
+      g.buildVersion = null;
+      if (exeChanged) {
+        g.clientName = sourcePortClientName(_gameKey, newExe);
+      } else if (g.clientName.isEmpty || g.clientName == sourcePortClientName(oldKey, newExe)) {
+        g.clientName = sourcePortClientName(_gameKey, newExe);
+      }
+    }
     g.gameKey = _gameKey;
-    g.exePath = exe.trim();
+    g.exePath = newExe;
     g.configPath = config.trim();
     g.launcher = launcher;
     g.joinLauncher = joinLauncher;

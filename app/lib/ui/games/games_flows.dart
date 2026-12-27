@@ -509,27 +509,42 @@ class GamesFlows {
     return list.length == 1 ? list.single : null;
   }
 
-  /// If [e] has no exePath set yet (e.g. Xash3D on Windows after copying xash3d.exe) and the manifest's
-  /// expected executable now exists inside [e.path], updates [e.exePath] and saves.
+  /// If [e] has no exePath set yet (e.g. Xash3D on Windows after copying xash3d.exe, or a nested source-port
+  /// install) and an expected manifest executable exists inside [e.path], updates [e.exePath] and saves.
   bool recoverInstalledExe(LibraryEntry e) {
     if (e.exePath.trim().isNotEmpty || e.path.trim().isEmpty) {
       return false;
     }
-    final m = manifestOfEntry(e);
-    if (m == null || m.exe.isEmpty) {
-      return false;
-    }
-    for (final fs in <LibFs>[lib.lib.fs, lib.fs]) {
-      final direct = pjoin(e.path, m.exe);
-      final found = fs.exists(direct) ? direct : findProgram(fs, e.path, pname(m.exe));
-      if (found != null && found.isNotEmpty) {
-        e.exePath = found;
-        if (lib.lib.modOf(e).isEmpty) {
-          lib.clearDismissedModsForExe(found);
+    final single = manifestOfEntry(e);
+    final candidates = single != null
+        ? <ClientManifest>[if (single.exe.isNotEmpty) single]
+        : <ClientManifest>[
+            for (final m in lib.clientsOf(e.gameKey))
+              if (m.steamApp == 0 && m.exe.isNotEmpty) m,
+          ];
+    for (final m in candidates) {
+      for (final fs in <LibFs>[lib.lib.fs, lib.fs]) {
+        final direct = pjoin(e.path, m.exe);
+        final found = fs.exists(direct) ? direct : findProgram(fs, e.path, pname(m.exe));
+        if (found != null && found.isNotEmpty) {
+          e.exePath = found;
+          if (e.clientName.isEmpty) {
+            e.clientName = m.name;
+          }
+          if (e.workingDirectory.isEmpty && m.startInInstall) {
+            e.workingDirectory = e.path;
+          }
+          if (e.connectArgs.isEmpty && m.connect.isNotEmpty) {
+            e.connectArgs = m.connect;
+          }
+          lib.lib.undismissEntry(e);
+          if (lib.lib.modOf(e).isEmpty) {
+            lib.clearDismissedModsForExe(found);
+          }
+          lib.lib.save();
+          lib.touched();
+          return true;
         }
-        lib.lib.save();
-        lib.touched();
-        return true;
       }
     }
     return false;

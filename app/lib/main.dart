@@ -615,7 +615,8 @@ Future<void> _start(List<String> args, ErrorLog log) async {
       model.warn(!writable ? ServersModel.notKept : 'A data file is in use by another program: changes are not kept.');
     });
   }
-  // Find installed games once (08 G9 to G12), after the window is up.
+  // Find installed games (08 G9 to G12) after the window is up: full search on first start,
+  // lightweight rescan on subsequent starts that skips entries the user removed.
   if (env.settings.get('lib.found') != '1') {
     Timer(const Duration(seconds: 1), () async {
       final n = await library.findInstalledAsync();
@@ -625,6 +626,14 @@ Future<void> _start(List<String> args, ErrorLog log) async {
         model.note = '${counted(n, 'installed game')} found.';
       }
       model.touched();
+    });
+  } else if (shot == null && !check.on) {
+    Timer(const Duration(seconds: 2), () async {
+      final n = await library.findInstalledAsync(respectDismissed: true);
+      if (n > 0) {
+        model.note = '${counted(n, 'installed game')} found.';
+        model.touched();
+      }
     });
   }
   // Newer free clients (08 G37) and platform backend services (14, 15): never in check runs.
