@@ -163,6 +163,12 @@ class DetailsController extends ChangeNotifier with WidgetsBindingObserver {
       tried = game == null;
     }
     _ticks = 0;
+    if (next != null && DebugLog.enabled) {
+      DebugLog.log(
+        'live',
+        'select ${next.rec.host}:${next.rec.port} qport=${next.rec.queryPort} game=${game?.key ?? next.rec.game} cached=${cached != null}',
+      );
+    }
     _notify();
     if (wardogs) {
       unawaited(_fetchWardogs(next, gen: _refreshGen));
@@ -355,6 +361,9 @@ class DetailsController extends ChangeNotifier with WidgetsBindingObserver {
         answered = false;
       }
       if (!alreadySampled) {
+        if (DebugLog.enabled) {
+          DebugLog.log('ui', 'silent ${r.rec.host}:${r.rec.port} reason=tracker');
+        }
         r.silent(at: model.now(), mono: model.mono());
       }
     }
@@ -428,6 +437,9 @@ class DetailsController extends ChangeNotifier with WidgetsBindingObserver {
       } else {
         _cache.remove(r.key);
         if (queries) {
+          if (DebugLog.enabled) {
+            DebugLog.log('ui', 'silent ${r.rec.host}:${r.rec.port} reason=refresh');
+          }
           r.silent(at: model.now(), mono: model.mono());
         }
       }
@@ -441,6 +453,9 @@ class DetailsController extends ChangeNotifier with WidgetsBindingObserver {
       tried = true;
       // without queries the feed failed, not the server: its row stays as it was
       if (!_reuse(r, d) && queries) {
+        if (DebugLog.enabled) {
+          DebugLog.log('ui', 'silent ${r.rec.host}:${r.rec.port} reason=refresh');
+        }
         r.silent(at: model.now(), mono: model.mono());
       }
     } finally {
@@ -483,6 +498,9 @@ class DetailsController extends ChangeNotifier with WidgetsBindingObserver {
       if (f != null) {
         r.answer(f.copyWith(game: d?.name ?? f.game), at: model.now(), mono: model.mono());
       } else if (queries) {
+        if (DebugLog.enabled) {
+          DebugLog.log('ui', 'silent ${r.rec.host}:${r.rec.port} reason=refresh');
+        }
         r.silent(at: model.now(), mono: model.mono());
       }
     } on Object {
@@ -490,6 +508,9 @@ class DetailsController extends ChangeNotifier with WidgetsBindingObserver {
         return;
       }
       if (queries) {
+        if (DebugLog.enabled) {
+          DebugLog.log('ui', 'silent ${r.rec.host}:${r.rec.port} reason=refresh');
+        }
         r.silent(at: model.now(), mono: model.mono());
       }
     }

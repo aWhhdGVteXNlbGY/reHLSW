@@ -41,6 +41,9 @@ class GoldsrcQueryAdapter {
     }
     final ip = await env.net.resolve(host, 4000);
     if (ip == null || (cancel?.isCancelled ?? false)) {
+      if (ip == null && !(cancel?.isCancelled ?? false) && DebugLog.enabled) {
+        DebugLog.log('live', '$host:$port miss ping=0ms info=no players=0 rules=0 chal=none burstPkts=0 rtt=0ms reason=resolve');
+      }
       return LiveResult();
     }
     final qport = queryPort > 0 ? queryPort : goldsrcFamily.queryPort(d, port);
@@ -59,6 +62,8 @@ class GoldsrcQueryAdapter {
           unreg?.call();
           udp.close();
         }
+      } else if (DebugLog.enabled) {
+        DebugLog.log('live', '$host:$port miss ping=0ms info=no players=0 rules=0 chal=none burstPkts=0 rtt=0ms reason=udp_null');
       }
     } on PacketError {
       // Partial answers kept.
@@ -134,6 +139,9 @@ class AdaptiveGoldsrcTracker extends ServerTracker {
       return;
     }
     _ep = ep;
+    if (DebugLog.enabled) {
+      DebugLog.log('live', 'start ${ep.host}:$port qport=${ep.port} game=${d.key}');
+    }
     q.env.gate.track(ep.host, ep.port);
     q.env.wire.track(ep.host, ep.port, true);
     unawaited(_loop());
@@ -208,7 +216,10 @@ class AdaptiveGoldsrcTracker extends ServerTracker {
                   cb(partial);
                 },
         );
-      } on Object {
+      } on Object catch (e) {
+        if (DebugLog.enabled) {
+          DebugLog.log('live', '$targetHost:$port miss ping=0ms info=no players=0 rules=0 chal=none burstPkts=0 rtt=${_clock.nowMs() - at}ms err=$e');
+        }
         res = LiveResult();
       }
       if (identical(_tickCancel, tickCancel)) {
@@ -301,6 +312,9 @@ class PausableServerTracker extends ServerTracker {
       return;
     }
     _ep = ep;
+    if (DebugLog.enabled) {
+      DebugLog.log('live', 'start ${ep.host}:$port qport=${ep.port} game=${d.key}');
+    }
     q.env.gate.track(ep.host, ep.port);
     q.env.wire.track(ep.host, ep.port, true);
     unawaited(_loop());
@@ -374,7 +388,10 @@ class PausableServerTracker extends ServerTracker {
                   cb(partial);
                 },
         );
-      } on Object {
+      } on Object catch (e) {
+        if (DebugLog.enabled) {
+          DebugLog.log('live', '$targetHost:$port miss ping=0ms info=no players=0 rules=0 chal=none burstPkts=0 rtt=${_clock.nowMs() - at}ms err=$e');
+        }
         res = LiveResult();
       }
       if (identical(_tickCancel, tickCancel)) {
@@ -385,6 +402,18 @@ class PausableServerTracker extends ServerTracker {
       }
       ticks++;
       final ok = res.info != null;
+      if (DebugLog.enabled) {
+        final pingMs = res.info?.pingMs ?? 0;
+        final partialNoInfo = !ok && (res.players.isNotEmpty || res.rules.isNotEmpty)
+            ? ' partial_without_info=true'
+            : '';
+        DebugLog.log(
+          'live',
+          '$targetHost:$port ${ok ? 'ok' : 'miss'} ping=${pingMs}ms info=${ok ? 'yes' : 'no'} '
+          'players=${res.players.length} rules=${res.rules.length} chal=none burstPkts=0 '
+          'rtt=${_clock.nowMs() - at}ms$partialNoInfo',
+        );
+      }
       if (ok) {
         silentInRow = 0;
         if (rules) {

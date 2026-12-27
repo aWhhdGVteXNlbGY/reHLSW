@@ -9,13 +9,14 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/widgets.dart';
 import 'package:rehlsw_core/io.dart' show DirCatalogFiles, IoLibFs, openLogSocket, openUconSocket;
-import 'package:rehlsw_core/rehlsw_core.dart' show arma3Have, BanList, BoundLog, Catalog, counted, LanKnown, DeepLink, ProcessLauncher, ProtectedStore, JoinEntry, MatchStore, RconClient;
+import 'package:rehlsw_core/rehlsw_core.dart' show arma3Have, BanList, BoundLog, Catalog, counted, DebugLog, LanKnown, DeepLink, ProcessLauncher, ProtectedStore, JoinEntry, MatchStore, RconClient;
 import 'package:rehlsw_platform/rehlsw_platform.dart' as plat;
 
 import 'core/ban_store.dart';
 import 'core/check_run.dart';
 import 'core/clean_exit.dart';
 import 'core/crash_report.dart';
+import 'core/debug_log_file.dart';
 import 'core/desktop.dart';
 import 'core/env.dart';
 import 'core/error_log.dart';
@@ -120,6 +121,14 @@ Future<void> _start(List<String> args, ErrorLog log) async {
     writable = false;
   }
   log.path = '${paths.user}${Platform.pathSeparator}errors.log';
+  final debugLogPath = DebugLogFile.resolvePath(args, Platform.environment, userDir: paths.user);
+  DebugLogFile? debugLog;
+  if (debugLogPath != null) {
+    debugLog = DebugLogFile(debugLogPath)..attach();
+    ShutdownHooks.register(debugLog.close);
+    final sys = plat.SystemInfo.current;
+    DebugLog.log('app', 'start version=$appVersion os=${sys.os}/${sys.arch} log=$debugLogPath');
+  }
   // 13 S52d: a slow further window notes its times
   WindowTiming.log = log.add;
   // 16 X90c: a safety bound that cut data says so in errors.log
@@ -336,11 +345,13 @@ Future<void> _start(List<String> args, ErrorLog log) async {
   if (check.on) {
     // a check run never brings a running program to the front and never runs update swaps
     if (!await instance.acquire()) {
+      debugLog?.close();
       exit(0);
     }
   } else {
     final started = await services.startUp.begin(plat.StartArgs.parse(args));
     if (started != plat.StartResult.run) {
+      debugLog?.close();
       exit(0);
     }
   }

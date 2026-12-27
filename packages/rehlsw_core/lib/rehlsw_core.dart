@@ -11,6 +11,7 @@ export 'src/catalog/master_entries.dart';
 export 'src/catalog/rules.dart';
 export 'src/catalog/yaml.dart';
 export 'src/common/bound_log.dart';
+export 'src/common/debug_log.dart';
 export 'src/common/plain_failure.dart';
 export 'src/common/bytes.dart';
 export 'src/common/ip.dart';

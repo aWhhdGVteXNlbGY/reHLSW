@@ -12,6 +12,7 @@ import 'hll.dart';
 import 'l4d2.dart';
 import '../common/bytes.dart';
 import '../common/bzip2.dart';
+import '../common/debug_log.dart';
 import '../common/text.dart';
 import 'family.dart';
 import 'list_filter.dart' show listKeeps;
@@ -835,6 +836,9 @@ class GoldsrcFamily extends QueryFamily {
   Future<void> live(LiveContext c) async {
     final d = c.d, res = c.res, udp = c.udp, sw = c.sw;
     final clock = c.env.clock;
+    final liveStartMs = clock.nowMs();
+    var chalMode = 'none';
+    var burstPkts = 0;
     final joiner = _Joiner();
     var emittedMask = 0;
 
@@ -911,6 +915,7 @@ class GoldsrcFamily extends QueryFamily {
     if (d.key == 'halflife_won' || legacyHint) {
       final fw = [0];
       pk = await old(true, true, fw, 0);
+      burstPkts = pk.length;
       ping = fw[0];
       if (pk.isEmpty && legacyHint && !c.isCancelled) {
         c.env.gate.clearLegacyGoldSrc(c.ip, c.qport);
@@ -953,6 +958,9 @@ class GoldsrcFamily extends QueryFamily {
         if (pk.isEmpty && !c.isCancelled) {
           cache?.invalidate(c.ip, c.qport);
           c.env.gate.forgetChallenge(c.ip, c.qport);
+        } else if (pk.isNotEmpty) {
+          chalMode = 'cached';
+          burstPkts = pk.length;
         }
       }
       if (pk.isEmpty && !c.isCancelled) {
@@ -977,6 +985,7 @@ class GoldsrcFamily extends QueryFamily {
             return done;
           },
         );
+        burstPkts = pk.length;
       }
       if (c.isCancelled) return;
       ping = fa[0];
@@ -1029,6 +1038,7 @@ class GoldsrcFamily extends QueryFamily {
     if (c.isCancelled) return;
     final ch0 = _firstWhere(pk, _isChallenge);
     if (ch0 != null) {
+      chalMode = 'fresh';
       c.env.gate.clearLegacyGoldSrc(c.ip, c.qport);
       final j0 = joiner.all;
       final hasInfo = _hasA2sInfo(j0);
@@ -1132,6 +1142,21 @@ class GoldsrcFamily extends QueryFamily {
       }
     }
     _finishRehldsWon(c, res);
+    if (DebugLog.enabled) {
+      final rtt = clock.nowMs() - liveStartMs;
+      final hasInfo = res.info != null;
+      final pingMs = res.info?.pingMs ?? ping;
+      final status = hasInfo ? 'ok' : 'miss';
+      final partialNoInfo = !hasInfo && (res.players.isNotEmpty || res.rules.isNotEmpty)
+          ? ' partial_without_info=true'
+          : '';
+      DebugLog.log(
+        'live',
+        '${c.host}:${c.port} $status ping=${pingMs}ms info=${hasInfo ? 'yes' : 'no'} '
+        'players=${res.players.length} rules=${res.rules.length} chal=$chalMode '
+        'burstPkts=$burstPkts rtt=${rtt}ms$partialNoInfo',
+      );
+    }
   }
 
   static void _players(Uint8List b, LiveResult res) {

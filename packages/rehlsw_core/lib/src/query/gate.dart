@@ -4,6 +4,7 @@ library;
 import 'dart:async';
 import 'dart:typed_data';
 
+import '../common/debug_log.dart';
 import '../common/ip.dart';
 import 'record.dart';
 import 'transport.dart';
@@ -238,6 +239,9 @@ class WireGate {
     final w = a > b ? a : b;
     if (w > 0) {
       waits++;
+      if (w >= 50 && DebugLog.enabled) {
+        DebugLog.log('gate', 'wait $host:$port ms=$w');
+      }
       await clock.delay(w);
     }
   }

@@ -182,6 +182,10 @@ mixin _ServersModelScan on _ServersModelBase {
     _scrollViewportTimer = null;
     final gen = ++g.scanGen;
     bool cancelled() => _disposed || g.scanGen != gen;
+    final scanStartMono = _mono();
+    if (DebugLog.enabled) {
+      DebugLog.log('scan', 'refreshAll start game=${d.key} purge=$purge');
+    }
     // Purge the previous ephemeral master list immediately so the user sees a clean fresh scan.
     final stream = _ScanStream(g);
     if (purge) {
@@ -395,6 +399,18 @@ mixin _ServersModelScan on _ServersModelBase {
       playerSnaps = r.playerSnaps;
       steamPlayers = r.steamPlayers;
       feedUsed = r.feedUsed;
+      if (DebugLog.enabled) {
+        var answeredCount = 0;
+        for (var i = 0; i < g.rows.length; i++) {
+          if (g.rows[i].online) answeredCount++;
+        }
+        final silentCount = g.rows.length - answeredCount;
+        final elapsedMs = (_mono() - scanStartMono).inMilliseconds;
+        DebugLog.log(
+          'scan',
+          'refreshAll done game=${d.key} listed=${g.rows.length} answered=$answeredCount silent=$silentCount elapsed=${elapsedMs}ms',
+        );
+      }
       // 05 L24c: once, a Steam game scanned without a local Steam Web API key and with static feed disabled
       if (d.onlineSource.startsWith('valve:') &&
           !settings.getBool('hint.steamKey', false) &&
@@ -430,6 +446,18 @@ mixin _ServersModelScan on _ServersModelBase {
         row.no = i;
       }
       g.bump();
+      if (DebugLog.enabled) {
+        var answeredCount = 0;
+        for (var i = 0; i < g.rows.length; i++) {
+          if (g.rows[i].online) answeredCount++;
+        }
+        final silentCount = g.rows.length - answeredCount;
+        final elapsedMs = (_mono() - scanStartMono).inMilliseconds;
+        DebugLog.log(
+          'scan',
+          'refreshAll done game=${d.key} listed=${g.rows.length} answered=$answeredCount silent=$silentCount elapsed=${elapsedMs}ms error=$e',
+        );
+      }
     } finally {
       stream.timer?.cancel();
       if (identical(g._stream, stream)) {
@@ -1136,6 +1164,10 @@ mixin _ServersModelScan on _ServersModelBase {
     }
     final gen = ++g.scanGen;
     bool cancelled() => _disposed || g.scanGen != gen;
+    final qrStartMono = _mono();
+    if (DebugLog.enabled) {
+      DebugLog.log('scan', 'quickRefresh start game=${d.key} scoped=$scoped targets=${byQuery.length}');
+    }
     g
       ..scanning = true
       ..status = auto ? 'Updating servers ...' : 'Asking ${counted(byQuery.length, 'server')}'
@@ -1253,11 +1285,31 @@ mixin _ServersModelScan on _ServersModelBase {
       g.bump();
       g.at = now();
       saveCache();
+      if (DebugLog.enabled) {
+        var totalRows = 0;
+        for (final group in byQuery.values) {
+          totalRows += group.length;
+        }
+        final answeredCount = answeredRows.length;
+        final silentCount = totalRows - answeredCount;
+        final elapsedMs = (_mono() - qrStartMono).inMilliseconds;
+        DebugLog.log(
+          'scan',
+          'quickRefresh done game=${d.key} answered=$answeredCount silent=$silentCount elapsed=${elapsedMs}ms',
+        );
+      }
     } on Object catch (e) {
       flushTimer?.cancel();
       flushTimer = null;
       if (cancelled()) {
         return;
+      }
+      if (DebugLog.enabled) {
+        final elapsedMs = (_mono() - qrStartMono).inMilliseconds;
+        DebugLog.log(
+          'scan',
+          'quickRefresh done game=${d.key} answered=${answeredRows.length} silent=0 elapsed=${elapsedMs}ms error=$e',
+        );
       }
       try {
         BoundLog.sink?.call('Quick refresh of ${d.name} failed: $e');
@@ -1418,6 +1470,13 @@ mixin _ServersModelScan on _ServersModelBase {
         isViewportRefreshPaused;
 
     _viewportRefreshing = true;
+    final vpStartMono = _mono();
+    if (DebugLog.enabled) {
+      DebugLog.log(
+        'scan',
+        'refreshViewport start game=${d.key} firstRow=$first visibleRows=$visCount targets=${selected.length}',
+      );
+    }
     final answeredRows = Set<ListRow>.identity();
     Timer? flushTimer;
     var flushDirty = false;
@@ -1522,7 +1581,23 @@ mixin _ServersModelScan on _ServersModelBase {
       if (anyUpdated && !_disposed) {
         _markViewportCacheDirty();
       }
-    } on Object {
+      if (DebugLog.enabled) {
+        final answeredCount = answeredRows.length;
+        final missedCount = selected.length - answeredCount;
+        final elapsedMs = (_mono() - vpStartMono).inMilliseconds;
+        DebugLog.log(
+          'scan',
+          'refreshViewport done game=${d.key} answered=$answeredCount missed=$missedCount elapsed=${elapsedMs}ms',
+        );
+      }
+    } on Object catch (e) {
+      if (DebugLog.enabled) {
+        final elapsedMs = (_mono() - vpStartMono).inMilliseconds;
+        DebugLog.log(
+          'scan',
+          'refreshViewport done game=${d.key} answered=${answeredRows.length} missed=${selected.length - answeredRows.length} elapsed=${elapsedMs}ms error=$e',
+        );
+      }
       // Background viewport refresh failures never disturb the list or show intrusive errors.
     } finally {
       flushTimer?.cancel();
