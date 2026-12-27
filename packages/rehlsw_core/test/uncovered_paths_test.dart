@@ -207,38 +207,46 @@ void main() {
       return (clock, QueryEnv(catalog: shippedCatalog(), net: net, clock: clock), calls);
     }
 
-    test('saved after a fetch, used for the first call after a restart, dropped after 7 days', () async {
+    test('does not persist unverified multi-port hosts across restarts, only pre-excludes priorityExcluded bans', () async {
       final saved = <String, String>{};
-      var wall = DateTime.utc(2026, 11, 20, 10);
+      final wall = DateTime.utc(2026, 11, 20, 10);
       final (c1, e1, calls1) = setup();
       final a = SteamApi(e1, wallNow: () => wall)..saveFarms = (f, t) => saved[f] = t;
       final d = shippedCatalog().byKey('halflife_steam')!;
-      await c1.run(() => a.fetch(key, r'\appid\10', steamMaker(d)));
-      expect(calls1.first.contains(r'\nor\'), isFalse, reason: 'nothing known before the first fetch');
-      final text = saved[r'\appid\10']!;
-      final lines = text.split('\n');
-      expect(DateTime.parse(lines.first), wall);
-      expect(lines.skip(1).toSet(), {'198.51.100.190', '198.51.100.191', '198.51.100.192', '198.51.100.193', '198.51.100.194'});
+      final rows1 = await c1.run(() => a.fetch(key, r'\appid\10', steamMaker(d)));
+      expect(calls1.first.contains(r'\nor\'), isFalse, reason: 'round 0 starts bare');
+      expect(calls1[1], contains(r'\nor\5'));
+      expect(rows1!.length, 9990);
+      expect(saved, isEmpty, reason: 'unverified multi-port hosts must never be persisted as round 0 seeds');
 
-      // restart: a new object reads the saved text, the first call already leaves the farms out
-      wall = wall.add(const Duration(days: 2));
+      // restart with stale disk farm seed text: round 0 must ignore it and retain all multi-port rows
       final (c2, e2, calls2) = setup();
-      final b = SteamApi(e2, wallNow: () => wall)..loadFarms = (f) => saved[f];
-      final rows = await c2.run(() => b.fetch(key, r'\appid\10', steamMaker(d)));
-      expect(calls2.first, contains(r'\nor\5'));
-      expect(calls2.first, contains(r'\gameaddr\198.51.100.190'));
-      expect(rows!.length, 40);
+      final b = SteamApi(e2, wallNow: () => wall)
+        ..loadFarms = (f) => '${wall.toIso8601String()}\n198.51.100.190\n198.51.100.191';
+      final rows2 = await c2.run(() => b.fetch(key, r'\appid\10', steamMaker(d)));
+      expect(calls2.first.contains(r'\nor\'), isFalse);
+      expect(rows2!.length, 9990);
 
-      // a week later the saved farms no longer count; a broken or foreign text is ignored
-      wall = wall.add(const Duration(days: 6));
+      // confirmed bans passed via priorityExcluded ARE pre-excluded before round 0
       final (c3, e3, calls3) = setup();
-      final c = SteamApi(e3, wallNow: () => wall)..loadFarms = (f) => saved[f];
-      await c3.run(() => c.fetch(key, r'\appid\10', steamMaker(d)));
-      expect(calls3.first.contains(r'\nor\'), isFalse);
-      final (c4, e4, calls4) = setup();
-      final g = SteamApi(e4, wallNow: () => wall)..loadFarms = (f) => 'not a date\n1.2.3.4\n\\evil';
-      await c4.run(() => g.fetch(key, r'\appid\10', steamMaker(d)));
-      expect(calls4.first.contains(r'\nor\'), isFalse);
+      final c = SteamApi(e3, wallNow: () => wall);
+      final rows3 = await c3.run(
+        () => c.fetch(
+          key,
+          r'\appid\10',
+          steamMaker(d),
+          priorityExcluded: const [
+            '198.51.100.190',
+            '198.51.100.191',
+            '198.51.100.192',
+            '198.51.100.193',
+            '198.51.100.194',
+          ],
+        ),
+      );
+      expect(calls3.first, contains(r'\nor\5'));
+      expect(calls3.first, contains(r'\gameaddr\198.51.100.190'));
+      expect(rows3!.length, 40);
     });
   });
   group('probe of a list row', () {

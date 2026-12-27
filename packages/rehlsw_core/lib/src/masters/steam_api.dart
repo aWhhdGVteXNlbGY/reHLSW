@@ -1,4 +1,4 @@
-/// The Steam Web API server list (03-masters rules 39 to 48): paced, split past the 10000 cap, farm IPs excluded, throttling caught by a control filter.
+/// The Steam Web API server list (03-masters rules 39 to 48): paced, split past the 10000 cap, confirmed bans pre-excluded, throttling caught by a control filter.
 library;
 
 import 'dart:async';
@@ -108,9 +108,9 @@ class SteamApi {
 
   /// Number of excluded IPs actually active in the last completed or partial fetch.
   int lastExcludedCount = 0;
-  final Map<String, (DateTime, List<String>)> _farms = {};
 
-  /// Backend hooks to keep the farm IPs over a restart ("since\nip\nip...").
+  /// Legacy hooks kept for source compatibility. Unverified multi-port IPs are never
+  /// persisted or pre-excluded before Round 0; pass confirmed bans via [priorityExcluded].
   String? Function(String filter)? loadFarms;
   void Function(String filter, String text)? saveFarms;
 
@@ -187,7 +187,9 @@ class SteamApi {
 
   /// All servers of one base filter, or null when the API could not be asked and nothing came.
   /// [onPage] gets the new rows of each answer as it comes (03 rule 10a).
-  /// [priorityExcluded] IPs are merged with disk farm seeds into a single `\nor\` clause bounded by URL length.
+  /// [priorityExcluded] confirmed-ban IPs are pre-excluded before Round 0 in a single `\nor\` clause
+  /// bounded by URL length. Multi-port IPs seen during Round 0+ are only excluded in subsequent rounds
+  /// for pagination so legitimate multi-port clusters are always retained in the result.
   Future<List<ServerRecord>?> fetch(
     String key,
     String baseFilter,
@@ -199,15 +201,9 @@ class SteamApi {
     final run = _Run(key, make, onPage, stopping);
     final (cleanBase, embeddedIps) = _extractEmbeddedExcluded(baseFilter);
     final priorityAll = <String>[...embeddedIps, ...priorityExcluded];
-    final prioritySet = <String>{
-      for (final ip in priorityAll)
-        if (v4Bytes(ip) != null) ip,
-    };
     var done = false;
-    var capped = false;
     var alreadyCapped = false;
-    var seed = _seed(cleanBase);
-    final excluded = _capExcluded(cleanBase, [...priorityAll, ...seed], key: key);
+    final excluded = _capExcluded(cleanBase, priorityAll, key: key);
     var workingExcluded = <String>[];
     var shrinks = 0;
     lastExcludedCount = 0;
@@ -230,9 +226,6 @@ class SteamApi {
         }
         if (round == 0 && excluded.isNotEmpty && got == 0 && run.seen.isEmpty) {
           excluded.clear();
-          seed = const [];
-          _farms.remove(cleanBase);
-          saveFarms?.call(cleanBase, '');
           got = await _ask(run, cleanBase, check: cleanBase.isNotEmpty);
         }
         workingExcluded = List.of(excluded);
@@ -240,7 +233,6 @@ class SteamApi {
           done = true;
           break;
         }
-        capped = true;
         final room = steamMaxTotalExcluded - excluded.length;
         final add = room > 0
             ? _farmOrder(run).where((ip) => !excluded.contains(ip)).take(room).toList()
@@ -259,7 +251,6 @@ class SteamApi {
           ..addAll(next);
       }
       if (!done) {
-        capped = true;
         while (true) {
           if (stopping?.call() ?? false) throw const SteamApiStop('stopping');
           final f = _withExcluded(cleanBase, excluded);
@@ -295,17 +286,6 @@ class SteamApi {
     }
     if (done) lastStop = '';
     lastExcludedCount = workingExcluded.length;
-    if (done && capped) {
-      final merged = <String>[
-        ...workingExcluded.where((x) => !seed.contains(x) && !prioritySet.contains(x)),
-        ..._farmOrder(run).where((x) => !prioritySet.contains(x)),
-        ...seed.where((x) => !prioritySet.contains(x)),
-      ];
-      final toSave = _capExcluded(cleanBase, merged, key: key);
-      if (toSave.isNotEmpty) {
-        _remember(cleanBase, toSave);
-      }
-    }
     complete[cleanBase] = done;
     if (cleanBase != baseFilter) {
       complete[baseFilter] = done;
@@ -348,29 +328,6 @@ class SteamApi {
     final f = farmIps(run.seen.values.toList());
     final idx = List.generate(f.length, (i) => i)..sort((a, b) => f[b].$2 != f[a].$2 ? f[b].$2.compareTo(f[a].$2) : a.compareTo(b));
     return [for (final i in idx) f[i].$1];
-  }
-
-  List<String> _seed(String filter) {
-    var f = _farms[filter];
-    if (f == null) {
-      final text = loadFarms?.call(filter);
-      if (text != null && text.isNotEmpty) {
-        final lines = text.split('\n').map((x) => x.trim()).where((x) => x.isNotEmpty).toList();
-        final since = lines.length > 1 ? DateTime.tryParse(lines[0]) : null;
-        if (since != null) {
-          f = (since.toUtc(), [for (final x in lines.skip(1)) if (v4Bytes(x) != null) x].take(steamMaxTotalExcluded).toList());
-          _farms[filter] = f;
-        }
-      }
-    }
-    return f != null && wallNow().difference(f.$1) < const Duration(days: 7) ? f.$2 : const [];
-  }
-
-  void _remember(String filter, List<String> ips) {
-    final old = _farms[filter];
-    final since = old != null && wallNow().difference(old.$1) < const Duration(days: 7) ? old.$1 : wallNow();
-    _farms[filter] = (since, ips);
-    saveFarms?.call(filter, '${since.toIso8601String()}\n${ips.join('\n')}');
   }
 
   String _withExcluded(String filter, List<String> ips) {
