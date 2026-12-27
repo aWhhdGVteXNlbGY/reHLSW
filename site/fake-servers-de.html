@@ -1,0 +1,523 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>&Uuml;ber 90% der CS 1.6- und DayZ-Server auf Steam sind Fake - reHLSW</title>
+  <meta name="description" content="Was rauskam, nachdem ich die Steam Web API durchgegangen bin und 565.000 Gameserver direkt per UDP angefragt habe.">
+  <meta property="og:title" content="&Uuml;ber 90% der CS 1.6- und DayZ-Server auf Steam sind Fake">
+  <meta property="og:description" content="Was rauskam, nachdem ich die Steam Web API durchgegangen bin und 565.000 Gameserver direkt per UDP angefragt habe.">
+  <meta property="og:type" content="article">
+  <link rel="alternate" hreflang="en" href="fake-servers.html">
+  <link rel="icon" type="image/png" href="assets/favicon.png">
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #000000;
+      --heading: #FFFFFF;
+      --text: #F0F0F0;
+      --muted: #A0A0A0;
+      --line: #262626;
+      --bar-fill: #FFFFFF;
+      --bar-track: #1A1A1A;
+      --inline-code-bg: #121212;
+      --sans: system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      --serif: Georgia, Cambria, "Times New Roman", Times, serif;
+      --mono: Consolas, "IBM Plex Mono", "Liberation Mono", Menlo, monospace;
+      --prose-w: 680px;
+      --wide-w: 840px;
+    }
+
+    *, *::before, *::after {
+      box-sizing: border-box;
+    }
+
+    html {
+      background: var(--bg);
+      color: var(--text);
+      -webkit-font-smoothing: antialiased;
+      text-rendering: optimizeLegibility;
+    }
+
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--serif);
+      font-size: 18px;
+      line-height: 1.78;
+    }
+
+    a {
+      color: var(--heading);
+      text-decoration: underline;
+      text-decoration-color: #595959;
+      text-underline-offset: 3px;
+      text-decoration-thickness: 1px;
+    }
+
+    a:hover {
+      text-decoration-color: var(--heading);
+    }
+
+    /* Top navigation bar */
+    .topbar {
+      border-bottom: 1px solid var(--line);
+      background: var(--bg);
+      font-family: var(--sans);
+    }
+
+    .topbar-inner {
+      max-width: var(--wide-w);
+      margin: 0 auto;
+      padding: 16px 24px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+    }
+
+    .brand {
+      font-size: 15px;
+      font-weight: 700;
+      letter-spacing: -0.01em;
+      text-decoration: none;
+      color: var(--heading);
+    }
+
+    .topbar-links {
+      display: flex;
+      align-items: center;
+      gap: 22px;
+      font-size: 14px;
+    }
+
+    .topbar-links a {
+      color: var(--muted);
+      text-decoration: none;
+    }
+
+    .topbar-links a:hover {
+      color: var(--heading);
+      text-decoration: underline;
+    }
+
+    .topbar-links .lang-switch {
+      padding-left: 18px;
+      border-left: 1px solid var(--line);
+    }
+
+    /* Main article layout */
+    main {
+      padding: 64px 24px 96px;
+    }
+
+    .prose {
+      max-width: var(--prose-w);
+      margin: 0 auto;
+    }
+
+    .wide {
+      max-width: var(--wide-w);
+      margin: 44px auto;
+    }
+
+    /* Header block */
+    .article-header {
+      max-width: var(--prose-w);
+      margin: 0 auto 44px;
+    }
+
+    h1 {
+      margin: 0 0 16px;
+      font-family: var(--sans);
+      font-size: clamp(32px, 5vw, 42px);
+      font-weight: 700;
+      line-height: 1.15;
+      letter-spacing: -0.025em;
+      color: var(--heading);
+    }
+
+    .subtitle {
+      margin: 0 0 24px;
+      font-family: var(--sans);
+      font-size: 20px;
+      font-weight: 400;
+      line-height: 1.45;
+      color: var(--muted);
+    }
+
+    .meta {
+      padding-top: 18px;
+      border-top: 1px solid var(--line);
+      font-family: var(--sans);
+      font-size: 14px;
+      color: var(--muted);
+      letter-spacing: 0.01em;
+    }
+
+    /* Prose typography */
+    .prose p {
+      margin: 0 0 24px;
+    }
+
+    .prose h2 {
+      margin: 50px 0 18px;
+      font-family: var(--sans);
+      font-size: 24px;
+      font-weight: 700;
+      line-height: 1.25;
+      letter-spacing: -0.02em;
+      color: var(--heading);
+    }
+
+    .prose code {
+      font-family: var(--mono);
+      font-size: 0.85em;
+      background: var(--inline-code-bg);
+      padding: 2px 5px;
+      border-radius: 2px;
+      color: var(--heading);
+    }
+
+    /* Figures and captions */
+    figure {
+      margin: 0;
+    }
+
+    figcaption {
+      margin-top: 12px;
+      font-family: var(--sans);
+      font-size: 14px;
+      line-height: 1.55;
+      color: var(--muted);
+    }
+
+    .shot-frame {
+      display: block;
+      width: 100%;
+      height: auto;
+      border: 1px solid var(--line);
+    }
+
+    /* Inline editorial bar chart */
+    .chart-block {
+      border-top: 1px solid var(--line);
+      border-bottom: 1px solid var(--line);
+      padding: 24px 0 22px;
+      font-family: var(--sans);
+    }
+
+    .chart-head {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 12px;
+      margin-bottom: 20px;
+    }
+
+    .chart-title {
+      font-size: 15px;
+      font-weight: 700;
+      color: var(--heading);
+      letter-spacing: -0.01em;
+    }
+
+    .chart-legend {
+      display: flex;
+      align-items: center;
+      gap: 16px;
+      font-size: 13px;
+      color: var(--muted);
+    }
+
+    .legend-item {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .swatch {
+      display: inline-block;
+      width: 10px;
+      height: 10px;
+      border-radius: 1px;
+    }
+
+    .swatch-fake {
+      background: var(--bar-fill);
+    }
+
+    .swatch-real {
+      background: var(--bar-track);
+    }
+
+    .chart-rows {
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .chart-row {
+      display: grid;
+      grid-template-columns: 236px minmax(140px, 1fr) 244px;
+      align-items: center;
+      gap: 16px;
+    }
+
+    .chart-game {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      font-size: 14px;
+      font-weight: 500;
+      color: var(--heading);
+      min-width: 0;
+    }
+
+    .chart-game img {
+      width: 16px;
+      height: 16px;
+      flex: 0 0 16px;
+      display: block;
+    }
+
+    .chart-game span {
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .bar-track {
+      width: 100%;
+      height: 16px;
+      background: var(--bar-track);
+      border-radius: 2px;
+      overflow: hidden;
+    }
+
+    .bar-fill {
+      height: 100%;
+      background: var(--bar-fill);
+    }
+
+    .chart-nums {
+      text-align: right;
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+      font-size: 13px;
+      color: var(--muted);
+    }
+
+    .chart-pct {
+      font-weight: 700;
+      color: var(--heading);
+      margin-right: 6px;
+    }
+
+    /* Footer */
+    .article-footer {
+      max-width: var(--prose-w);
+      margin: 56px auto 0;
+      padding-top: 24px;
+      border-top: 1px solid var(--line);
+      font-family: var(--sans);
+      font-size: 14px;
+      color: var(--muted);
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      gap: 12px 24px;
+    }
+
+    .article-footer a {
+      color: var(--muted);
+    }
+
+    .article-footer a:hover {
+      color: var(--heading);
+    }
+
+    .footer-links {
+      display: flex;
+      gap: 18px;
+      flex-wrap: wrap;
+    }
+
+    @media (max-width: 760px) {
+      main {
+        padding: 40px 18px 72px;
+      }
+
+      body {
+        font-size: 17px;
+        line-height: 1.72;
+      }
+
+      .subtitle {
+        font-size: 18px;
+      }
+
+      .chart-row {
+        grid-template-columns: 1fr auto;
+        grid-template-rows: auto auto;
+        gap: 6px 12px;
+      }
+
+      .chart-game {
+        grid-column: 1 / 2;
+      }
+
+      .chart-nums {
+        grid-column: 2 / 3;
+      }
+
+      .bar-track {
+        grid-column: 1 / 3;
+        height: 12px;
+      }
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a class="brand" href="./">reHLSW</a>
+      <nav class="topbar-links" aria-label="Navigation">
+        <a href="https://lite.rehlsw.workers.dev">Web Lite</a>
+        <a href="https://github.com/triple030/reHLSW">GitHub</a>
+        <a class="lang-switch" href="fake-servers.html" lang="en" hreflang="en">EN</a>
+      </nav>
+    </div>
+  </header>
+
+  <main>
+    <article>
+      <header class="article-header">
+        <h1>&Uuml;ber 90% der CS 1.6- und DayZ-Server auf Steam sind Fake</h1>
+        <p class="subtitle">Was rauskam, nachdem ich die Steam Web API durchgegangen bin und 565.000 Gameserver direkt per UDP angefragt habe</p>
+        <div class="meta">2026-12-27 | triple | ca. 3 Min.</div>
+      </header>
+
+      <div class="prose">
+        <p>Hab neulich mal wieder eine Runde CS 1.6 zocken wollen und gemerkt, dass im normalen Steam-Server-Browser fast alles voller Fakeserver ist. Fast jeder angeblich volle Server, auf den ich geklickt habe, hat mich direkt auf irgendeinen bezahlten VIP-Server weitergeleitet, in eine leere Lobby geschmissen oder ist einfach in ein Timeout gelaufen.</p>
+
+        <p>Dann habe ich mir das mal wirklich im Detail angeschaut. Stellt sich raus, &uuml;ber Steams Ingame-Server-Browser ist das einfach vollkommen nutzlos. Dass die alten Valve-Listen voller M&uuml;ll sind, wusste ich zwar, aber ich h&auml;tte eher mit 30 oder 40% Fake gerechnet, nicht mit &uuml;ber 90%.</p>
+      </div>
+
+      <figure class="wide">
+        <div class="chart-block" role="img" aria-label="Balkendiagramm zum Anteil an Fake-Servern auf Steam mit Stand 2026-12-27: CS:GO 97,1%, CS:Source 96,9%, DayZ 93,9%, CS 1.6 91,3%, Half-Life Steam 89,7%, Counter-Strike 2 44,7%.">
+          <div class="chart-head">
+            <div class="chart-title">Anteil Fake-Server in Steams Master-Liste</div>
+            <div class="chart-legend">
+              <span class="legend-item"><span class="swatch swatch-fake"></span>Fake</span>
+              <span class="legend-item"><span class="swatch swatch-real"></span>Echt</span>
+            </div>
+          </div>
+
+          <div class="chart-rows">
+            <div class="chart-row">
+              <div class="chart-game">
+                <img src="assets/icons/csgo.png" alt="" width="16" height="16">
+                <span>Counter-Strike: Global Offensive</span>
+              </div>
+              <div class="bar-track"><div class="bar-fill" style="width: 97.1%;"></div></div>
+              <div class="chart-nums"><span class="chart-pct">97,1%</span>38.029 Fake, 1.122 echt</div>
+            </div>
+
+            <div class="chart-row">
+              <div class="chart-game">
+                <img src="assets/icons/css.png" alt="" width="16" height="16">
+                <span>Counter-Strike: Source</span>
+              </div>
+              <div class="bar-track"><div class="bar-fill" style="width: 96.9%;"></div></div>
+              <div class="chart-nums"><span class="chart-pct">96,9%</span>50.513 Fake, 1.600 echt</div>
+            </div>
+
+            <div class="chart-row">
+              <div class="chart-game">
+                <img src="assets/icons/dayz.png" alt="" width="16" height="16">
+                <span>DayZ</span>
+              </div>
+              <div class="bar-track"><div class="bar-fill" style="width: 93.9%;"></div></div>
+              <div class="chart-nums"><span class="chart-pct">93,9%</span>140.893 Fake, 9.107 echt</div>
+            </div>
+
+            <div class="chart-row">
+              <div class="chart-game">
+                <img src="assets/icons/hl_cs.png" alt="" width="16" height="16">
+                <span>Counter-Strike 1.6</span>
+              </div>
+              <div class="bar-track"><div class="bar-fill" style="width: 91.3%;"></div></div>
+              <div class="chart-nums"><span class="chart-pct">91,3%</span>80.558 Fake, 7.698 echt</div>
+            </div>
+
+            <div class="chart-row">
+              <div class="chart-game">
+                <img src="assets/icons/hl_steam.png" alt="" width="16" height="16">
+                <span>Half-Life (Steam)</span>
+              </div>
+              <div class="bar-track"><div class="bar-fill" style="width: 89.7%;"></div></div>
+              <div class="chart-nums"><span class="chart-pct">89,7%</span>80.604 Fake, 9.280 echt</div>
+            </div>
+
+            <div class="chart-row">
+              <div class="chart-game">
+                <img src="assets/icons/cs2.png" alt="" width="16" height="16">
+                <span>Counter-Strike 2</span>
+              </div>
+              <div class="bar-track"><div class="bar-fill" style="width: 44.7%;"></div></div>
+              <div class="chart-nums"><span class="chart-pct">44,7%</span>10.477 Fake, 12.948 echt</div>
+            </div>
+          </div>
+        </div>
+        <figcaption>Live-Stand (2026-12-27). &Uuml;ber 16 aktiv gefilterte Steam-Spiele hinweg wurden 401.169 Fake-Eintr&auml;ge ausgeblendet. Einzelne Farm-IPs bei CS 1.6 melden bis zu 886 Fake-Ports gleichzeitig.</figcaption>
+      </figure>
+
+      <div class="prose">
+        <h2>Warum die Listen so aussehen</h2>
+
+        <p>Das meiste davon sind bezahlte Boosting- und Redirect-Netzwerke. Einen echten Server aufzubauen und Spieler dort zu halten macht Arbeit, also mieten sich Leute billige Kisten, ziehen auf einer IP hunderte Fake-Ports hoch und fluten die Steam-Master-Liste mit angeblich vollen Lobbys. Sobald jemand draufklickt, leitet der Fake-Port direkt auf einen echten Server weiter, der VIP-Slots verkauft oder Werbung einblendet.</p>
+
+        <p>Steams <code>GetServerList</code>-API macht das ziemlich einfach, weil sie im Grunde jeden Heartbeat frisst, den ein Server schickt. Man muss gar keine echte Game-Engine laufen lassen, um in der Liste aufzutauchen. Ein winziges Skript reicht aus, um echte Community-Server komplett zuzuspammen.</p>
+
+        <h2>Wie ich den Kram rausfiltere</h2>
+
+        <p>Wortfilter oder starre Port-Regeln gehen viel zu schnell kaputt. Stattdessen fragt ein kleiner Worker im Hintergrund die gelisteten Server direkt per UDP ab. Echte Game-Engines verhalten sich nun mal ziemlich anders als leichtgewichtige Fake-Skripte, sobald man direkt mit ihnen redet und sich nicht blind auf die Master-Liste verl&auml;sst.</p>
+
+        <p>Die genauen Checks und Schwellenwerte lasse ich hier bewusst weg, sonst bauen die Farm-Betreiber in einer Woche einfach drum herum. Die meiste Arbeit ging am Ende sowieso daf&uuml;r drauf, False Positives bei Shared-Hostern zu vermeiden, damit kein echter Server versehentlich mit wegfliegt, nur weil auf derselben IP auch eine Farm sitzt.</p>
+      </div>
+
+      <figure class="wide">
+        <img class="shot-frame" src="assets/shots/feat-fake-filter.png" alt="Ausgeblendete Server in reHLSW mit Fake-Servern f&uuml;r Counter-Strike 1.6 und dem jeweiligen Grund" width="1220" height="744">
+        <figcaption>Blick in die Liste ausgeblendeter Server in reHLSW, mit dem jeweiligen Grund f&uuml;r jeden Eintrag.</figcaption>
+      </figure>
+
+      <div class="prose">
+        <h2>Wie das l&auml;uft und wo die sauberen Listen landen</h2>
+
+        <p>Das ganze Backend ist nur ein kleiner Worker, der Steam abfragt, per UDP gegenpr&uuml;ft und statische, per Gzip komprimierte Serverlisten plus eine grobe Blocklist (nur Kategorien wie <code>fake server</code>, <code>mirror</code>, <code>farm</code> oder <code>clone</code>, keine Details) in Cloudflare R2 hinter einem Read-only-Worker ablegt. H&auml;lt das Hosting spottbillig, weil Clients nur kleine statische Dateien ziehen.</p>
+
+        <p>Man muss meinem Mirror oder der Blocklist aber auch nicht vertrauen. In der Desktop-App kann man die geteilte Blocklist einfach abschalten, seinen eigenen Steam Web API Key eintragen, Valve direkt abfragen und jederzeit in den ausgeblendeten Servern nachsehen, was gefiltert wurde.</p>
+
+        <p>Das Ganze steckt in <a href="https://triple030.github.io/reHLSW/">reHLSW</a>, einem Open-Source-Serverbrowser (AGPL-3.0) f&uuml;r Windows und Linux, angelehnt an das alte HLSW. Wer sich die sauberen Listen einfach ohne Installation im Browser anschauen will, kann <a href="https://lite.rehlsw.workers.dev">Web Lite</a> nutzen, der Code liegt auf <a href="https://github.com/triple030/reHLSW">GitHub</a>. Das war es im Grunde auch schon. Wer heute noch CS 1.6, CS:Source, DayZ oder Half-Life zockt, merkt den Unterschied zur rohen Steam-Liste sofort.</p>
+      </div>
+
+      <figure class="wide">
+        <img class="shot-frame" src="assets/shots/skin-2003.png" alt="reHLSW Desktop-Client im klassischen 2003-Skin mit WON Half-Life- und Counter-Strike-1.5-Servern" width="1587" height="808">
+        <figcaption>Der reHLSW Desktop-Client im klassischen 2003-Skin mit WON Half-Life- und Counter-Strike-1.5-Servern.</figcaption>
+      </figure>
+
+      <footer class="article-footer">
+        <span>reHLSW | AGPL-3.0</span>
+        <div class="footer-links">
+          <a href="https://lite.rehlsw.workers.dev">Web Lite</a>
+          <a href="https://triple030.github.io/reHLSW/">Projektseite</a>
+          <a href="https://github.com/triple030/reHLSW">GitHub</a>
+        </div>
+      </footer>
+    </article>
+  </main>
+</body>
+</html>
