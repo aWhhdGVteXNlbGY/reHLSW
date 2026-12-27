@@ -637,7 +637,10 @@ void main() {
     await settle(t);
     expect(find.byType(DetailsBand), findsOneWidget);
     expect((find.byType(BandGraph).evaluate().length, find.text('Ping:').evaluate().length, find.text('0 cvars').evaluate().length), (0, 0, 0));
-    expect(find.byType(DesktopQueryHint), findsNWidgets(2));
+    expect(find.byType(DesktopQueryHint), findsNWidgets(3));
+    expect(key('details:snapshot-hint'), findsOneWidget);
+    expect(key('hint:players'), findsOneWidget);
+    expect(key('hint:cvars'), findsOneWidget);
     expect(find.textContaining('Live server queries require the desktop app.', findRichText: true), findsNWidgets(2));
     expect(t.takeException(), isNull);
     await end(t, m);
