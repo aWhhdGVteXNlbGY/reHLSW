@@ -175,4 +175,75 @@ void main() {
     ByteData.sublistView(badFmt).setUint32(52, 99, Endian.little);
     expect(decodeVtf(badFmt), isNull);
   });
+
+  test('decodes DXT1 1-bit alpha (c0 <= c1) and DXT1_ONEBITALPHA (format 20)', () {
+    // c0 = 0x001F (blue), c1 = 0xF800 (red), c0 <= c1 -> 3-color + transparent black at index 3.
+    // Row 0 indices: [0, 1, 2, 3] => 0xE4
+    final block = Uint8List.fromList([
+      0x1F, 0x00, // c0 = blue (0, 0, 255)
+      0x00, 0xF8, // c1 = red (255, 0, 0)
+      0xE4, 0x00, 0x00, 0x00,
+    ]);
+    for (final fmt in const [13, 20]) {
+      final vtf = _buildVtf(minor: 2, width: 4, height: 4, format: fmt, mip0Data: block);
+      final dec = decodeVtf(vtf);
+      expect(dec, isNotNull, reason: 'format $fmt');
+      expect(dec!.rgba.sublist(0, 4), [0, 0, 255, 255]);
+      expect(dec.rgba.sublist(4, 8), [255, 0, 0, 255]);
+      expect(dec.rgba.sublist(8, 12), [127, 0, 127, 255]);
+      expect(dec.rgba.sublist(12, 16), [0, 0, 0, 0]);
+    }
+  });
+
+  test('decodes DXT3 (format 14), RGB888 (2), BGR888 (3), and BGRX8888 (16)', () {
+    // DXT3: pixel 0 alpha nibble 0x0 -> 0, pixel 1 alpha nibble 0xF -> 255, pixel 2 alpha nibble 0x8 -> 0x88 (136)
+    final dxt3Block = Uint8List.fromList([
+      0xF0, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // 4-bit alphas
+      0x00, 0xF8, // c0 = red
+      0x1F, 0x00, // c1 = blue
+      0xE4, 0x00, 0x00, 0x00, // row 0: [0, 1, 2, 3]
+    ]);
+    final decDxt3 = decodeVtf(_buildVtf(minor: 3, width: 4, height: 4, format: 14, mip0Data: dxt3Block, withResourceDir: true));
+    expect(decDxt3, isNotNull);
+    expect(decDxt3!.rgba.sublist(0, 4), [255, 0, 0, 0]);
+    expect(decDxt3.rgba.sublist(4, 8), [0, 0, 255, 255]);
+    expect(decDxt3.rgba.sublist(8, 12), [170, 0, 85, 136]);
+
+    // RGB888 (2)
+    final rgb = Uint8List.fromList([10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110, 120]);
+    final decRgb = decodeVtf(_buildVtf(minor: 2, width: 2, height: 2, format: 2, mip0Data: rgb));
+    expect(decRgb, isNotNull);
+    expect(decRgb!.rgba.sublist(0, 8), [10, 20, 30, 255, 40, 50, 60, 255]);
+
+    // BGR888 (3)
+    final bgr = Uint8List.fromList([30, 20, 10, 60, 50, 40, 90, 80, 70, 120, 110, 100]);
+    final decBgr = decodeVtf(_buildVtf(minor: 2, width: 2, height: 2, format: 3, mip0Data: bgr));
+    expect(decBgr, isNotNull);
+    expect(decBgr!.rgba.sublist(0, 8), [10, 20, 30, 255, 40, 50, 60, 255]);
+
+    // BGRX8888 (16) ignores X channel and outputs alpha 255
+    final bgrx = Uint8List.fromList([30, 20, 10, 0, 60, 50, 40, 17, 90, 80, 70, 99, 120, 110, 100, 0]);
+    final decBgrx = decodeVtf(_buildVtf(minor: 2, width: 2, height: 2, format: 16, mip0Data: bgrx));
+    expect(decBgrx, isNotNull);
+    expect(decBgrx!.rgba.sublist(0, 8), [10, 20, 30, 255, 40, 50, 60, 255]);
+  });
+
+  test('skips v7.2 low-res thumbnails in undecoded formats such as I8 (5) and RGB565 (4)', () {
+    final rgba = Uint8List.fromList([11, 22, 33, 255, 44, 55, 66, 255, 77, 88, 99, 255, 1, 2, 3, 255]);
+    // 4x4 I8 thumbnail = 16 bytes
+    final vtfI8Thumb = _buildVtf(
+      minor: 2,
+      width: 2,
+      height: 2,
+      format: 0,
+      mip0Data: rgba,
+      lowResFormat: 5,
+      lowResW: 4,
+      lowResH: 4,
+      lowResData: Uint8List(16),
+    );
+    final dec = decodeVtf(vtfI8Thumb);
+    expect(dec, isNotNull);
+    expect(dec!.rgba, rgba);
+  });
 }

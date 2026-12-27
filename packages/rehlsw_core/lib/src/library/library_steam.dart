@@ -75,8 +75,8 @@ class SteamLibrary {
   final String home;
   final bool windows;
 
-  /// The Steam folder (G11): registry SteamPath, InstallPath; on Linux ~/.steam/steam, debian-installation, ~/.local/share/Steam, Flatpak, Snap.
-  String? root() {
+  /// All distinct existing Steam root folders on this computer.
+  List<String> roots() {
     final c = <String>[];
     if (windows) {
       final p = registry.value(r'HKEY_CURRENT_USER\Software\Valve\Steam', 'SteamPath');
@@ -94,10 +94,20 @@ class SteamLibrary {
         pjoin(home, 'snap/steam/common/.local/share/Steam'),
       ]);
     }
+    final out = <String>[];
+    final seen = <String>{};
     for (final x in c) {
-      if (fs.dirExists(pjoin(x, 'steamapps'))) return x;
+      if (x.trim().isEmpty) continue;
+      if (!fs.dirExists(pjoin(x, 'steamapps'))) continue;
+      if (seen.add(pnorm(x))) out.add(x);
     }
-    return null;
+    return out;
+  }
+
+  /// The Steam folder (G11): registry SteamPath, InstallPath; on Linux ~/.steam/steam, debian-installation, ~/.local/share/Steam, Flatpak, Snap.
+  String? root() {
+    final all = roots();
+    return all.isEmpty ? null : all.first;
   }
 
   /// The Steam client binary (`steam.exe` on Windows, `steam.sh` / `steam` on Linux); null when not found.
@@ -223,18 +233,24 @@ class SteamLibrary {
   }
 
   /// The install folder of a completely installed Steam app (StateFlags bit 4), or null when not found.
-  String? appInstallDir(int appId) {
-    final r = root();
-    if (r == null || appId <= 0) return null;
-    for (final lib in libraries(r)) {
-      final b = fs.read(pjoin(lib, 'appmanifest_$appId.acf'), max: 200000);
-      if (b == null) continue;
-      final t = utf8.decode(b, allowMalformed: true);
-      final fl = int.tryParse(acfField(t, 'StateFlags'));
-      if (fl == null || fl & 4 == 0) continue;
-      final dir = acfField(t, 'installdir');
-      if (dir.isEmpty || dir.contains('/') || dir.contains(r'\') || dir.contains('..')) continue;
-      return pjoin(pjoin(lib, 'common'), dir);
+  /// Enumerates all distinct Steam roots; when [verifyDir] is true, requires the resolved install directory to exist.
+  String? appInstallDir(int appId, {bool verifyDir = false}) {
+    if (appId <= 0) return null;
+    final seenLibs = <String>{};
+    for (final r in roots()) {
+      for (final lib in libraries(r)) {
+        if (!seenLibs.add(pnorm(lib))) continue;
+        final b = fs.read(pjoin(lib, 'appmanifest_$appId.acf'), max: 200000);
+        if (b == null) continue;
+        final t = utf8.decode(b, allowMalformed: true);
+        final fl = int.tryParse(acfField(t, 'StateFlags'));
+        if (fl == null || fl & 4 == 0) continue;
+        final dir = acfField(t, 'installdir');
+        if (dir.isEmpty || dir.contains('/') || dir.contains(r'\') || dir.contains('..')) continue;
+        final full = pjoin(pjoin(lib, 'common'), dir);
+        if (verifyDir && !fs.dirExists(full)) continue;
+        return full;
+      }
     }
     return null;
   }

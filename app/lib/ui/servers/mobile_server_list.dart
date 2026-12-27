@@ -11,7 +11,7 @@ import '../widgets/kit_box.dart' show onStrongSelection, strongSelection;
 import '../widgets/paint.dart';
 import 'country_flag.dart';
 import 'mobile_game_picker.dart' show compactMutedInk, contrastRatio, selectionInk;
-import 'server_list.dart' show BusyText, ServerName;
+import 'server_list.dart' show BusyText, ServerName, listModeFor;
 
 /// Touch-scrollable 2-line server list for the mobile Web Lite shell.
 class MobileServerList extends StatefulWidget {
@@ -182,12 +182,13 @@ class _MobileServerRow extends StatelessWidget {
     final showGame = model.tab == ServersTab.lists || model.tab == ServersTab.history;
     final gameName = showGame ? model.gameCellOf(row) : '';
     final mapName = row.row.displayMap.trim();
-    final subtitle = switch ((gameName.isNotEmpty, mapName.isNotEmpty)) {
-      (true, true) => '$mapName - $gameName',
-      (false, true) => mapName,
-      (true, false) => gameName,
-      (false, false) => row.address,
-    };
+    final modeName = model.tab == ServersTab.internet ? listModeFor(f).trim() : '';
+    final subParts = <String>[
+      if (mapName.isNotEmpty) mapName,
+      if (gameName.isNotEmpty) gameName,
+      if (modeName.isNotEmpty) modeName,
+    ];
+    final subtitle = subParts.isNotEmpty ? subParts.join(' - ') : row.address;
 
     final ping = row.shownPing;
     final pingColor = ping < 60 ? c0.pingGood : (ping <= 120 ? c0.pingMedium : c0.pingBad);

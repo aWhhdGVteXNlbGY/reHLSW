@@ -28,6 +28,7 @@ final RegExp _q3Line = RegExp(r'^\s*(\d+)\s+(-?\d+)\s+(\d+|CNCT|ZMBI|ACTIVE)\s+(
 final RegExp _q2Line = RegExp(r'^\s*(\d+)\s+(-?\d+)\s+(\d+|CNCT|ZMBI)\s+(.*?)\s+(\d+)\s+(\S+:\d+)\s+(\d+)\s*$');
 final RegExp _codGuidLine = RegExp(r'^\s*(\d+)\s+(-?\d+)\s+(\d+|CNCT|ZMBI)\s+([0-9a-fA-F]{8,32})\s+(.*?)\s+(\d+)\s+(\S+:\d+)\s+(-?\d+)\s+(\d+)\s*$');
 final RegExp _cs2Line = RegExp(r"^\s*(\d+)\s+(\S+)\s+(\d+)\s+(\d+)\s+(\S+)\s+(\d+)\s+(\S+)\s+'(.*)'\s*$");
+final RegExp _cs2BotLine = RegExp(r"^\s*(\d+)\s+(BOT)\s+(\d+)\s+(\d+)\s+(\S+)\s+(\d+)\s+'(.*)'\s*$");
 final RegExp _bfPlayerLine = RegExp(r'^Id:\s*(\d+)\s*-\s*(.+?)\s+is\s+(?:remote\s+ip:\s*(\S+)|local)', caseSensitive: false);
 final RegExp _bfHashLine = RegExp(r'hash:\s*([0-9a-fA-F]{32})', caseSensitive: false);
 final RegExp _bePlayerLine = RegExp(r'^\s*(\d+)\s+(\d{1,3}(?:\.\d{1,3}){3}:\d+)\s+(\d+|-1)\s+([0-9a-fA-F]{32})\([^)]*\)\s+(.+?)\s*$');
@@ -111,6 +112,11 @@ List<RconPlayer> parseRconPlayers(String text) {
     if (m != null && m.group(1) != '65535') {
       final id = m.group(5) == 'BOT' ? 'BOT' : '';
       l.add(RconPlayer(m.group(1)!, m.group(8)!, id, m.group(3)!, m.group(7)!));
+      continue;
+    }
+    m = _cs2BotLine.firstMatch(ln);
+    if (m != null && m.group(1) != '65535') {
+      l.add(RconPlayer(m.group(1)!, m.group(7)!, 'BOT', m.group(3)!, ''));
       continue;
     }
     m = _bfPlayerLine.firstMatch(ln);
@@ -406,6 +412,8 @@ String parseRconVersion(String text) {
   }
   final cv = RegExp(r'"(?:version|shortversion)" is:\s*"([^"]+)"', caseSensitive: false).firstMatch(t);
   if (cv != null) return TextSafe.clean(cv.group(1)!.trim(), 80);
+  final sv = RegExp(r'^\s*version\s*:\s*([^\n]+)', caseSensitive: false, multiLine: true).firstMatch(t);
+  if (sv != null) return TextSafe.clean(sv.group(1)!.trim(), 80);
   final pv = RegExp(r'Protocol version\s+(\d+)', caseSensitive: false).firstMatch(t);
   final first = t
       .split('\n')

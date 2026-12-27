@@ -1539,7 +1539,7 @@ class ComboBox extends StatelessWidget {
                   // 2003: the value sits 1 px below the middle (old app)
                   child: Transform.translate(
                     offset: Offset(0, kit.classic == '2003' ? 1 : 0),
-                    child: Label(value, style: style, color: enabled ? (style.color ?? c.text) : c.textDisabled),
+                    child: Label(value, style: style, color: enabled ? (style.color ?? c.text) : c.textDisabled, ellipsis: true),
                   ),
                 ),
                 SizedBox(width: arrow + 2),
@@ -1566,7 +1566,7 @@ class ComboBox extends StatelessWidget {
             SizedBox(width: gameIcon != null ? m.px(3) : m.px(6)),
             if (gameIcon != null) ...<Widget>[GameIcon(gameIcon!), SizedBox(width: m.px(4))],
             Expanded(
-              child: Label(value, style: t.body, color: enabled ? c.text : c.textDisabled),
+              child: Label(value, style: t.body, color: enabled ? c.text : c.textDisabled, ellipsis: true),
             ),
             SizedBox(
               width: 12,

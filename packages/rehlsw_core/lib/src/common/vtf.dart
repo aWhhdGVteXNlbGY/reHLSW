@@ -1,4 +1,5 @@
-/// Pure-Dart Valve Texture Format (VTF v7.2, v7.3, v7.4) decoder for largest mipmap (DXT1, DXT5, BGRA8888, RGBA8888).
+/// Pure-Dart Valve Texture Format (VTF v7.2, v7.3, v7.4) decoder for largest mipmap
+/// (DXT1, DXT1_ONEBITALPHA, DXT3, DXT5, BGRA8888, BGRX8888, RGBA8888, RGB888, BGR888).
 library;
 
 import 'dart:typed_data';
@@ -20,9 +21,14 @@ class DecodedVtf {
 const int vtfMaxDimension = 1024;
 
 const int _vtfFmtRgba8888 = 0;
+const int _vtfFmtRgb888 = 2;
+const int _vtfFmtBgr888 = 3;
 const int _vtfFmtBgra8888 = 12;
 const int _vtfFmtDxt1 = 13;
+const int _vtfFmtDxt3 = 14;
 const int _vtfFmtDxt5 = 15;
+const int _vtfFmtBgrx8888 = 16;
+const int _vtfFmtDxt1OneBitAlpha = 20;
 const int _vtfFmtNone = 0xFFFFFFFF;
 const int _vtfFlagEnvMap = 0x00004000;
 
@@ -34,9 +40,27 @@ int _u32le(Uint8List b, int off) =>
 int? _imageDataSize(int width, int height, int format) {
   if (width <= 0 || height <= 0) return 0;
   return switch (format) {
-    _vtfFmtRgba8888 || _vtfFmtBgra8888 => width * height * 4,
-    _vtfFmtDxt1 => ((width + 3) >> 2) * ((height + 3) >> 2) * 8,
-    _vtfFmtDxt5 => ((width + 3) >> 2) * ((height + 3) >> 2) * 16,
+    _vtfFmtRgba8888 || _vtfFmtBgra8888 || _vtfFmtBgrx8888 => width * height * 4,
+    _vtfFmtRgb888 || _vtfFmtBgr888 => width * height * 3,
+    _vtfFmtDxt1 || _vtfFmtDxt1OneBitAlpha => ((width + 3) >> 2) * ((height + 3) >> 2) * 8,
+    _vtfFmtDxt3 || _vtfFmtDxt5 => ((width + 3) >> 2) * ((height + 3) >> 2) * 16,
+    _ => null,
+  };
+}
+
+/// Byte size for any standard VTF format (used to skip v7.2 low-res thumbnails even in undecoded formats).
+int? _lowResDataSize(int width, int height, int format) {
+  final supported = _imageDataSize(width, height, format);
+  if (supported != null) return supported;
+  if (width <= 0 || height <= 0) return 0;
+  return switch (format) {
+    5 || 7 || 8 => width * height, // I8, P8, A8
+    4 || 6 || 17 || 18 || 19 || 21 || 22 => width * height * 2, // RGB565, IA88, BGR565, BGRX5551, BGRA4444, BGRA5551, UV88
+    9 || 10 => width * height * 3, // RGB888_BLUESCREEN, BGR888_BLUESCREEN
+    1 || 11 || 23 || 26 || 27 => width * height * 4, // ABGR8888, ARGB8888, UVWQ8888, UVLX8888, R32F
+    24 || 25 => width * height * 8, // RGBA16161616F, RGBA16161616
+    28 => width * height * 12, // RGB323232F
+    29 => width * height * 16, // RGBA32323232F
     _ => null,
   };
 }
@@ -107,7 +131,7 @@ DecodedVtf? decodeVtf(Uint8List bytes) {
   if (highResOffset == null) {
     var thumbBytes = 0;
     if (lowResFormat != _vtfFmtNone && lowResW > 0 && lowResH > 0) {
-      final sz = _imageDataSize(lowResW, lowResH, lowResFormat);
+      final sz = _lowResDataSize(lowResW, lowResH, lowResFormat);
       if (sz == null) return null;
       thumbBytes = sz;
     }
@@ -141,16 +165,50 @@ DecodedVtf? decodeVtf(Uint8List bytes) {
   switch (highResFormat) {
     case _vtfFmtRgba8888:
       rgba.setRange(0, mip0Bytes, bytes, mip0Offset);
+    case _vtfFmtRgb888:
+      _decodeRgb888(bytes, mip0Offset, width * height, rgba);
+    case _vtfFmtBgr888:
+      _decodeBgr888(bytes, mip0Offset, width * height, rgba);
     case _vtfFmtBgra8888:
       _decodeBgra8888(bytes, mip0Offset, width * height, rgba);
-    case _vtfFmtDxt1:
+    case _vtfFmtBgrx8888:
+      _decodeBgrx8888(bytes, mip0Offset, width * height, rgba);
+    case _vtfFmtDxt1 || _vtfFmtDxt1OneBitAlpha:
       _decodeDxt1(bytes, mip0Offset, width, height, rgba);
+    case _vtfFmtDxt3:
+      _decodeDxt3(bytes, mip0Offset, width, height, rgba);
     case _vtfFmtDxt5:
       _decodeDxt5(bytes, mip0Offset, width, height, rgba);
     default:
       return null;
   }
   return DecodedVtf(width: width, height: height, rgba: rgba);
+}
+
+void _decodeRgb888(Uint8List src, int offset, int pixelCount, Uint8List dst) {
+  var si = offset;
+  var di = 0;
+  for (var i = 0; i < pixelCount; i++) {
+    dst[di] = src[si];
+    dst[di + 1] = src[si + 1];
+    dst[di + 2] = src[si + 2];
+    dst[di + 3] = 255;
+    si += 3;
+    di += 4;
+  }
+}
+
+void _decodeBgr888(Uint8List src, int offset, int pixelCount, Uint8List dst) {
+  var si = offset;
+  var di = 0;
+  for (var i = 0; i < pixelCount; i++) {
+    dst[di] = src[si + 2];
+    dst[di + 1] = src[si + 1];
+    dst[di + 2] = src[si];
+    dst[di + 3] = 255;
+    si += 3;
+    di += 4;
+  }
 }
 
 void _decodeBgra8888(Uint8List src, int offset, int pixelCount, Uint8List dst) {
@@ -166,6 +224,19 @@ void _decodeBgra8888(Uint8List src, int offset, int pixelCount, Uint8List dst) {
   }
 }
 
+void _decodeBgrx8888(Uint8List src, int offset, int pixelCount, Uint8List dst) {
+  var si = offset;
+  var di = 0;
+  for (var i = 0; i < pixelCount; i++) {
+    dst[di] = src[si + 2];
+    dst[di + 1] = src[si + 1];
+    dst[di + 2] = src[si];
+    dst[di + 3] = 255;
+    si += 4;
+    di += 4;
+  }
+}
+
 void _decodeDxt1(Uint8List src, int offset, int width, int height, Uint8List dst) {
   final blocksX = (width + 3) >> 2;
   final blocksY = (height + 3) >> 2;
@@ -173,6 +244,10 @@ void _decodeDxt1(Uint8List src, int offset, int width, int height, Uint8List dst
   final cr = Uint8List(4);
   final cg = Uint8List(4);
   final cb = Uint8List(4);
+  final ca = Uint8List(4)
+    ..[0] = 255
+    ..[1] = 255
+    ..[2] = 255;
 
   for (var by = 0; by < blocksY; by++) {
     final yBase = by << 2;
@@ -204,6 +279,7 @@ void _decodeDxt1(Uint8List src, int offset, int width, int height, Uint8List dst
         cr[3] = (cr[0] + 2 * cr[1] + 1) ~/ 3;
         cg[3] = (cg[0] + 2 * cg[1] + 1) ~/ 3;
         cb[3] = (cb[0] + 2 * cb[1] + 1) ~/ 3;
+        ca[3] = 255;
       } else {
         cr[2] = (cr[0] + cr[1]) >> 1;
         cg[2] = (cg[0] + cg[1]) >> 1;
@@ -211,6 +287,7 @@ void _decodeDxt1(Uint8List src, int offset, int width, int height, Uint8List dst
         cr[3] = 0;
         cg[3] = 0;
         cb[3] = 0;
+        ca[3] = 0;
       }
 
       for (var py = 0; py < 4; py++) {
@@ -226,7 +303,69 @@ void _decodeDxt1(Uint8List src, int offset, int width, int height, Uint8List dst
           dst[di] = cr[idx];
           dst[di + 1] = cg[idx];
           dst[di + 2] = cb[idx];
-          dst[di + 3] = 255;
+          dst[di + 3] = ca[idx];
+        }
+      }
+    }
+  }
+}
+
+void _decodeDxt3(Uint8List src, int offset, int width, int height, Uint8List dst) {
+  final blocksX = (width + 3) >> 2;
+  final blocksY = (height + 3) >> 2;
+  var p = offset;
+  final cr = Uint8List(4);
+  final cg = Uint8List(4);
+  final cb = Uint8List(4);
+
+  for (var by = 0; by < blocksY; by++) {
+    final yBase = by << 2;
+    for (var bx = 0; bx < blocksX; bx++) {
+      final xBase = bx << 2;
+      final aBase = p;
+      final c0 = _u16le(src, p + 8);
+      final c1 = _u16le(src, p + 10);
+      final cBits = _u32le(src, p + 12);
+      p += 16;
+
+      final r0 = ((c0 >> 11) & 0x1F);
+      final g0 = ((c0 >> 5) & 0x3F);
+      final b0 = (c0 & 0x1F);
+      cr[0] = (r0 << 3) | (r0 >> 2);
+      cg[0] = (g0 << 2) | (g0 >> 4);
+      cb[0] = (b0 << 3) | (b0 >> 2);
+
+      final r1 = ((c1 >> 11) & 0x1F);
+      final g1 = ((c1 >> 5) & 0x3F);
+      final b1 = (c1 & 0x1F);
+      cr[1] = (r1 << 3) | (r1 >> 2);
+      cg[1] = (g1 << 2) | (g1 >> 4);
+      cb[1] = (b1 << 3) | (b1 >> 2);
+
+      cr[2] = (2 * cr[0] + cr[1] + 1) ~/ 3;
+      cg[2] = (2 * cg[0] + cg[1] + 1) ~/ 3;
+      cb[2] = (2 * cb[0] + cb[1] + 1) ~/ 3;
+      cr[3] = (cr[0] + 2 * cr[1] + 1) ~/ 3;
+      cg[3] = (cg[0] + 2 * cg[1] + 1) ~/ 3;
+      cb[3] = (cb[0] + 2 * cb[1] + 1) ~/ 3;
+
+      for (var py = 0; py < 4; py++) {
+        final y = yBase + py;
+        if (y >= height) break;
+        final rowOff = y * width;
+        final rowCBits = cBits >> (py * 8);
+        for (var px = 0; px < 4; px++) {
+          final x = xBase + px;
+          if (x >= width) break;
+          final k = py * 4 + px;
+          final aByte = src[aBase + (k >> 1)];
+          final aNibble = (k & 1) == 0 ? (aByte & 0x0F) : ((aByte >> 4) & 0x0F);
+          final cIdx = (rowCBits >> (px * 2)) & 0x03;
+          final di = (rowOff + x) << 2;
+          dst[di] = cr[cIdx];
+          dst[di + 1] = cg[cIdx];
+          dst[di + 2] = cb[cIdx];
+          dst[di + 3] = (aNibble << 4) | aNibble;
         }
       }
     }

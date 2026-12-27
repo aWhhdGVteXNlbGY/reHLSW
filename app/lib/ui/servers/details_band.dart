@@ -725,8 +725,44 @@ class _BodyState extends State<DetailsBody> {
   ui.Image? _previewImage;
   String _previewKey = '';
   int _previewGen = 0;
+  bool _canFitMap = false;
+  bool _mapSyncScheduled = false;
+  String _pendingMapGame = '';
+  String _pendingMapName = '';
 
   UiSettings get _ui => widget.ui;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.controller.addListener(_onPreviewSourceChanged);
+    widget.ui.addListener(_onPreviewSourceChanged);
+  }
+
+  @override
+  void didUpdateWidget(DetailsBody oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.controller != widget.controller) {
+      oldWidget.controller.removeListener(_onPreviewSourceChanged);
+      widget.controller.addListener(_onPreviewSourceChanged);
+    }
+    if (oldWidget.ui != widget.ui) {
+      oldWidget.ui.removeListener(_onPreviewSourceChanged);
+      widget.ui.addListener(_onPreviewSourceChanged);
+    }
+  }
+
+  void _onPreviewSourceChanged() {
+    if (!mounted) return;
+    final rec = widget.controller.row?.rec;
+    if (rec == null || !_canFitMap || !_ui.mapPreviewPanel) {
+      if (_previewKey.isNotEmpty || _previewImage != null) {
+        _syncMapPreview('', '');
+      }
+      return;
+    }
+    _syncMapPreview(rec.game, rec.map);
+  }
 
   void _setPreviewImage(ui.Image? next) {
     if (identical(_previewImage, next)) return;
@@ -734,37 +770,67 @@ class _BodyState extends State<DetailsBody> {
     _previewImage = next;
   }
 
+  void _scheduleMapPreviewSync(String game, String map, {required bool canFit}) {
+    _canFitMap = canFit;
+    _pendingMapGame = canFit ? game : '';
+    _pendingMapName = canFit ? map : '';
+    final wantKey = canFit && hostHasGames && _ui.mapPreviewPanel && map.isNotEmpty && MapPreviewLoader.supportsGame(game)
+        ? '${game.trim().toLowerCase()}|${map.trim().toLowerCase()}'
+        : '';
+    if (wantKey == _previewKey || _mapSyncScheduled) return;
+    _mapSyncScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _mapSyncScheduled = false;
+      if (!mounted) return;
+      _syncMapPreview(_pendingMapGame, _pendingMapName);
+    });
+  }
+
   void _syncMapPreview(String game, String map) {
-    final eligible = hostHasGames && map.isNotEmpty && MapPreviewLoader.supportsGame(game);
+    final eligible =
+        hostHasGames && _ui.mapPreviewPanel && _canFitMap && map.isNotEmpty && MapPreviewLoader.supportsGame(game);
     final key = eligible ? '${game.trim().toLowerCase()}|${map.trim().toLowerCase()}' : '';
     if (key == _previewKey) return;
     _previewKey = key;
     final gen = ++_previewGen;
     if (!eligible) {
-      _setPreviewImage(null);
+      if (_previewImage != null) {
+        setState(() => _setPreviewImage(null));
+      }
       return;
     }
     final hit = MapPreviewLoader.cached(game, map);
     if (hit != null) {
-      _setPreviewImage(hit);
+      setState(() => _setPreviewImage(hit));
       return;
     }
-    _setPreviewImage(null);
+    if (_previewImage != null) {
+      setState(() => _setPreviewImage(null));
+    }
     unawaited(
-      MapPreviewLoader.load(game, map).then((img) {
-        if (!mounted || gen != _previewGen) {
-          img?.dispose();
-          return;
-        }
-        if (img != null) {
-          setState(() => _setPreviewImage(img));
-        }
-      }),
+      MapPreviewLoader.load(game, map).then(
+        (img) {
+          if (!mounted || gen != _previewGen) {
+            img?.dispose();
+            return;
+          }
+          if (img != null) {
+            setState(() => _setPreviewImage(img));
+          } else if (MapPreviewLoader.hasLocalAssets(game)) {
+            setState(() {});
+          }
+        },
+        onError: (Object _) {
+          // ignore transient preview decode errors
+        },
+      ),
     );
   }
 
   @override
   void dispose() {
+    widget.controller.removeListener(_onPreviewSourceChanged);
+    widget.ui.removeListener(_onPreviewSourceChanged);
     _previewGen++;
     _setPreviewImage(null);
     super.dispose();
@@ -870,10 +936,14 @@ class _BodyState extends State<DetailsBody> {
   }
 
   void _panelMenu(Offset at) {
-    final p = _ui.playersPanel, cv = _ui.cvarsPanel;
+    final p = _ui.playersPanel, cv = _ui.cvarsPanel, mp = _ui.mapPreviewPanel;
+    final game = widget.controller.row?.rec.game ?? '';
+    final showMapToggle = hostHasGames && MapPreviewLoader.supportsGame(game);
     showMenuAt(context, at, <MenuEntry>[
       MenuEntry('Players', key: const ValueKey<String>('panel:Players'), checked: p, enabled: !p || cv, onTap: () => _ui.setPlayersPanel(!p)),
       MenuEntry('Cvars', key: const ValueKey<String>('panel:Cvars'), checked: cv, enabled: !cv || p, onTap: () => _ui.setCvarsPanel(!cv)),
+      if (showMapToggle)
+        MenuEntry('Map', key: const ValueKey<String>('panel:Map'), checked: mp, onTap: () => _ui.setMapPreviewPanel(!mp)),
     ], minWidth: 150);
   }
 
@@ -983,7 +1053,6 @@ class _BodyState extends State<DetailsBody> {
     if (f.map.isNotEmpty) {
       rows.add(('Map', value(detailMapName(f.game, f.map))));
     }
-    _syncMapPreview(f.game, f.map);
     for (final k in const ['Limits', 'Version', 'Clients', 'AddOns', 'Mutators', 'Anticheat']) {
       final v = detail(k) ?? (k == 'Version' ? detail('Server version') : null);
       if (v != null && v.isNotEmpty) {
@@ -1318,25 +1387,67 @@ class _BodyState extends State<DetailsBody> {
         }
         final gap = lx(18);
         final w = box.maxWidth - m.px(12) - m.px(8);
-        final previewImg = _previewImage;
+        final infoMin = (m.sizeBandInfoMin * ls).roundToDouble();
+        final playersMin = (m.sizeBandPlayersMin * ls).roundToDouble();
+        final cvarsMin = (m.sizeBandCvarsMin * ls).roundToDouble();
+        final mapPreviewMin = lx(200);
+        final mapPreviewDesign = lx(212);
+        final mapPreviewMax = lx(256);
+        final mapSupported = hostHasGames && _ui.mapPreviewPanel && f.map.isNotEmpty && MapPreviewLoader.supportsGame(f.game);
+        final previewImg = mapSupported ? _previewImage : null;
+        final wantMapSlot = mapSupported && (previewImg != null || MapPreviewLoader.hasLocalAssets(f.game));
+        final probeCols = mapSupported && !wantMapSlot
+            ? bandColumns(
+                w,
+                players: showP,
+                cvars: showC,
+                mapPreview: true,
+                info: _dragInfo ?? _ui.bandColumns['info'],
+                playersW: _dragPlayers ?? _ui.bandColumns['players'],
+                gap: gap,
+                infoDesign: lx(316),
+                playersDesign: lx(300),
+                infoMin: infoMin,
+                playersMin: playersMin,
+                cvarsMin: cvarsMin,
+                mapPreviewMin: mapPreviewMin,
+                mapPreviewDesign: mapPreviewDesign,
+                mapPreviewMax: mapPreviewMax,
+                infoMax: bandGraphWidth(double.infinity),
+              )
+            : null;
         final cols = bandColumns(
           w,
           players: showP,
           cvars: showC,
-          mapPreview: previewImg != null,
+          mapPreview: wantMapSlot,
           info: _dragInfo ?? _ui.bandColumns['info'],
           playersW: _dragPlayers ?? _ui.bandColumns['players'],
           gap: gap,
           infoDesign: lx(316),
           playersDesign: lx(300),
-          infoMin: (m.sizeBandInfoMin * ls).roundToDouble(),
-          playersMin: (m.sizeBandPlayersMin * ls).roundToDouble(),
-          cvarsMin: (m.sizeBandCvarsMin * ls).roundToDouble(),
-          mapPreviewMin: lx(200),
-          mapPreviewDesign: lx(220),
-          mapPreviewMax: lx(256),
+          infoMin: infoMin,
+          playersMin: playersMin,
+          cvarsMin: cvarsMin,
+          mapPreviewMin: mapPreviewMin,
+          mapPreviewDesign: mapPreviewDesign,
+          mapPreviewMax: mapPreviewMax,
           // not wider than its graph (06 S10, 360 at most) unless dragged; no empty gap beside it
           infoMax: bandGraphWidth(double.infinity),
+        );
+        final canFitMap = mapSupported && (wantMapSlot ? cols.mapPreview > 2 : (probeCols?.mapPreview ?? 0) > 2);
+        _scheduleMapPreviewSync(f.game, f.map, canFit: canFitMap);
+        final activeCvarsMin = cols.mapPreview > 0 ? math.min(cvarsMin, lx(180)) : cvarsMin;
+        final activeParts = 1 + (showP ? 1 : 0) + (showC ? 1 : 0) + (cols.mapPreview > 0 ? 1 : 0);
+        final activeAvail = w - gap * (activeParts - 1);
+        final activeMapMin = cols.mapPreview > 0 ? mapPreviewMin : 0.0;
+        final maxDragInfo = math.max(
+          infoMin,
+          activeAvail - (showP ? playersMin : 0.0) - (showC ? activeCvarsMin : 0.0) - activeMapMin,
+        );
+        final maxDragPlayers = math.max(
+          playersMin,
+          activeAvail - infoMin - (showC ? activeCvarsMin : 0.0) - activeMapMin,
         );
         final pings = shownPings(controller.model, r, cols.info, queries: controller.queries);
         final x0 = m.px(12);
@@ -1379,6 +1490,14 @@ class _BodyState extends State<DetailsBody> {
             ),
           ),
         );
+        final mapInfo = wantMapSlot && cols.mapPreview > 2 && isL4d2GameName(f.game) ? l4d2MapInfo(f.map) : null;
+        final mapInnerW = math.max(0.0, cols.mapPreview - 2);
+        final mapWellH = wantMapSlot && cols.mapPreview > 2
+            ? math.min(
+                tableH,
+                MapPreviewPanel.idealCardHeight(context, innerWidth: mapInnerW, hasInfo: mapInfo != null),
+              )
+            : 0.0;
         final infoBottom = widget.onJoin == null ? m.px(4) : m.px(4) + actionsH;
         final rawInfoH = math.max(0.0, box.maxHeight - m.px(34) - infoBottom);
         // the name, then graph and Ping line where the row is pinged
@@ -1573,8 +1692,8 @@ class _BodyState extends State<DetailsBody> {
                   id: 'cvars',
                   ui: _ui,
                   columns: <BandColumn>[
-                    BandColumn('Name', lx(130)),
-                    BandColumn('Value', lx(120), fitMax: lx(420), fill: true),
+                    BandColumn('Name', cols.cvars < lx(270) ? lx(108) : lx(130)),
+                    BandColumn('Value', cols.cvars < lx(270) ? lx(96) : lx(120), fitMax: lx(420), fill: true),
                   ],
                   rows: <List<(String, bool, bool)>>[
                     // the server name keeps its colours (design: Q3 red)
@@ -1608,37 +1727,53 @@ class _BodyState extends State<DetailsBody> {
                 ),
               ),
             ],
-            if (previewImg != null && cols.mapPreview > 2 * BandWell.insetOf(context)) ...<Widget>[
+            if (wantMapSlot && cols.mapPreview > 2) ...<Widget>[
               panelHead('Map', '', mx, cols.mapPreview),
-              Positioned(left: mx, top: tableTop, width: cols.mapPreview, height: tableH, child: const BandWell()),
               Positioned(
-                left: mx + BandWell.insetOf(context),
+                left: mx,
+                top: tableTop,
+                width: cols.mapPreview,
+                height: mapWellH,
+                child: const BandWell(),
+              ),
+              Positioned(
+                left: mx + 1,
                 top: tableTop + 1,
-                width: cols.mapPreview - 2 * BandWell.insetOf(context),
-                height: math.max(0.0, tableH - 2),
-                child: MapPreviewPanel(
-                  image: previewImg,
-                  rawMap: f.map,
-                  info: isL4d2GameName(f.game) ? l4d2MapInfo(f.map) : null,
-                ),
+                width: mapInnerW,
+                height: math.max(0.0, mapWellH - 2),
+                child: previewImg != null
+                    ? MapPreviewPanel(
+                        image: previewImg,
+                        rawMap: f.map,
+                        info: mapInfo,
+                        onPanelMenu: _panelMenu,
+                      )
+                    : GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        onSecondaryTapDown: (e) => _panelMenu(e.globalPosition),
+                        child: const SizedBox.expand(),
+                      ),
               ),
             ],
             if (showP)
-              grip(px, (dx) => setState(() => _dragInfo = (_dragInfo ?? cols.info) + dx), () {
-                _ui.setBandColumn('info', _dragInfo ?? cols.info);
+              grip(px, (dx) {
+                setState(() => _dragInfo = ((_dragInfo ?? cols.info) + dx).clamp(infoMin, maxDragInfo));
+              }, () {
+                final clamped = (_dragInfo ?? cols.info).clamp(infoMin, maxDragInfo);
+                _ui.setBandColumn('info', clamped);
                 setState(() => _dragInfo = null);
               }),
             if (showC)
               grip(
                 cx,
                 showP
-                    ? (dx) => setState(() => _dragPlayers = (_dragPlayers ?? cols.players) + dx)
-                    : (dx) => setState(() => _dragInfo = (_dragInfo ?? cols.info) + dx),
+                    ? (dx) => setState(() => _dragPlayers = ((_dragPlayers ?? cols.players) + dx).clamp(playersMin, maxDragPlayers))
+                    : (dx) => setState(() => _dragInfo = ((_dragInfo ?? cols.info) + dx).clamp(infoMin, maxDragInfo)),
                 () {
                   if (showP) {
-                    _ui.setBandColumn('players', _dragPlayers ?? cols.players);
+                    _ui.setBandColumn('players', (_dragPlayers ?? cols.players).clamp(playersMin, maxDragPlayers));
                   } else {
-                    _ui.setBandColumn('info', _dragInfo ?? cols.info);
+                    _ui.setBandColumn('info', (_dragInfo ?? cols.info).clamp(infoMin, maxDragInfo));
                   }
                   setState(() => _dragPlayers = _dragInfo = null);
                 },

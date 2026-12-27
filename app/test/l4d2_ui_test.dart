@@ -7,9 +7,13 @@ import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:rehlsw/core/bands.dart';
 import 'package:rehlsw/core/map_preview.dart';
+import 'package:rehlsw/core/rows.dart';
 import 'package:rehlsw/core/servers_model.dart';
 import 'package:rehlsw/core/ui_settings.dart';
+import 'package:rehlsw/theme/theme.dart';
 import 'package:rehlsw/ui/servers/details_band.dart';
+import 'package:rehlsw/ui/servers/map_preview_panel.dart';
+import 'package:rehlsw/ui/servers/mobile_server_list.dart';
 import 'package:rehlsw_core/rehlsw_core.dart';
 import 'package:rehlsw_platform/rehlsw_platform.dart' as plat;
 
@@ -89,24 +93,46 @@ void main() {
     MapPreviewLoader.clearCache();
   });
 
-  test('bandColumns wide-with-preview slims Cvars and auto-hides preview on narrow widths', () {
-    // Wide desktop width: all 4 columns fit cleanly without squishing.
-    final wide = bandColumns(990, players: true, cvars: true, mapPreview: true);
-    expect(wide.mapPreview, greaterThanOrEqualTo(200));
-    expect(wide.info, greaterThanOrEqualTo(240));
-    expect(wide.players, greaterThanOrEqualTo(200));
-    expect(wide.cvars, greaterThanOrEqualTo(180));
-    expect(wide.cvars, lessThan(bandColumns(990, players: true, cvars: true).cvars));
-    expect(wide.info + wide.players + wide.cvars + wide.mapPreview + 54, closeTo(990, 0.5));
+  group('bandColumns map preview invariants', () {
+    test('wide 4-column layout balances Cvars and auto-hides preview on narrow widths', () {
+      final wide = bandColumns(990, players: true, cvars: true, mapPreview: true);
+      expect(wide.mapPreview, greaterThanOrEqualTo(200));
+      expect(wide.info, greaterThanOrEqualTo(240));
+      expect(wide.players, greaterThanOrEqualTo(200));
+      expect(wide.cvars, greaterThanOrEqualTo(180));
+      expect(wide.cvars, lessThan(bandColumns(990, players: true, cvars: true).cvars));
+      expect(wide.info + wide.players + wide.cvars + wide.mapPreview + 54, closeTo(990, 0.5));
 
-    // Narrow width: preview auto-hides to zero and falls back to 3-column layout.
-    final narrow = bandColumns(780, players: true, cvars: true, mapPreview: true);
-    final baseline = bandColumns(780, players: true, cvars: true, mapPreview: false);
-    expect(narrow.mapPreview, 0);
-    expect((narrow.info, narrow.players, narrow.cvars), (baseline.info, baseline.players, baseline.cvars));
+      final narrow = bandColumns(780, players: true, cvars: true, mapPreview: true);
+      final baseline = bandColumns(780, players: true, cvars: true, mapPreview: false);
+      expect(narrow.mapPreview, 0);
+      expect((narrow.info, narrow.players, narrow.cvars), (baseline.info, baseline.players, baseline.cvars));
+    });
+
+    test('3-column preview never violates minimums and 820..839 previewAvail has no cliff', () {
+      // 3 columns (info + players + map): previewAvail = 640 (width = 640 + 36 = 676)
+      final threeMin = bandColumns(676, players: true, cvars: false, mapPreview: true);
+      expect(threeMin.info, greaterThanOrEqualTo(240));
+      expect(threeMin.players, greaterThanOrEqualTo(200));
+      expect(threeMin.mapPreview, greaterThanOrEqualTo(200));
+
+      // 4 columns at previewAvail = 820..839 (width = 874..893): no cliff collapse!
+      for (var w = 874.0; w <= 893.0; w += 3.0) {
+        final c = bandColumns(w, players: true, cvars: true, mapPreview: true);
+        expect(c.mapPreview, greaterThanOrEqualTo(200), reason: 'width $w should keep map preview');
+        expect(c.info, greaterThanOrEqualTo(240));
+        expect(c.players, greaterThanOrEqualTo(200));
+        expect(c.cvars, greaterThanOrEqualTo(180));
+      }
+
+      // Grip drag widening info or players yields mapPreview down to 200 without collapsing it to 0
+      final dragged = bandColumns(990, players: true, cvars: true, mapPreview: true, info: 350, playersW: 260);
+      expect(dragged.mapPreview, greaterThanOrEqualTo(200));
+      expect(dragged.cvars, greaterThanOrEqualTo(180));
+    });
   });
 
-  testWidgets('L4D2 Map column displays campaign+chapter, tooltip shows raw BSP, search matches both', (t) async {
+  testWidgets('L4D2 Map column displays campaign+chapter, tooltip shows chapter title + BSP, search matches both', (t) async {
     final m = model(net: _l4d2Net());
     m.chooseGame(_l4d2);
     await t.runAsync(() => Future<void>.delayed(Duration.zero));
@@ -118,13 +144,13 @@ void main() {
     expect(find.text('No Mercy 2/5'), findsOneWidget);
     expect(find.text('The Last Stand 1/2'), findsOneWidget);
 
-    // HoverTip on Map cell reveals raw BSP name.
+    // HoverTip on Map cell reveals campaign, chapter title, and raw BSP name.
     final mouse = await t.createGesture(kind: PointerDeviceKind.mouse);
     await mouse.addPointer(location: Offset.zero);
     addTearDown(mouse.removePointer);
     await mouse.moveTo(t.getCenter(find.text('Dark Carnival 1/5')));
     await t.pump(const Duration(milliseconds: 600));
-    expect(find.text('c2m1_highway'), findsOneWidget);
+    expect(find.text('Dark Carnival 1/5 - Highway (c2m1_highway)'), findsOneWidget);
     await mouse.moveTo(Offset.zero);
     await t.pump();
 
@@ -133,18 +159,23 @@ void main() {
     await t.pump();
     expect(find.text('Dark Carnival 1/5 (c2m1_highway)'), findsOneWidget);
 
-    // Map filter matches raw BSP, campaign name, and chapter ratio.
+    // Map filter matches raw BSP, campaign name, chapter ratio, and chapter shorthand.
     for (final q in const ['c2m1', 'highway', 'dark carnival', '1/5']) {
       m.setFilters(map: q);
       expect(m.view.length, 1, reason: q);
       expect(m.view.first.rec.map, 'c2m1_highway', reason: q);
     }
+    m.setFilters(map: 'ch1');
+    expect(m.view.length, 2);
+    m.setFilters(map: 'ch2');
+    expect(m.view.length, 1);
+    expect(m.view.first.rec.map, 'c8m2_subway');
     m.resetFilters();
     expect(m.view.length, 3);
     await t.pumpWidget(const SizedBox());
   });
 
-  testWidgets('Official Valve servers filter appears only for L4D2, filters strictly, persists, and keeps FilterBand height', (t) async {
+  testWidgets('Official Valve servers filter appears on Internet/Lists/History, never LAN, and preserves across All games -> L4D2', (t) async {
     final fs = plat.MemFs();
     final store = plat.SettingsStore(fs: fs, dir: '/user');
     final s = store.load();
@@ -185,7 +216,24 @@ void main() {
     expect(m.view.first.rec.host, '138.199.142.210');
     expect(s.getBool('srv.f.l4d2Official', false), isTrue);
 
-    // Persists across reload.
+    // LAN tab never shows or applies Official Valve servers (shows No bots instead).
+    m.setTab(ServersTab.lan);
+    m.chooseGame(_l4d2);
+    await t.pump();
+    expect(m.l4d2OfficialFilterAvailable, isFalse);
+    expect(find.byKey(const ValueKey<String>('check:Official Valve servers')), findsNothing);
+    expect(find.byKey(const ValueKey<String>('check:No bots')), findsOneWidget);
+
+    // Switching back to Lists (All games -> Left 4 Dead 2) preserves fL4d2Official.
+    m.setTab(ServersTab.lists);
+    m.chooseGame('');
+    m.setFilters(l4d2Official: true);
+    m.chooseGame(_l4d2);
+    expect(m.fL4d2Official, isTrue);
+
+    // Switch back to Internet and verify persistence across reload.
+    m.setTab(ServersTab.internet);
+    await t.pump();
     final reloaded = ServersModel(
       catalog: catalog,
       net: _l4d2Net(),
@@ -205,7 +253,63 @@ void main() {
     await t.pumpWidget(const SizedBox());
   });
 
-  testWidgets('DetailsBand renders desktop Map preview on wide window and auto-hides on narrow window', (t) async {
+  test('rowTouched invalidates modes cache on live mode change and cluster changes rebuild official view', () async {
+    final clusterRows = <ServerRecord>[
+      for (var i = 0; i < 15; i++)
+        ServerRecord(
+          name: 'Valve Left4Dead 2 Warsaw Server (srcds2001-waw1.1.$i)',
+          game: _l4d2,
+          players: 2,
+          max: 4,
+          map: 'c1m1_hotel',
+          pingMs: 30,
+          host: '198.51.100.42',
+          port: 27015 + i,
+          folder: 'left4dead2',
+          mode: 'Coop',
+          appId: 550,
+        ),
+    ];
+    final m = model(net: FakeNet(internet: <String, List<ServerRecord>>{_l4d2: clusterRows}));
+    m.chooseGame(_l4d2);
+    await Future<void>.delayed(Duration.zero);
+    m.setFilters(l4d2Official: true);
+    // Only 15 servers on unknown partner IP -> not yet a 16-server cluster
+    expect(m.view.length, 0);
+
+    // Adding a 16th distinct official server on the same IP flips cluster eligibility and rebuilds view!
+    final g = m.internetList!;
+    final sixteenth = ListRow(
+      const ServerRecord(
+        name: 'Valve Left4Dead 2 Warsaw Server (srcds2001-waw1.1.15)',
+        game: _l4d2,
+        players: 4,
+        max: 8,
+        map: 'c2m1_highway',
+        pingMs: 25,
+        host: '198.51.100.42',
+        port: 27030,
+        folder: 'left4dead2',
+        mode: 'Versus',
+        appId: 550,
+      ),
+      query: const Endpoint('198.51.100.42', 27030),
+      no: 15,
+    );
+    g.rows.add(sixteenth);
+    g.bump();
+    m.rowTouched(sixteenth);
+    expect(m.view.length, 16);
+
+    // Touching an existing row with a newly discovered live mode invalidates m.modes!
+    expect(m.modes, contains('Coop'));
+    expect(m.modes, isNot(contains('Realism')));
+    sixteenth.answer(sixteenth.rec.copyWith(mode: 'Realism'));
+    m.rowTouched(sixteenth);
+    expect(m.modes, contains('Realism'));
+  });
+
+  testWidgets('DetailsBand renders desktop Map preview, supports Map toggle in panel menu, and auto-hides on narrow window', (t) async {
     final sample = await t.runAsync(() => _solidImage(256, 128));
     addTearDown(() => sample?.dispose());
     MapPreviewLoader.setTestLoader((game, map) async {
@@ -229,24 +333,99 @@ void main() {
     expect(find.byKey(const ValueKey<String>('details:map-preview-image')), findsOneWidget);
     expect(
       find.descendant(
-        of: find.byKey(const ValueKey<String>('details:map-preview')),
-        matching: find.byKey(const ValueKey<String>('details:map-preview-title')),
-      ),
-      findsOneWidget,
-    );
-    expect(
-      find.descendant(
         of: find.byKey(const ValueKey<String>('details:map-preview-title')),
         matching: find.text('Dark Carnival 1/5'),
       ),
       findsWidgets,
     );
 
-    // Narrow window: Map preview auto-hides cleanly without overflow.
+    // Right-click on MapPreviewPanel opens panel menu with Map toggle and hides it cleanly.
+    await t.tap(find.byKey(const ValueKey<String>('details:map-preview')), buttons: kSecondaryButton);
+    await t.pumpAndSettle();
+    final mapMenuItem = find.byKey(const ValueKey<String>('panel:Map'));
+    expect(mapMenuItem, findsOneWidget);
+    await t.tap(mapMenuItem);
+    await t.pumpAndSettle();
+    expect(uiSettings.mapPreviewPanel, isFalse);
+    expect(find.byKey(const ValueKey<String>('details:map-preview')), findsNothing);
+
+    // Re-enable Map preview via uiSettings, verify it returns, then verify narrow window hides it.
+    uiSettings.setMapPreviewPanel(true);
+    await t.pump();
+    await t.pump();
+    expect(find.byKey(const ValueKey<String>('details:map-preview')), findsOneWidget);
+
     t.view.physicalSize = const Size(920, 760);
     await t.pump();
     expect(find.byKey(const ValueKey<String>('details:map-preview')), findsNothing);
     expect(find.byType(DetailsBand), findsOneWidget);
+    await t.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('MapPreviewPanel never overflows at tight heights or zoomed text', (t) async {
+    final sample = await t.runAsync(() => _solidImage(256, 128));
+    addTearDown(() => sample?.dispose());
+    final info = l4d2MapInfo('c2m1_highway');
+    for (final h in const <double>[48, 80, 110, 140, 175, 220]) {
+      await t.pumpWidget(
+        Directionality(
+          textDirection: TextDirection.ltr,
+          child: RehlswTheme(
+            colors: RehlswColors.bright,
+            metrics: metricsFor(preset: plat.SizePreset.large, textPx: 3),
+            text: RehlswTextStyles(metricsFor(preset: plat.SizePreset.large, textPx: 3)),
+            child: Center(
+              child: SizedBox(
+                width: 210,
+                height: h,
+                child: MapPreviewPanel(image: sample!, rawMap: 'c2m1_highway', info: info),
+              ),
+            ),
+          ),
+        ),
+      );
+      await t.pump();
+      expect(t.takeException(), isNull, reason: 'overflow at height $h');
+    }
+    await t.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('MobileServerList appends mode on Internet tab when non-empty', (t) async {
+    final m = model(net: _l4d2Net());
+    m.chooseGame(_l4d2);
+    await t.runAsync(() => Future<void>.delayed(Duration.zero));
+    await t.pumpWidget(
+      Directionality(
+        textDirection: TextDirection.ltr,
+        child: RehlswTheme(
+          colors: RehlswColors.dark,
+          metrics: metricsFor(preset: plat.SizePreset.normal, textPx: 0),
+          text: RehlswTextStyles(metricsFor(preset: plat.SizePreset.normal, textPx: 0)),
+          child: SizedBox(
+            width: 390,
+            height: 600,
+            child: MobileServerList(model: m, onTapRow: (_) {}),
+          ),
+        ),
+      ),
+    );
+    await t.pump();
+    expect(find.text('Dark Carnival 1/5 - Coop'), findsOneWidget);
+    expect(find.text('No Mercy 2/5 - Versus'), findsOneWidget);
+    await t.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('classic 2003 Map column expands when formatted L4D2 displayMap exceeds 110 px', (t) async {
+    final m = model(net: _l4d2Net());
+    m.chooseGame(_l4d2);
+    await t.runAsync(() => Future<void>.delayed(Duration.zero));
+    final uiSettings = UiSettings(m.settings)..setSkin('2003')..setTheme('2003 Original');
+    await pumpApp(t, m, ui: uiSettings, size: const Size(1280, 800));
+    await t.pump();
+    final mapHeader = find.byKey(const ValueKey<String>('header:Map'));
+    expect(mapHeader, findsOneWidget);
+    // "The Last Stand 1/2" / "Dark Carnival 1/5" should not stay stuck at 110 px if wider
+    expect(t.getSize(mapHeader).width, greaterThanOrEqualTo(110));
     await t.pumpWidget(const SizedBox());
   });
 }

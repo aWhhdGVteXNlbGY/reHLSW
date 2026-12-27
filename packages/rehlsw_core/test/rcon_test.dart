@@ -528,4 +528,78 @@ void main() {
       expect(MatchesFormat.state('Q3', true, true), contains('no live stats'));
     });
   });
+
+  group('CS2 RCON parsing', () {
+    test('parses live CS2 bot status lines without adr column alongside human players', () {
+      const status = '''
+Server:  Running
+-------- Status --------
+hostname : Counter-Strike 2
+version  : 1.42.0.2/14202 10305 secure  [G:1:1234567]
+os/type  : Windows/dedicated
+---------players--------
+  id     time ping loss      state   rate adr name
+   0      BOT    0    0     active      0 'Trapper'
+   1    01:23   25    0     active 786432 192.168.1.5:27005 'PlayerOne'
+65535 [NoChan]    0    0 challenging      0 'Ghost'
+#end
+''';
+      final players = parseRconPlayers(status);
+      expect(players.length, 2);
+      expect(players[0].slot, '0');
+      expect(players[0].name, 'Trapper');
+      expect(players[0].id, 'BOT');
+      expect(players[0].ping, '0');
+      expect(players[0].address, '');
+
+      expect(players[1].slot, '1');
+      expect(players[1].name, 'PlayerOne');
+      expect(players[1].id, '');
+      expect(players[1].ping, '25');
+      expect(players[1].address, '192.168.1.5:27005');
+    });
+
+    test('extracts CS2 version from status output and falls back when version command is unknown', () async {
+      const cs2Status = '''
+-------- Status --------
+hostname : Counter-Strike 2
+version  : 1.42.0.2/14202 10305 secure
+os/type  : Windows/dedicated
+''';
+      expect(parseRconVersion("Unknown command 'version'!"), '');
+      expect(parseRconVersion(cs2Status), '1.42.0.2/14202 10305 secure');
+
+      // RconClient.version() falls back to `status` on Source/CS2 when `version` returns Unknown command.
+      final clock = FakeClock();
+      final net = FakeNetwork(clock);
+      net.tcpServer(
+        '127.0.0.1',
+        27015,
+        FakeTcpServer(
+          answer: (pk) {
+            if (pk.length < 12) return null;
+            final bd = ByteData.sublistView(pk);
+            final id = bd.getInt32(4, Endian.little);
+            final type = bd.getInt32(8, Endian.little);
+            if (type == 3) {
+              return RconClient.sourcePacket(id, 2, '');
+            }
+            final cmd = utf8.decode(pk.sublist(12, pk.length - 2), allowMalformed: true);
+            if (cmd == 'version') {
+              return RconClient.sourcePacket(id, 0, "Unknown command 'version'!\n");
+            }
+            if (cmd == 'status') {
+              return RconClient.sourcePacket(id, 0, cs2Status);
+            }
+            return RconClient.sourcePacket(id, 0, '');
+          },
+        ),
+      );
+
+      final cl = RconClient(net, clock, '127.0.0.1', 27015, 'pw', setOf('HL2'));
+      final ver = await clock.run(() => cl.version());
+      expect(ver, '1.42.0.2/14202 10305 secure');
+      cl.close();
+    });
+  });
 }

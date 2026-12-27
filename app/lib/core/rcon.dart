@@ -612,10 +612,14 @@ class RconController extends ChangeNotifier {
         if (!set.$1.knowsStatus) {
           return;
         }
+        var statusText = text;
         if (set.$1.cmd('listplayers').toLowerCase() != 'status') {
-          await link.exec('status');
+          statusText = await link.exec('status');
         }
-        final v = await link.version();
+        var v = await link.version();
+        if (v.isEmpty) {
+          v = parseRconVersion(statusText);
+        }
         if (v.isNotEmpty && identical(_link, link)) {
           version = v;
           _consoleAdd('Version: $v');

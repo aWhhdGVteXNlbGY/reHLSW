@@ -256,8 +256,11 @@ ServerRecord? steamRow(GameDef d, Object? e, String goldVersion) {
   final app = _n(e, 'appid');
   final gold = d.family == 'goldsrc' && (app == 0 || goldSrcEngineApps.contains(app)) && _goldVerRx.hasMatch(ver);
   final port = gp > 0 ? gp : a.$2;
+  final folder = _s(e, 'gamedir', 40);
   final gametype = _s(e, 'gametype', 256);
-  final mode = (d.key == 'left4dead2' || app == 550) && gametype.isNotEmpty ? l4d2ModeFromKeywords(gametype) : '';
+  final mode = isL4d2Server(game: d.key, folder: folder, appId: app) && gametype.isNotEmpty
+      ? l4d2ModeFromKeywords(gametype)
+      : '';
   return ServerRecord(
     name: e['name'] is String ? TextSafe.cleanName(e['name'] as String, 100) : '',
     game: d.name,
@@ -267,7 +270,7 @@ ServerRecord? steamRow(GameDef d, Object? e, String goldVersion) {
     pingMs: 0,
     host: a.$1,
     port: port,
-    folder: _s(e, 'gamedir', 40),
+    folder: folder,
     proto: gold ? 48 : 0,
     mode: mode,
     queryPort: a.$2 != port ? a.$2 : 0,

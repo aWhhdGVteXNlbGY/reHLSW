@@ -2,12 +2,14 @@ part of 'servers_model.dart';
 
 /// Filtering, sorting, and incremental view updates for [ServersModel].
 mixin _ServersModelFilter on _ServersModelBase {
+  GameList? _l4d2ClusterSource() => tab == ServersTab.internet ? internetList : _internet['Left 4 Dead 2'];
+
   @override
   ServerFilter get filter {
     final (real, rawMod) = _ServersModelBase.realOf(game);
     final wd = _wardogsPathOf(game);
-    final l4d2Official = isL4d2Game && fL4d2Official;
-    final inet = l4d2Official && tab == ServersTab.internet ? internetList : null;
+    final l4d2Official = l4d2OfficialFilterAvailable && fL4d2Official;
+    final inet = l4d2Official ? _l4d2ClusterSource() : null;
     inet?._ensureStats();
     return ServerFilter()
       ..game = tab == ServersTab.internet ? '' : real
@@ -24,7 +26,7 @@ mixin _ServersModelFilter on _ServersModelBase {
       ..notFull = fNotFull
       ..hasPlayers = fHasPlayers
       ..noPassword = fNoPassword
-      ..noBots = !isWardogsGame && !isL4d2Game && fNoBots
+      ..noBots = !isWardogsGame && !l4d2OfficialFilterAvailable && fNoBots
       ..wdLimitedGear = isWardogsGame && fWdLimitedGear
       ..wdInfantryOnly = isWardogsGame && fWdInfantryOnly
       ..wdHardcore = isWardogsGame && fWdHardcore
@@ -222,7 +224,10 @@ mixin _ServersModelFilter on _ServersModelBase {
       return _view;
     }
     final f = filter;
-    if (_narrowOnly) {
+    final clusterVer = f.l4d2OfficialOnly ? (_l4d2ClusterSource()?._valveClusterVersion ?? -1) : -1;
+    final valveClustersChanged = f.l4d2OfficialOnly && clusterVer != _lastValveClusterVersion;
+    _lastValveClusterVersion = clusterVer;
+    if (_narrowOnly && !valveClustersChanged) {
       _narrowOnly = false;
       final old = _view;
       final next = <ListRow>[];
@@ -254,7 +259,11 @@ mixin _ServersModelFilter on _ServersModelBase {
       }
       return _view;
     }
-    final patch = _patch;
+    if (valveClustersChanged) {
+      _narrowOnly = false;
+      _orderDirty = true;
+    }
+    final patch = valveClustersChanged ? null : _patch;
     _patch = null;
     final source = _source;
     // a few changed rows go in by binary search; many (a whole source list at once) take the whole sort
@@ -814,9 +823,9 @@ mixin _ServersModelFilter on _ServersModelBase {
       !fNotFull &&
       !fHasPlayers &&
       !fNoPassword &&
-      ((isWardogsGame || isL4d2Game) || !fNoBots) &&
+      ((isWardogsGame || l4d2OfficialFilterAvailable) || !fNoBots) &&
       (!isWardogsGame || (!fWdLimitedGear && !fWdInfantryOnly && !fWdHardcore)) &&
-      (!isL4d2Game || !fL4d2Official) &&
+      (!l4d2OfficialFilterAvailable || !fL4d2Official) &&
       !hideDead &&
       (hideFake || tab != ServersTab.internet) &&
       (!scanInstalledOnly || tab == ServersTab.internet);

@@ -200,7 +200,7 @@ class _MobileFilterSheetState extends State<MobileFilterSheet> {
                           onChanged: (v) => md.setFilters(wdHardcore: v),
                         ),
                       ] else ...<Widget>[
-                        if (md.isL4d2Game)
+                        if (md.l4d2OfficialFilterAvailable)
                           _TouchCheckRow(
                             key: const ValueKey<String>('mobile-filter:l4d2-official'),
                             label: 'Official Valve servers',

@@ -75,6 +75,7 @@ class GameList {
   Map<String, (int, int)> _wardogsTierStats = const <String, (int, int)>{};
   Map<String, Map<String, (int, int)>> _wardogsRegionStats = const <String, Map<String, (int, int)>>{};
   Set<String> _valveClusterIps = const <String>{};
+  int _valveClusterVersion = 0;
 
   void bump() {
     version++;
@@ -95,18 +96,22 @@ class GameList {
     Map<String, int>? modCounts;
     Map<String, (int, int)>? wdTiers;
     Map<String, Map<String, (int, int)>>? wdRegions;
-    Map<String, int>? valveIpCounts;
+    Map<String, Set<int>>? valveIpPorts;
+    Map<String, Set<String>>? valveIpNames;
     final isWardogs = game.toLowerCase() == 'wardogs';
     final isL4d2 = isL4d2GameName(game);
     for (var i = 0; i < len; i++) {
       final r = rows[i];
       final isFake = r.fake != null;
       if (isFake) fakes++;
-      if (isL4d2) {
+      if (isL4d2 && !isFake) {
         final mx = r.rec.max;
-        if ((mx == 0 || mx == 4 || mx == 8) && r.rec.host.isNotEmpty && isL4d2OfficialValveName(r.row.plain)) {
-          valveIpCounts ??= <String, int>{};
-          valveIpCounts[r.rec.host] = (valveIpCounts[r.rec.host] ?? 0) + 1;
+        final validMax = r.asked ? (mx == 4 || mx == 8) : (mx == 0 || mx == 4 || mx == 8);
+        if (validMax && r.rec.host.isNotEmpty && r.rec.port > 0 && isL4d2OfficialValveName(r.rec.name)) {
+          valveIpPorts ??= <String, Set<int>>{};
+          valveIpNames ??= <String, Set<String>>{};
+          (valveIpPorts[r.rec.host] ??= <int>{}).add(r.rec.port);
+          (valveIpNames[r.rec.host] ??= <String>{}).add(r.rec.name.trim());
         }
       }
       if (isWardogs) {
@@ -140,14 +145,20 @@ class GameList {
     _folderStats = folderStats ?? const <String, (int, int)>{};
     _wardogsTierStats = wdTiers ?? const <String, (int, int)>{};
     _wardogsRegionStats = wdRegions ?? const <String, Map<String, (int, int)>>{};
-    if (valveIpCounts == null) {
+    final prevClusters = _valveClusterIps;
+    if (valveIpPorts == null || valveIpNames == null) {
       _valveClusterIps = const <String>{};
     } else {
       final clusters = <String>{
-        for (final e in valveIpCounts.entries)
-          if (e.value >= l4d2ValveClusterMinCount) e.key,
+        for (final e in valveIpPorts.entries)
+          if (e.value.length >= l4d2ValveClusterMinCount &&
+              (valveIpNames[e.key]?.length ?? 0) >= l4d2ValveClusterMinCount)
+            e.key,
       };
       _valveClusterIps = clusters.isEmpty ? const <String>{} : clusters;
+    }
+    if (prevClusters.length != _valveClusterIps.length || !prevClusters.containsAll(_valveClusterIps)) {
+      _valveClusterVersion++;
     }
     if (modCounts == null || modCounts.length < 2) {
       _modsCache = const <MapEntry<String, int>>[];
@@ -834,6 +845,7 @@ abstract class _ServersModelBase extends ChangeNotifier {
   bool fNotFull = false, fHasPlayers = false, fNoPassword = false, fNoBots = false, hideDead = false, hideFake = true;
   bool fWdLimitedGear = false, fWdInfantryOnly = false, fWdHardcore = false;
   bool fL4d2Official = false;
+  int _lastValveClusterVersion = -1;
 
   /// Cached live metadata (`Anti-Cheat`, `AddOns`, `Limits`) keyed by `ListRow.key`.
   final Map<String, ({String antiCheat, String addons, String limits})> _liveMeta =
@@ -1076,8 +1088,11 @@ abstract class _ServersModelBase extends ChangeNotifier {
   /// True when Left 4 Dead 2 is the active game on the current tab.
   bool get isL4d2Game {
     final real = realOf(game).$1;
-    return real.isNotEmpty && catalog.byName(real)?.key == 'left4dead2';
+    return real.isNotEmpty && isL4d2Server(game: catalog.byName(real)?.key ?? real);
   }
+
+  /// True when the `Official Valve servers` filter applies and is shown (never on LAN).
+  bool get l4d2OfficialFilterAvailable => tab != ServersTab.lan && isL4d2Game;
 
   /// True when the region filter dropdown is active and visible on the current tab/game.
   bool get geoRegionFilterAvailable => isWardogsGame || (tab != ServersTab.lan && GeoService.instance.enabled);
@@ -2080,7 +2095,9 @@ abstract class _ServersModelBase extends ChangeNotifier {
     }
     final isMod = name.indexOf(modSep) > 0;
     if (real != game) {
-      final switchedGame = realOf(real).$1 != realOf(game).$1;
+      final prevReal = realOf(game).$1;
+      final nextReal = realOf(real).$1;
+      final switchedGame = nextReal != prevReal;
       fVersion = '';
       fMode = '';
       fMap = '';
@@ -2091,7 +2108,9 @@ abstract class _ServersModelBase extends ChangeNotifier {
         fWdLimitedGear = false;
         fWdInfantryOnly = false;
         fWdHardcore = false;
-        fL4d2Official = false;
+        if (!(prevReal.isEmpty && isL4d2GameName(nextReal))) {
+          fL4d2Official = false;
+        }
       }
       _saveFilters();
     }
@@ -3710,17 +3729,28 @@ abstract class _ServersModelBase extends ChangeNotifier {
         return;
       }
     }
+    final modeChanged = r.modeDirty;
+    if (modeChanged) {
+      r.modeDirty = false;
+      _modes = null;
+    }
     if (!_viewDirty) {
       for (var i = 0; i < _view.length; i++) {
         if (identical(_view[i], r)) {
           _touchedRows.add(r);
           _visibleStatsDirty = true;
           rowsTick.value++;
+          if (modeChanged) {
+            notifyListeners();
+          }
           return;
         }
       }
     }
     _rowsChanged(<ListRow>[r]);
+    if (modeChanged) {
+      notifyListeners();
+    }
   }
 
   /// [changed]: the only rows that changed since the view was built (a stream flush); null: any row may have.

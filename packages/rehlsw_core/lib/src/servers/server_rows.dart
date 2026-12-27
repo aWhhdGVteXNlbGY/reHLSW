@@ -224,7 +224,7 @@ class ServerRow {
       gameLower == 'wardogs' || invite.contains('wardogs.game') || invite.contains('wardogserverlist.com');
 
   /// True when this row represents a Left 4 Dead 2 server.
-  bool get isL4d2Row => gameLower == 'left 4 dead 2' || gameLower == 'left4dead2' || folderLower == 'left4dead2';
+  bool get isL4d2Row => isL4d2Server(game: game, folder: folder);
 
   /// Formatted WARDOGS region label (`EU Central`, `NA East`, ...) or empty.
   String get effectiveWardogsRegion {
@@ -339,8 +339,9 @@ class ServerRow {
     if (info == null) return mapLower;
     final labelLower = info.label.toLowerCase();
     final titleLower = info.chapterTitle.toLowerCase();
-    if (mapLower.contains(titleLower)) return '$mapLower $labelLower';
-    return '$mapLower $labelLower $titleLower';
+    final extra = 'chapter ${info.chapter} ch${info.chapter}${info.chapter == info.total ? ' finale' : ''}';
+    if (mapLower.contains(titleLower)) return '$mapLower $labelLower $extra';
+    return '$mapLower $labelLower $titleLower $extra';
   }
 
   late final String modeTrimLower = mode.trim().toLowerCase();
@@ -660,7 +661,7 @@ class ServerFilter {
       }
     }
     if (noPassword && r.locked) return false;
-    if (noBots && r.bots > 0) return false;
+    if (noBots && !r.isL4d2Row && r.bots > 0) return false;
     if (maxLatency > 0 && !r.isWardogsRow && (r.ping < 0 || r.ping > maxLatency)) return false;
     if (notFull && r.full) return false;
     if (hasPlayers && r.humans <= 0) return false;
@@ -668,10 +669,12 @@ class ServerFilter {
     if (wdInfantryOnly && !r.wardogsModifiers.contains('Infantry Only')) return false;
     if (wdHardcore && !r.wardogsModifiers.contains('Hardcore')) return false;
     if (l4d2OfficialOnly) {
+      final answered = !isPending && r.players.isNotEmpty && r.players != '?';
       final ok = isL4d2OfficialServer(
-        name: r.plain,
+        name: r.name,
         host: r.host,
         maxPlayers: r.slots.$2,
+        answered: answered,
         valveIpClusterCount: valveClusterIps.contains(r.host) ? l4d2ValveClusterMinCount : 0,
       );
       if (!ok) return false;
@@ -1003,7 +1006,7 @@ List<T> sortByRows<T>(
     case 'mode':
       return _sortTextColumn<T>(items, rowOf, asc, (r) => r.modeFold);
     case 'map':
-      return _sortTextColumn<T>(items, rowOf, asc, (r) => r.mapFold);
+      return _sortTextColumn<T>(items, rowOf, asc, (r) => r.mapFold, natural: true);
     case 'version':
       return _sortTextColumn<T>(items, rowOf, asc, (r) => r.versionFold);
     case 'country':
@@ -1293,6 +1296,7 @@ List<T> _sortTextColumn<T>(
   bool asc,
   String Function(ServerRow r) keyOf, {
   bool emptyLast = false,
+  bool natural = false,
 }) {
   final n = items.length;
   final no = Float64List(n);
@@ -1324,7 +1328,9 @@ List<T> _sortTextColumn<T>(
     }
     final idx = List<int>.generate(n, (i) => i, growable: false);
     idx.sort((i, j) {
-      final v = emptyLast ? _compareEmptyLast(k[i], k[j], sign) : k[i].compareTo(k[j]) * sign;
+      final v = emptyLast
+          ? _compareEmptyLast(k[i], k[j], sign)
+          : (natural ? compareNatural(k[i], k[j]) : k[i].compareTo(k[j])) * sign;
       if (v != 0) return v;
       final t = _cmp(no[i], no[j]);
       return t != 0 ? t : i - j;
@@ -1333,9 +1339,11 @@ List<T> _sortTextColumn<T>(
   }
   final keys = buckets.keys.toList();
   if (keys.length > 1) {
+    final sign = asc ? 1 : -1;
     if (emptyLast) {
-      final sign = asc ? 1 : -1;
       keys.sort((a, b) => _compareEmptyLast(a, b, sign));
+    } else if (natural) {
+      keys.sort((a, b) => compareNatural(a, b) * sign);
     } else {
       keys.sort(asc ? null : (a, b) => b.compareTo(a));
     }
@@ -1579,7 +1587,7 @@ int Function(ServerRow a, ServerRow b) rowComparator(
       };
     case 'map':
       return (a, b) {
-        final v = a.mapFold.compareTo(b.mapFold) * sign;
+        final v = compareNatural(a.mapFold, b.mapFold) * sign;
         return v != 0 ? v : a.no.compareTo(b.no);
       };
     case 'version':
@@ -1691,7 +1699,7 @@ int compareRows(
     case 'mode':
       v = a.modeFold.compareTo(b.modeFold) * sign;
     case 'map':
-      v = a.mapFold.compareTo(b.mapFold) * sign;
+      v = compareNatural(a.mapFold, b.mapFold) * sign;
     case 'version':
       v = a.versionFold.compareTo(b.versionFold) * sign;
     case 'country':

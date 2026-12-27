@@ -741,11 +741,13 @@ class UiSettings extends ChangeNotifier {
   bool get toolbarIcons => settings.choiceOf('ui.toolbar.icons') == 'icons';
   void setToolbarIcons(bool v) => _set(() => settings.set('ui.toolbar.icons', v ? 'icons' : 'text'));
 
-  /// Panels of the Preview band (06 S0): Players (`gi.players`) and Cvars (`gi.cvars`); the info column always shows.
+  /// Panels of the Preview band (06 S0): Players (`gi.players`), Cvars (`gi.cvars`), and Map (`gi.mapPreview`); info always shows.
   bool get playersPanel => settings.getBool('gi.players', true);
   bool get cvarsPanel => settings.getBool('gi.cvars', true);
+  bool get mapPreviewPanel => settings.getBool('gi.mapPreview', true);
   void setPlayersPanel(bool v) => _set(() => settings.setBool('gi.players', v));
   void setCvarsPanel(bool v) => _set(() => settings.setBool('gi.cvars', v));
+  void setMapPreviewPanel(bool v) => _set(() => settings.setBool('gi.mapPreview', v));
 
   /// Dragged widths of the band columns (info, Players), this run only (06: not decided whether they are kept).
   final Map<String, double> bandColumns = <String, double>{};

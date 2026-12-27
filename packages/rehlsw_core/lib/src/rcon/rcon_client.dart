@@ -261,7 +261,14 @@ class RconClient {
     return t;
   }
 
-  Future<String> version() async => parseRconVersion(await exec('version'));
+  Future<String> version() async {
+    final v = parseRconVersion(await exec('version'));
+    if (v.isNotEmpty) return v;
+    if (set.knowsStatus) {
+      return parseRconVersion(await exec('status'));
+    }
+    return '';
+  }
 
   /// Runs a command (several split by the two characters backslash n), the set's pause kept between an answer and the next command (R5).
   Future<String> exec(String command) async {

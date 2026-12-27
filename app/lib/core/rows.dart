@@ -76,8 +76,14 @@ class ListRow {
   FakeItem? _fakeItem;
   String? _fakeItemFamily;
 
+  /// True when the last [rec] update changed [ServerRecord.mode] and mode dropdown choices should refresh.
+  bool modeDirty = false;
+
   ServerRecord get rec => _rec;
   set rec(ServerRecord r) {
+    if (r.mode != _rec.mode) {
+      modeDirty = true;
+    }
     if (r.host != _rec.host || r.port != _rec.port) {
       _key = null;
       _address = null;

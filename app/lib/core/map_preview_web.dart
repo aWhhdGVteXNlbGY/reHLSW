@@ -7,6 +7,8 @@ Future<ui.Image?> Function(String game, String map)? _testLoader;
 
 bool supportsMapPreviewGame(String game) => _testLoader != null;
 
+bool hasLocalMapPreviewAssets(String game) => false;
+
 ui.Image? cachedMapPreview(String game, String map) => null;
 
 Future<ui.Image?> loadMapPreview(String game, String map) async {

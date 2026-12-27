@@ -39,8 +39,8 @@ double bandMax(double room, List<double> heights, int i) {
 /// A hidden panel gives its width to the others. [info] and [playersW] are the dragged widths (null: the design's,
 /// growing proportionally when the window is wider than the compact reference frame); Cvars takes the rest.
 /// Minimums: info 240, Players 200, Cvars 220 (180 when Map preview is shown); with less room the minimums win from
-/// the right. When [mapPreview] is true, the right-hand Map slot is shown only if the band has comfortable width for
-/// all visible columns without squishing; otherwise `mapPreview` is 0 and the standard layout is used.
+/// the right. When [mapPreview] is true, the right-hand Map slot is shown whenever the band can satisfy all visible
+/// column minimums; during grip drags, Map and un-dragged columns yield down to their minimums without collapsing Map.
 ({double info, double players, double cvars, double mapPreview}) bandColumns(
   double width, {
   required bool players,
@@ -55,7 +55,7 @@ double bandMax(double room, List<double> heights, int i) {
   double playersMin = 200,
   double cvarsMin = 220,
   double mapPreviewMin = 200,
-  double mapPreviewDesign = 220,
+  double mapPreviewDesign = 212,
   double mapPreviewMax = 256,
   double infoMax = double.infinity,
 }) {
@@ -64,43 +64,69 @@ double bandMax(double room, List<double> heights, int i) {
     final previewParts = 2 + (players ? 1 : 0) + (cvars ? 1 : 0);
     final previewAvail = width - gap * (previewParts - 1);
     final slimmerCvarsMin = math.min(cvarsMin, (180.0 * scale).roundToDouble());
-    final reqInfo = info != null ? math.max(infoMin, info) : infoMin;
-    final reqPlayers = players ? (playersW != null ? math.max(playersMin, playersW) : playersMin) : 0.0;
-    final reqCvars = cvars ? slimmerCvarsMin : 0.0;
-    final needed = reqInfo + reqPlayers + reqCvars + mapPreviewMin;
-    if (previewAvail >= needed) {
+    final neededMin = infoMin + (players ? playersMin : 0.0) + (cvars ? slimmerCvarsMin : 0.0) + mapPreviewMin;
+    if (previewAvail >= neededMin) {
       if (!players && !cvars) {
-        final mp = math.min(mapPreviewMax, math.max(mapPreviewMin, mapPreviewDesign)).roundToDouble();
-        final iw = (previewAvail - mp).clamp(infoMin, previewAvail - mapPreviewMin);
-        return (info: iw, players: 0, cvars: 0, mapPreview: previewAvail - iw);
-      }
-      if (!players || !cvars) {
+        final maxMp = math.min(mapPreviewMax, previewAvail - infoMin);
+        if (maxMp >= mapPreviewMin) {
+          final mpBase = math.min(maxMp, math.max(mapPreviewMin, mapPreviewDesign)).roundToDouble();
+          final mp = info != null
+              ? math.min(mpBase, math.max(mapPreviewMin, previewAvail - math.max(infoMin, info))).clamp(mapPreviewMin, maxMp).roundToDouble()
+              : mpBase;
+          final iw = (previewAvail - mp).clamp(infoMin, previewAvail - mapPreviewMin);
+          return (info: iw, players: 0, cvars: 0, mapPreview: previewAvail - iw);
+        }
+      } else if (!players || !cvars) {
         final restMin = players ? playersMin : slimmerCvarsMin;
-        final refDesign = infoDesign + (players ? playersDesign : (200.0 * scale).roundToDouble()) + mapPreviewDesign;
-        final extra = math.max(0.0, previewAvail - refDesign);
-        final mp = (mapPreviewDesign + extra * 0.15).clamp(mapPreviewMin, mapPreviewMax).roundToDouble();
-        final rem = previewAvail - mp;
-        var iw = info ?? math.min(infoMax, (infoDesign + extra * 0.20).roundToDouble());
-        iw = iw.clamp(infoMin, math.max(infoMin, rem - restMin));
-        final rest = rem - iw;
-        return (info: iw, players: players ? rest : 0, cvars: cvars ? rest : 0, mapPreview: mp);
-      }
-      // Four columns: info, Players, slimmer Cvars, Map preview.
-      final infoSlimDesign = (276.0 * scale).roundToDouble();
-      final playersSlimDesign = (240.0 * scale).roundToDouble();
-      final cvarsSlimDesign = (200.0 * scale).roundToDouble();
-      final refTotal = infoSlimDesign + playersSlimDesign + cvarsSlimDesign + mapPreviewDesign;
-      final extra = math.max(0.0, previewAvail - refTotal);
-      final mp = (mapPreviewDesign + extra * 0.15).clamp(mapPreviewMin, mapPreviewMax).roundToDouble();
-      final rem = previewAvail - mp;
-      final remExtra = math.max(0.0, rem - (infoSlimDesign + playersSlimDesign + cvarsSlimDesign));
-      var iw = info ?? math.min(infoMax, (infoSlimDesign + remExtra * (playersW == null ? 0.28 : 0.40)).roundToDouble());
-      var pw = playersW ?? (playersSlimDesign + remExtra * (info == null ? 0.36 : 0.50)).roundToDouble();
-      iw = iw.clamp(infoMin, math.max(infoMin, rem - playersMin - slimmerCvarsMin));
-      pw = pw.clamp(playersMin, math.max(playersMin, rem - iw - slimmerCvarsMin));
-      final cw = rem - iw - pw;
-      if (cw >= slimmerCvarsMin) {
-        return (info: iw, players: pw, cvars: cw, mapPreview: mp);
+        final maxMp = math.min(mapPreviewMax, previewAvail - infoMin - restMin);
+        if (maxMp >= mapPreviewMin) {
+          final refDesign = infoDesign + (players ? playersDesign : (224.0 * scale).roundToDouble()) + mapPreviewDesign;
+          final extra = math.max(0.0, previewAvail - refDesign);
+          var mp = (mapPreviewDesign + extra * 0.15).clamp(mapPreviewMin, maxMp).roundToDouble();
+          if (info != null) {
+            final wantIw = math.max(infoMin, info);
+            mp = math.min(mp, math.max(mapPreviewMin, previewAvail - wantIw - restMin)).clamp(mapPreviewMin, maxMp).roundToDouble();
+          }
+          final rem = previewAvail - mp;
+          var iw = info ?? math.min(infoMax, (infoDesign + extra * 0.20).roundToDouble());
+          iw = iw.clamp(infoMin, math.max(infoMin, rem - restMin));
+          final rest = rem - iw;
+          if (rest >= restMin) {
+            return (info: iw, players: players ? rest : 0, cvars: cvars ? rest : 0, mapPreview: mp);
+          }
+        }
+      } else {
+        // Four columns: info, Players, balanced Cvars, Map preview.
+        final maxMp = math.min(mapPreviewMax, previewAvail - infoMin - playersMin - slimmerCvarsMin);
+        if (maxMp >= mapPreviewMin) {
+          final infoSlimDesign = (264.0 * scale).roundToDouble();
+          final playersSlimDesign = (236.0 * scale).roundToDouble();
+          final cvarsSlimDesign = (224.0 * scale).roundToDouble();
+          final refTotal = infoSlimDesign + playersSlimDesign + cvarsSlimDesign + mapPreviewDesign;
+          final extra = math.max(0.0, previewAvail - refTotal);
+          var mp = (mapPreviewDesign + extra * 0.15).clamp(mapPreviewMin, maxMp).roundToDouble();
+          if (info != null || playersW != null) {
+            final wantIw = info != null ? math.max(infoMin, info) : infoSlimDesign;
+            final wantPw = playersW != null ? math.max(playersMin, playersW) : playersSlimDesign;
+            final leftForMp = previewAvail - wantIw - wantPw - slimmerCvarsMin;
+            mp = math.min(mp, math.max(mapPreviewMin, leftForMp)).clamp(mapPreviewMin, maxMp).roundToDouble();
+          }
+          final rem = previewAvail - mp;
+          final remExtra = math.max(0.0, rem - (infoSlimDesign + playersSlimDesign + cvarsSlimDesign));
+          var iw = info ?? math.min(infoMax, (infoSlimDesign + remExtra * (playersW == null ? 0.28 : 0.40)).roundToDouble());
+          var pw = playersW ?? (playersSlimDesign + remExtra * (info == null ? 0.36 : 0.50)).roundToDouble();
+          if (info == null && playersW != null) {
+            // Yield un-dragged info down toward infoMin when the user widens Players.
+            final wantPw = pw.clamp(playersMin, math.max(playersMin, rem - infoMin - slimmerCvarsMin));
+            iw = math.min(iw, rem - wantPw - slimmerCvarsMin);
+          }
+          iw = iw.clamp(infoMin, math.max(infoMin, rem - playersMin - slimmerCvarsMin));
+          pw = pw.clamp(playersMin, math.max(playersMin, rem - iw - slimmerCvarsMin));
+          final cw = rem - iw - pw;
+          if (cw >= slimmerCvarsMin) {
+            return (info: iw, players: pw, cvars: cw, mapPreview: mp);
+          }
+        }
       }
     }
   }

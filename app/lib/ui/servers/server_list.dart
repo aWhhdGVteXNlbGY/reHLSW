@@ -6,7 +6,7 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:rehlsw_core/rehlsw_core.dart'
-    show Q3Text, ServerRecord, TextSafe, formatWonBaseVersion, rehldsWonTooltip, rowDim;
+    show Q3Text, ServerRecord, TextSafe, formatWonBaseVersion, l4d2MapInfo, rehldsWonTooltip, rowDim;
 
 import '../../core/geo_service.dart';
 import '../../core/host_caps.dart';
@@ -482,7 +482,7 @@ class ServerListController extends ChangeNotifier {
     }
     final isHistory = model.tab == ServersTab.history;
     final needMode = !classic;
-    final needMap = !classic;
+    final needMap = !classic || model.isL4d2Game || model.tab != ServersTab.internet;
     final needGame = !classic || isHistory;
     final modeCap = (fitMax['Mode']! * scale).roundToDouble() - pad;
     final verCap = ((isHistory ? 160.0 : fitMax['Version']!) * scale).roundToDouble() - pad;
@@ -548,7 +548,7 @@ class ServerListController extends ChangeNotifier {
             gameW = w;
           }
         }
-        if (needMap && mapW < mapCap) {
+        if (needMap && mapW < mapCap && (!classic || r.row.displayMap != rec.map)) {
           final w = measure(r.row.displayMap);
           if (w > mapW) {
             mapW = w;
@@ -582,7 +582,9 @@ class ServerListController extends ChangeNotifier {
     _fitWide['Players'] = playersW;
     double cap(String k) => k == 'Version' && isHistory ? 160 : fitMax[k]!;
     final nextFit = <String, double>{
-      for (final k in fitMax.keys) k: math.min(((_fitWide[k] ?? 0) + pad).ceilToDouble(), (cap(k) * scale).roundToDouble()),
+      for (final k in fitMax.keys)
+        if (!classic || (_fitWide[k] ?? 0) > 0)
+          k: math.min(((_fitWide[k] ?? 0) + pad).ceilToDouble(), (cap(k) * scale).roundToDouble()),
       if (playersW > 0) 'Players': math.min(playersW.ceilToDouble(), playersCap),
     };
     var fitChanged = nextFit.length != _fit.length;
@@ -659,7 +661,7 @@ class ServerListController extends ChangeNotifier {
         // Allow Version (reHLDSWON labels and History Last connected) to expand cleanly past 79 px in all classic skins,
         // and allow Game in non-0507 History as before. Short versions keep the 79 px classic baseline.
         // Players grows for a queue ("32/32 (+5)").
-        if (kept == null && (id == 'Version' || id == 'Players')) {
+        if (kept == null && (id == 'Version' || id == 'Players' || (id == 'Map' && (_fit['Map'] ?? 0) > 0))) {
           w = math.max(w, _fit[id] ?? 0);
         } else if (kept == null && model.tab == ServersTab.history && id == 'Game') {
           w = math.max(w, _fit[id] ?? 0);
@@ -2607,7 +2609,13 @@ class _ServerRow extends StatelessWidget {
         ],
       ),
       'Map' => e.row.displayMap != f.map
-          ? HoverTip(message: () => f.map, child: left(e.row.displayMap))
+          ? HoverTip(
+              message: () {
+                final info = l4d2MapInfo(f.map);
+                return info != null ? '${info.label} - ${info.chapterTitle} (${f.map})' : f.map;
+              },
+              child: left(e.row.displayMap),
+            )
           : left(f.map),
       // L0: pending "..." and no answer (10, muted) without a dot
       // 05 L22c: no answer leaves it empty (old app)

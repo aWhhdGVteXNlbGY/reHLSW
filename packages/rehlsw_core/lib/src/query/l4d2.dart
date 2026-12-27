@@ -1,6 +1,8 @@
 /// Left 4 Dead 2 campaign/chapter metadata, mode extraction, VTF lookup, and official Valve server matching.
 library;
 
+import '../masters/lists.dart' show unmap, v4Bytes;
+
 /// Official Left 4 Dead 2 campaign chapter entry.
 class L4d2MapInfo {
   const L4d2MapInfo({
@@ -569,7 +571,7 @@ const Map<String, L4d2MapInfo> l4d2OfficialMaps = <String, L4d2MapInfo>{
   ),
 };
 
-final RegExp _campaignPrefixRx = RegExp(r'^(c\d+)m\d+');
+final RegExp _l4d2MutationTokenRx = RegExp(r'^(?:team)?(?:mutation|community)\d+$');
 
 /// True when [game] names Left 4 Dead 2 (display title or game key).
 bool isL4d2GameName(String game) {
@@ -577,7 +579,15 @@ bool isL4d2GameName(String game) {
   return g == 'left 4 dead 2' || g == 'left4dead2';
 }
 
-String _normL4d2Map(String map) {
+/// True when a server belongs to Left 4 Dead 2 by game name/key, gamedir [folder], or Steam [appId] (550).
+bool isL4d2Server({String game = '', String folder = '', int appId = 0}) {
+  if (appId == 550) return true;
+  if (game.isNotEmpty && isL4d2GameName(game)) return true;
+  return folder.trim().toLowerCase() == 'left4dead2';
+}
+
+/// Normalizes an L4D2 map string (strips directory prefix, `.bsp` extension, trims and lowercases).
+String normL4d2MapName(String map) {
   var s = map.trim().toLowerCase();
   if (s.isEmpty) return '';
   final slash = s.lastIndexOf('/');
@@ -590,7 +600,7 @@ String _normL4d2Map(String map) {
 
 /// Official Left 4 Dead 2 chapter metadata for [map], or null for custom/non-campaign maps.
 L4d2MapInfo? l4d2MapInfo(String map) {
-  final key = _normL4d2Map(map);
+  final key = normL4d2MapName(map);
   if (key.isEmpty) return null;
   return l4d2OfficialMaps[key];
 }
@@ -612,9 +622,10 @@ String detailMapName(String game, String map) {
 }
 
 /// Ordered candidate VTF basenames (under `materials/vgui/maps/*.vtf`, without `.vtf`) for an L4D2 [map].
-/// Order: exact chapter VTF -> raw normalized map VTF -> campaign fallback (`cN`).
+/// Official maps try exact chapter VTF -> raw map VTF -> official campaign fallback (`c1`..`c14`).
+/// Non-official/custom maps try exact map VTF -> `addon` (never inheriting official campaign artwork).
 List<String> l4d2VtfCandidates(String map) {
-  final raw = _normL4d2Map(map);
+  final raw = normL4d2MapName(map);
   if (raw.isEmpty) return const <String>[];
   final out = <String>[];
   void add(String name) {
@@ -629,11 +640,55 @@ List<String> l4d2VtfCandidates(String map) {
     return out;
   }
   add(raw);
-  final m = _campaignPrefixRx.firstMatch(raw);
-  if (m != null) {
-    add(m.group(1)!);
-  }
+  add('addon');
   return out;
+}
+
+(int, String) _resolveL4d2ModeToken(String token) {
+  return switch (token) {
+    'teammutation12' => (11, 'Team Realism Versus'),
+    'mutation12' => (10, 'Realism Versus'),
+    'teaml4d1vs' => (10, 'Team L4D1 Versus'),
+    'l4d1coop' => (9, 'L4D1 Coop'),
+    'l4d1vs' => (9, 'L4D1 Versus'),
+    'tankrun' => (9, 'Tank Run'),
+    'rocketdude' => (9, 'RocketDude'),
+    'holdout' => (9, 'Holdout'),
+    'dash' => (9, 'Dash'),
+    'shootzones' => (9, 'Shoot Zones'),
+    'teamversus' => (8, 'Team Versus'),
+    'teamscavenge' => (8, 'Team Scavenge'),
+    'realism' => (6, 'Realism'),
+    'versus' => (5, 'Versus'),
+    'scavenge' => (5, 'Scavenge'),
+    'survival' => (5, 'Survival'),
+    'coop' => (4, 'Coop'),
+    _ => _l4d2MutationTokenRx.hasMatch(token) ? (7, 'Mutation') : (0, ''),
+  };
+}
+
+/// Canonical Left 4 Dead 2 mode label for either a raw Valve token (`mp_gamemode`/keyword) or an existing label.
+/// Returns `''` when unrecognized.
+String l4d2CanonicalMode(String? raw) {
+  if (raw == null) return '';
+  final m = raw.trim().toLowerCase();
+  if (m.isEmpty) return '';
+  final direct = _resolveL4d2ModeToken(m).$2;
+  if (direct.isNotEmpty) return direct;
+  return switch (m) {
+    'team realism versus' => 'Team Realism Versus',
+    'realism versus' => 'Realism Versus',
+    'team l4d1 versus' => 'Team L4D1 Versus',
+    'l4d1 coop' => 'L4D1 Coop',
+    'l4d1 versus' => 'L4D1 Versus',
+    'tank run' => 'Tank Run',
+    'rocket dude' => 'RocketDude',
+    'shoot zones' => 'Shoot Zones',
+    'team versus' => 'Team Versus',
+    'team scavenge' => 'Team Scavenge',
+    'mutation' => 'Mutation',
+    _ => '',
+  };
 }
 
 /// Canonical Left 4 Dead 2 mode label from an `mp_gamemode` cvar value, or `''` when unrecognized.
@@ -641,19 +696,7 @@ String l4d2ModeFromRules(String? mpGamemode) {
   if (mpGamemode == null) return '';
   final m = mpGamemode.trim().toLowerCase();
   if (m.isEmpty) return '';
-  return switch (m) {
-    'coop' => 'Coop',
-    'versus' => 'Versus',
-    'realism' => 'Realism',
-    'survival' => 'Survival',
-    'scavenge' => 'Scavenge',
-    'teamversus' => 'Team Versus',
-    'teamscavenge' => 'Team Scavenge',
-    'mutation12' => 'Realism Versus',
-    'l4d1coop' => 'L4D1 Coop',
-    'l4d1vs' => 'L4D1 Versus',
-    _ => (m.startsWith('mutation') || m.startsWith('community')) ? 'Mutation' : '',
-  };
+  return _resolveL4d2ModeToken(m).$2;
 }
 
 /// Extracts the canonical Left 4 Dead 2 mode from comma-separated Steam `gametype` or A2S `keywords`.
@@ -665,19 +708,7 @@ String l4d2ModeFromKeywords(String keywords) {
   for (final raw in keywords.split(',')) {
     final token = raw.trim().toLowerCase();
     if (token.isEmpty) continue;
-    final (int rank, String mode) = switch (token) {
-      'mutation12' => (10, 'Realism Versus'),
-      'l4d1coop' => (9, 'L4D1 Coop'),
-      'l4d1vs' => (9, 'L4D1 Versus'),
-      'teamversus' => (8, 'Team Versus'),
-      'teamscavenge' => (8, 'Team Scavenge'),
-      'realism' => (6, 'Realism'),
-      'versus' => (5, 'Versus'),
-      'scavenge' => (5, 'Scavenge'),
-      'survival' => (5, 'Survival'),
-      'coop' => (4, 'Coop'),
-      _ => (token.startsWith('mutation') || token.startsWith('community')) ? (7, 'Mutation') : (0, ''),
-    };
+    final (rank, mode) = _resolveL4d2ModeToken(token);
     if (rank > bestRank) {
       bestRank = rank;
       bestMode = mode;
@@ -686,74 +717,47 @@ String l4d2ModeFromKeywords(String keywords) {
   return bestMode;
 }
 
-/// Official Valve L4D2 server hostname pattern (closing `)` optional for 63-byte truncated Falkenstein names).
+/// Official Valve L4D2 server hostname pattern (closing `)` optional only when truncated near the 63-byte wire limit).
 final RegExp _l4d2ValveNameRx = RegExp(
-  r'^Valve Left4Dead 2 [A-Za-z][A-Za-z0-9 .-]{1,32} Server \(srcds\d+[A-Za-z0-9._-]*\)?$',
+  r'^Valve Left4Dead 2 ([^\x00-\x1F\x7F]{1,36}) Server \(srcds\d+[A-Za-z0-9._-]*\)?$',
 );
 
 /// True when [name] matches Valve's official Left 4 Dead 2 dedicated server naming format.
 bool isL4d2OfficialValveName(String name) {
   final s = name.trim();
-  if (s.length < 36 || !s.startsWith('Valve Left4Dead 2 ')) return false;
-  return _l4d2ValveNameRx.hasMatch(s);
-}
-
-/// Parses a dotted-quad IPv4 address into 4 octets, or null if invalid.
-(int, int, int, int)? _ipv4Quad(String host) {
-  final len = host.length;
-  if (len < 7 || len > 15) return null;
-  var i = 0;
-  var a = 0, b = 0, c = 0, d = 0;
-  for (var part = 0; part < 4; part++) {
-    if (part > 0) {
-      if (i >= len || host.codeUnitAt(i) != 0x2E) return null;
-      i++;
-    }
-    final start = i;
-    var v = 0;
-    while (i < len) {
-      final ch = host.codeUnitAt(i);
-      if (ch == 0x2E) break;
-      final dig = ch - 0x30;
-      if (dig < 0 || dig > 9) return null;
-      v = v * 10 + dig;
-      i++;
-      if (i - start > 3) return null;
-    }
-    if (i == start || (i - start > 1 && host.codeUnitAt(start) == 0x30) || v > 255) return null;
-    switch (part) {
-      case 0:
-        a = v;
-      case 1:
-        b = v;
-      case 2:
-        c = v;
-      default:
-        d = v;
-    }
-  }
-  if (i != len) return null;
-  return (a, b, c, d);
+  if (!s.startsWith('Valve Left4Dead 2 ')) return false;
+  if (!s.endsWith(')') && s.length < 60) return false;
+  final m = _l4d2ValveNameRx.firstMatch(s);
+  if (m == null) return false;
+  final region = m.group(1)!.trim();
+  if (region.isEmpty || region.toLowerCase().contains('srcds')) return false;
+  return true;
 }
 
 /// True when [host] belongs to Valve AS32590 IPv4 space or verified Hetzner/DataPacket Valve L4D2 partner `/24`s.
 bool isValveOfficialIp(String host) {
-  final q = _ipv4Quad(host.trim());
+  final q = v4Bytes(unmap(host.trim()));
   if (q == null) return false;
-  final (a, b, c, _) = q;
+  final a = q[0];
+  final b = q[1];
+  final c = q[2];
   // Valve AS32590 allocations
   if (a == 45 && b == 121 && c >= 184 && c <= 187) return true; // 45.121.184.0/22
   if (a == 103 && b == 10 && (c == 124 || c == 125)) return true; // 103.10.124.0/23
   if (a == 103 && b == 28 && (c == 54 || c == 55)) return true; // 103.28.54.0/23
+  if (a == 143 && b == 137 && c == 146) return true; // 143.137.146.0/24
   if (a == 146 && b == 66 && c >= 152 && c <= 159) return true; // 146.66.152.0/21
+  if (a == 153 && b == 254 && c == 86) return true; // 153.254.86.0/24
   if (a == 155 && b == 133 && c >= 224 && c <= 255) return true; // 155.133.224.0/19
   if (a == 162 && b == 254 && c >= 192 && c <= 199) return true; // 162.254.192.0/21
   if (a == 185 && b == 25 && c >= 180 && c <= 183) return true; // 185.25.180.0/22
   if (a == 190 && b == 217 && c >= 32 && c <= 35) return true; // 190.217.32.0/22
   if (a == 192 && b == 69 && c >= 96 && c <= 99) return true; // 192.69.96.0/22
+  if (a == 193 && b == 111 && c == 198) return true; // 193.111.198.0/24
   if (a == 205 && b == 196 && c == 6) return true; // 205.196.6.0/24
   if (a == 208 && b == 64 && c >= 200 && c <= 203) return true; // 208.64.200.0/22
   if (a == 208 && b == 78 && c >= 164 && c <= 167) return true; // 208.78.164.0/22
+  if (a == 209 && b == 197 && (c == 25 || c == 29)) return true; // 209.197.25.0/24, 209.197.29.0/24
   // Verified Valve L4D2 Hetzner / DataPacket partner /24s
   if (a == 138 && b == 199 && c == 142) return true; // Hetzner Falkenstein (fsn-hetz)
   if (a == 157 && b == 180 && c == 58) return true; // Hetzner Helsinki (hel-hetz)
@@ -766,15 +770,17 @@ bool isValveOfficialIp(String host) {
 const int l4d2ValveClusterMinCount = 16;
 
 /// True when a server passes strict official Valve L4D2 checks:
-/// official Valve hostname, standard Valve max players (`0`, `4`, or `8`), and either a known Valve/partner IP
-/// or a dense Valve cluster (`valveIpClusterCount >= 16`).
+/// official Valve hostname, standard Valve max players (`4` or `8` on answered rows; `0`, `4`, or `8` before answer),
+/// and either a known Valve/partner IP or a dense Valve cluster (`valveIpClusterCount >= 16`).
 bool isL4d2OfficialServer({
   required String name,
   required String host,
   required int maxPlayers,
+  bool answered = false,
   int valveIpClusterCount = 0,
 }) {
-  if (maxPlayers != 0 && maxPlayers != 4 && maxPlayers != 8) return false;
+  final validMax = answered ? (maxPlayers == 4 || maxPlayers == 8) : (maxPlayers == 0 || maxPlayers == 4 || maxPlayers == 8);
+  if (!validMax) return false;
   if (!isL4d2OfficialValveName(name)) return false;
   return isValveOfficialIp(host) || valveIpClusterCount >= l4d2ValveClusterMinCount;
 }

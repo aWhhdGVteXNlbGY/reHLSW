@@ -449,8 +449,13 @@ ServerRecord? decodeFeedRow(GameDef d, Object? rawRow) {
   final secure = sRaw == 1 || sRaw == true || sRaw == '1' || sRaw == 'true';
   final os = _cleanField(rawRow['o'], 16);
   final keywords = _cleanField(rawRow['k'], 256);
-  if (mode.isEmpty && keywords.isNotEmpty && (d.key == 'left4dead2' || app == 550 || folder.toLowerCase() == 'left4dead2')) {
-    mode = l4d2ModeFromKeywords(keywords);
+  if (isL4d2Server(game: d.key, folder: folder, appId: app)) {
+    if (mode.isNotEmpty) {
+      final canon = l4d2CanonicalMode(mode);
+      if (canon.isNotEmpty) mode = canon;
+    } else if (keywords.isNotEmpty) {
+      mode = l4d2ModeFromKeywords(keywords);
+    }
   }
   final raw = ciMap<String>()
     ..['appid'] = '$app'

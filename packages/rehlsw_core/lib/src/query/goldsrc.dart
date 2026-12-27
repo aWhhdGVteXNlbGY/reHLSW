@@ -143,7 +143,7 @@ ServerRecord? parseSourceInfo(GameDef d, Uint8List r, Endpoint from, int pingMs)
   if (keywords.isNotEmpty) raw['keywords'] = keywords;
   final queue = (d.key == 'dayz' || real == 221100) && keywords.isNotEmpty ? dayzQueueFromKeywords(keywords) : 0;
   var mode = d.match != null ? Rules.modeFrom(d.match, raw) ?? '' : '';
-  if (mode.isEmpty && keywords.isNotEmpty && (d.key == 'left4dead2' || real == 550 || folder.toLowerCase() == 'left4dead2')) {
+  if (mode.isEmpty && keywords.isNotEmpty && isL4d2Server(game: d.key, folder: folder, appId: real)) {
     mode = l4d2ModeFromKeywords(keywords);
   }
   return ServerRecord(
@@ -772,16 +772,17 @@ class GoldsrcFamily extends QueryFamily {
         rehldsWon: rwInfo,
       );
     }
-    // Derive L4D2 mode from A2S keywords or mp_gamemode rule before descMode fallback.
+    // Derive L4D2 mode from authoritative mp_gamemode rule first (overriding noisy keywords), falling back to keywords.
     if (res.info != null &&
-        res.info!.mode.isEmpty &&
-        (d.key == 'left4dead2' || res.info!.appId == 550 || res.info!.folder.toLowerCase() == 'left4dead2')) {
-      var l4d2Mode = l4d2ModeFromKeywords(res.info!.raw?['keywords'] ?? '');
-      if (l4d2Mode.isEmpty) {
-        l4d2Mode = l4d2ModeFromRules(res.rule('mp_gamemode'));
-      }
-      if (l4d2Mode.isNotEmpty) {
-        res.info = res.info!.copyWith(mode: l4d2Mode);
+        isL4d2Server(game: d.key, folder: res.info!.folder, appId: res.info!.appId)) {
+      final ruleMode = l4d2ModeFromRules(res.rule('mp_gamemode'));
+      if (ruleMode.isNotEmpty) {
+        res.info = res.info!.copyWith(mode: ruleMode);
+      } else if (res.info!.mode.isEmpty) {
+        final kwMode = l4d2ModeFromKeywords(res.info!.raw?['keywords'] ?? '');
+        if (kwMode.isNotEmpty) {
+          res.info = res.info!.copyWith(mode: kwMode);
+        }
       }
     }
     // rule 18a: the detail shows the mode of the list

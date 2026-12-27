@@ -114,13 +114,13 @@ void main() {
       expect(l4d2VtfCandidates('c8m1_apartment'), ['l4d_hospital01_apartment', 'c8m1_apartment', 'c8']);
       expect(l4d2VtfCandidates('c8m5_rooftop'), ['l4d_hospital05_rooftop', 'c8m5_rooftop', 'c8']);
       expect(l4d2VtfCandidates('c14m1_junkyard'), ['c14m1_junkyard', 'c14']);
-      expect(l4d2VtfCandidates('c2m1_highway_scavenge'), ['c2m1_highway_scavenge', 'c2']);
-      expect(l4d2VtfCandidates('custom_arena'), ['custom_arena']);
+      expect(l4d2VtfCandidates('c1m1_customarena'), ['c1m1_customarena', 'addon']);
+      expect(l4d2VtfCandidates('custom_arena'), ['custom_arena', 'addon']);
     });
   });
 
   group('L4D2 mode extraction', () {
-    test('maps canonical rules and keywords and ignores noise tags', () {
+    test('maps canonical rules and keywords, supports official modes, and rejects non-mutation prefixes', () {
       expect(l4d2ModeFromRules('coop'), 'Coop');
       expect(l4d2ModeFromRules('versus'), 'Versus');
       expect(l4d2ModeFromRules('realism'), 'Realism');
@@ -129,19 +129,31 @@ void main() {
       expect(l4d2ModeFromRules('teamversus'), 'Team Versus');
       expect(l4d2ModeFromRules('teamscavenge'), 'Team Scavenge');
       expect(l4d2ModeFromRules('mutation12'), 'Realism Versus');
+      expect(l4d2ModeFromRules('teammutation12'), 'Team Realism Versus');
       expect(l4d2ModeFromRules('l4d1coop'), 'L4D1 Coop');
       expect(l4d2ModeFromRules('l4d1vs'), 'L4D1 Versus');
+      expect(l4d2ModeFromRules('teaml4d1vs'), 'Team L4D1 Versus');
+      expect(l4d2ModeFromRules('holdout'), 'Holdout');
+      expect(l4d2ModeFromRules('dash'), 'Dash');
+      expect(l4d2ModeFromRules('shootzones'), 'Shoot Zones');
+      expect(l4d2ModeFromRules('tankrun'), 'Tank Run');
+      expect(l4d2ModeFromRules('rocketdude'), 'RocketDude');
       expect(l4d2ModeFromRules('mutation4'), 'Mutation');
       expect(l4d2ModeFromRules('community5'), 'Mutation');
+      expect(l4d2ModeFromRules('teammutation9'), 'Mutation');
+      expect(l4d2ModeFromRules('teamcommunity2'), 'Mutation');
+      expect(l4d2ModeFromRules('communityserver'), '');
+      expect(l4d2ModeFromRules('mutation_custom'), '');
       expect(l4d2ModeFromRules('unknown_mode'), '');
 
       expect(l4d2ModeFromKeywords('secure,empty,coop,increased_maxplayers'), 'Coop');
       expect(l4d2ModeFromKeywords('versus,mutation12,secure'), 'Realism Versus');
       expect(l4d2ModeFromKeywords('coop,community2,empty'), 'Mutation');
-      expect(l4d2ModeFromKeywords('empty,secure,increased_maxplayers,no-steam'), '');
+      expect(l4d2ModeFromKeywords('coop,communityserver,empty'), 'Coop');
+      expect(l4d2ModeFromKeywords('empty,secure,increased_maxplayers,no-steam,community_mod'), '');
     });
 
-    test('steamRow and decodeFeedRow populate L4D2 mode from gametype/keywords', () {
+    test('steamRow and decodeFeedRow canonicalize L4D2 mode while preserving unknown custom feed modes', () {
       final rec = steamRow(l4d2Def, {
         'addr': '155.133.244.76:27015',
         'name': 'Valve Left4Dead 2 Peru Server (srcds2014-lim1.381.1)',
@@ -165,6 +177,26 @@ void main() {
       });
       expect(feedRec, isNotNull);
       expect(feedRec!.mode, 'Realism Versus');
+
+      final feedRawToken = decodeFeedRow(l4d2Def, {
+        'a': '155.133.244.76:27016',
+        'n': 'Valve Left4Dead 2 Peru Server (srcds2014-lim1.381.2)',
+        'm': 'c1m1_hotel',
+        'g': 'left4dead2',
+        'i': 550,
+        't': 'tankrun',
+      });
+      expect(feedRawToken?.mode, 'Tank Run');
+
+      final feedCustom = decodeFeedRow(l4d2Def, {
+        'a': '155.133.244.76:27017',
+        'n': 'Custom Confogl Server',
+        'm': 'c1m1_hotel',
+        'g': 'left4dead2',
+        'i': 550,
+        't': 'Confogl',
+      });
+      expect(feedCustom?.mode, 'Confogl');
     });
 
     test('live A2S derives L4D2 mode from keywords and falls back to mp_gamemode rule', () async {
@@ -218,15 +250,47 @@ void main() {
         ..onPrefix([...ff, 0x56, ...chal], [rulesPkt]);
       final live = await r.clock.run(() => r.q.live(d, host, 27015));
       expect(live.info?.mode, 'Realism');
+
+      // Authoritative mp_gamemode rule overrides noisy keywords from A2S_INFO
+      final infoNoisy = _a2sInfoPacket(
+        name: 'L4D2 Rules Override',
+        map: 'c5m1_waterfront',
+        folder: 'left4dead2',
+        desc: 'Left 4 Dead 2',
+        appId: 550,
+        players: 4,
+        maxPlayers: 8,
+        keywords: 'coop,secure',
+      );
+      final rulesVersus = _a2sRulesPacket({'mp_gamemode': 'versus'});
+      r.fake.udpServer(host, 27016)
+        ..onPrefix([...ff, 0x54], [infoNoisy])
+        ..onPrefix([...ff, 0x55, ...ff], [
+          [...ff, 0x41, ...chal]
+        ])
+        ..onPrefix([...ff, 0x55, ...chal], [
+          [...ff, 0x44, 0]
+        ])
+        ..onPrefix([...ff, 0x56, ...ff], [
+          [...ff, 0x41, ...chal]
+        ])
+        ..onPrefix([...ff, 0x56, ...chal], [rulesVersus]);
+      final liveOverride = await r.clock.run(() => r.q.live(d, host, 27016));
+      expect(liveOverride.info?.mode, 'Versus');
     });
   });
 
   group('L4D2 Official Valve servers filter and row search', () {
-    test('recognizes official Valve names including 63-byte truncated Falkenstein names and rejects spoofs', () {
+    test('recognizes official Valve names including short/paren/non-ASCII regions and 63-byte truncation, rejects spoofs', () {
       expect(isL4d2OfficialValveName('Valve Left4Dead 2 Frankfurt Server (srcds1003-fra-dpkt.429.9)'), isTrue);
       expect(isL4d2OfficialValveName('Valve Left4Dead 2 Falkenstein Server (srcds1005-fsn-hetz.421.10'), isTrue);
       expect(isL4d2OfficialValveName('Valve Left4Dead 2 US SouthWest Server (srcds2001-lax2.389.58)'), isTrue);
+      expect(isL4d2OfficialValveName('Valve Left4Dead 2 UK Server (srcds1)'), isTrue);
+      expect(isL4d2OfficialValveName('Valve Left4Dead 2 Tokyo (PW) Server (srcds1001-tyo1.1.1)'), isTrue);
+      expect(isL4d2OfficialValveName('Valve Left4Dead 2 S\u00e3o Paulo Server (srcds1001-gru1.1.1)'), isTrue);
 
+      // Missing closing ')' when not near 63-byte wire truncation limit
+      expect(isL4d2OfficialValveName('Valve Left4Dead 2 Peru Server (srcds123'), isFalse);
       expect(isL4d2OfficialValveName('Valve Left4Dead 2 East Server'), isFalse);
       expect(isL4d2OfficialValveName('Valve L4D2 US West Server'), isFalse);
       expect(isL4d2OfficialValveName('Community Modded L4D2 Server'), isFalse);
@@ -234,7 +298,13 @@ void main() {
 
     test('matches Valve AS32590 and Hetzner/DataPacket partner /24s and enforces strict official checks', () {
       expect(isValveOfficialIp('155.133.244.76'), isTrue);
+      expect(isValveOfficialIp('::ffff:155.133.244.76'), isTrue);
       expect(isValveOfficialIp('162.254.192.132'), isTrue);
+      expect(isValveOfficialIp('153.254.86.10'), isTrue);
+      expect(isValveOfficialIp('143.137.146.5'), isTrue);
+      expect(isValveOfficialIp('209.197.25.1'), isTrue);
+      expect(isValveOfficialIp('209.197.29.2'), isTrue);
+      expect(isValveOfficialIp('193.111.198.7'), isTrue);
       expect(isValveOfficialIp('138.199.142.210'), isTrue);
       expect(isValveOfficialIp('157.180.58.213'), isTrue);
       expect(isValveOfficialIp('65.109.72.55'), isTrue);
@@ -248,8 +318,19 @@ void main() {
           name: 'Valve Left4Dead 2 Falkenstein Server (srcds1005-fsn-hetz.421.10',
           host: '138.199.142.210',
           maxPlayers: 4,
+          answered: true,
         ),
         isTrue,
+      );
+      // Reject maxPlayers 0 on answered rows
+      expect(
+        isL4d2OfficialServer(
+          name: 'Valve Left4Dead 2 Falkenstein Server (srcds1005-fsn-hetz.421.10',
+          host: '138.199.142.210',
+          maxPlayers: 0,
+          answered: true,
+        ),
+        isFalse,
       );
       // Official on future partner IP with >= 16 cluster instances
       expect(
@@ -257,6 +338,7 @@ void main() {
           name: 'Valve Left4Dead 2 Warsaw Server (srcds2001-waw1.10.2)',
           host: '198.51.100.42',
           maxPlayers: 8,
+          answered: true,
           valveIpClusterCount: 16,
         ),
         isTrue,
@@ -267,6 +349,7 @@ void main() {
           name: 'Valve Left4Dead 2 EU West Server (srcds402-fra2.274.325)',
           host: '31.56.117.223',
           maxPlayers: 4,
+          answered: true,
           valveIpClusterCount: 1,
         ),
         isFalse,
@@ -277,12 +360,13 @@ void main() {
           name: 'Valve Left4Dead 2 Frankfurt Server (srcds1003-fra-dpkt.429.9)',
           host: '89.222.108.169',
           maxPlayers: 12,
+          answered: true,
         ),
         isFalse,
       );
     });
 
-    test('ServerRow displayMap, search haystack, mapFold, and ServerFilter work together', () {
+    test('ServerRow displayMap, search haystack (chapter/finale), natural map sort, and noBots skip work together', () {
       final cat = Rig.catalog;
       final official = ServerRow(
         name: 'Valve Left4Dead 2 Falkenstein Server (srcds1005-fsn-hetz.421.10',
@@ -291,6 +375,16 @@ void main() {
         map: 'c2m1_highway',
         host: '138.199.142.210',
         port: 27015,
+        folder: 'left4dead2',
+        bots: 1,
+      );
+      final finaleRow = ServerRow(
+        name: 'Valve Left4Dead 2 Frankfurt Server (srcds1003-fra-dpkt.429.9)',
+        game: 'Left 4 Dead 2',
+        players: '4 / 4',
+        map: 'c2m5_concert',
+        host: '89.222.108.169',
+        port: 27016,
         folder: 'left4dead2',
       );
       final community = ServerRow(
@@ -312,6 +406,24 @@ void main() {
         expect(f.match(official, cat), isTrue, reason: 'query "$q" should match official row');
         expect(f.match(community, cat), isFalse, reason: 'query "$q" should not match hotel row');
       }
+      for (final q in const ['chapter 1', 'ch1']) {
+        final f = ServerFilter()..map = q;
+        expect(f.match(official, cat), isTrue, reason: 'query "$q" should match chapter 1 row');
+        expect(f.match(finaleRow, cat), isFalse, reason: 'query "$q" should not match chapter 5 row');
+      }
+      final fFinale = ServerFilter()..map = 'finale';
+      expect(fFinale.match(finaleRow, cat), isTrue);
+      expect(fFinale.match(official, cat), isFalse);
+
+      // noBots does not ambush L4D2 lobbies with AI survivor bots
+      final fNoBots = ServerFilter()..noBots = true;
+      expect(fNoBots.match(official, cat), isTrue);
+
+      // Natural sort on map column orders chapter 2 before chapter 10
+      final r2 = ServerRow(name: 'A', game: 'Counter-Strike 1.6', map: 'de_map2', no: 0);
+      final r10 = ServerRow(name: 'B', game: 'Counter-Strike 1.6', map: 'de_map10', no: 1);
+      final sorted = sortRows([r10, r2], 'map', true, cat);
+      expect(sorted.map((r) => r.map).toList(), ['de_map2', 'de_map10']);
 
       final fOff = ServerFilter()..l4d2OfficialOnly = true;
       expect(fOff.narrowing, isTrue);
