@@ -130,7 +130,7 @@ void main() {
     final m = model(net: q3Net());
     m.chooseGame(q3);
     await tester.runAsync(() => Future<void>.delayed(Duration.zero));
-    m.select(m.view[1]);
+    m.select(m.view.firstWhere((r) => r.rec.name == 'Server 1'));
     await pumpApp(
       tester,
       m,

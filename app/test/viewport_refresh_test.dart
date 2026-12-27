@@ -267,7 +267,8 @@ void main() {
       m.chooseGame(q3);
       await pumpEventQueue();
 
-      // Sort by latency ascending: rows 0..59 in order. Position viewport at row 25..34 (10 visible).
+      // Default sort is Players desc + latency asc: all rows have 2 players, so rows 0..59 are ordered by ping 10..69.
+      // Position viewport at row 25..34 (10 visible).
       m.setViewport(25, 10);
       final beforeView = m.view;
       expect(m.visiblePlayerCount, 120);
@@ -441,17 +442,19 @@ void main() {
       m.chooseGame(q3);
       await pumpEventQueue();
       m.setViewport(0, 24);
-      m.setAutoRefreshSeconds(15); // periodic cooldown = max(10s, 15 * 0.8) = 12s
+      // Previously saved < 30 values clamp to 30 s (periodic cooldown = max(10s, 30 * 0.8) = 24s).
+      m.setAutoRefreshSeconds(15);
+      expect(m.autoRefreshSeconds, 30);
 
-      // Tick 1 at +15s: max 16 ports of the 24 on same IP (ports 27015..27030).
-      clock = clock.add(const Duration(seconds: 15));
+      // Tick 1 at +30s: max 16 ports of the 24 on same IP (ports 27015..27030).
+      clock = clock.add(const Duration(seconds: 30));
       await m.refreshViewport(periodic: true);
       expect(net.lastViewportEndpoints.length, 16);
       expect(net.lastViewportEndpoints.first.port, 27015);
       expect(net.lastViewportEndpoints.last.port, 27030);
 
-      // Tick 2 at +15s: rotating offset picks the remaining 8 ports (27031..27038) plus wraps to 27015..27022.
-      clock = clock.add(const Duration(seconds: 15));
+      // Tick 2 at +30s: rotating offset picks the remaining 8 ports (27031..27038) plus wraps to 27015..27022.
+      clock = clock.add(const Duration(seconds: 30));
       await m.refreshViewport(periodic: true);
       expect(net.lastViewportEndpoints.length, 16);
       expect(net.lastViewportEndpoints.map((e) => e.port).toSet(), containsAll([27031, 27038]));
@@ -513,6 +516,44 @@ void main() {
       expect(net.viewportRequeries, 1);
       expect(m.internetList!.rows.first.rec.players, 8);
     });
+
+    test('in-place viewport refresh marks order dirty for later sortBy without jumping on noteOnly', () async {
+      var clock = DateTime(2026, 12, 27, 12, 0, 0);
+      final initial = <ServerRecord>[
+        rec('High', '198.51.100.1', 27960, players: 12, max: 16, ping: 20),
+        rec('Mid', '198.51.100.2', 27960, players: 6, max: 16, ping: 25),
+        rec('Low', '198.51.100.3', 27960, players: 1, max: 16, ping: 30),
+      ];
+      // Low jumps to 15 players during background viewport refresh.
+      final answers = <String, ServerRecord>{
+        '198.51.100.1:27960': initial[0],
+        '198.51.100.2:27960': initial[1],
+        '198.51.100.3:27960': initial[2].copyWith(players: 15),
+      };
+      final net = FakeNet(internet: {q3: initial}, answers: answers);
+      final m = model(net: net, now: () => clock);
+      addTearDown(m.dispose);
+      m.chooseGame(q3);
+      await pumpEventQueue();
+
+      final beforeView = m.view;
+      expect(beforeView.map((r) => r.rec.name).toList(), <String>['High', 'Mid', 'Low']);
+
+      clock = clock.add(const Duration(seconds: 70));
+      m.setViewport(0, 10);
+      await m.refreshViewportIfStale();
+      // View stays frozen while reading, even after noteOnly (e.g. Ctrl+C copy).
+      expect(identical(m.view, beforeView), isTrue);
+      m
+        ..note = 'Copied 198.51.100.1:27960'
+        ..noteOnly();
+      expect(identical(m.view, beforeView), isTrue);
+
+      // Clicking Players sort now re-sorts fresh (ascending: Mid=6, High=12, Low=15) instead of stale flipOnly.
+      m.sortBy('players');
+      expect(m.sortAsc, isTrue);
+      expect(m.view.map((r) => r.rec.name).toList(), <String>['Mid', 'High', 'Low']);
+    });
   });
 
   group('srv.autoRefreshSeconds setting and Settings UI', () {
@@ -557,6 +598,14 @@ void main() {
         await t.pumpAndSettle();
         expect(s.get('srv.autoRefreshSeconds'), '0');
         expect(m.autoRefreshSeconds, 0);
+
+        // Previously saved legacy '15' clamps cleanly to '30', and '300' is accepted.
+        s.set('srv.autoRefreshSeconds', '15');
+        expect(ctl.autoRefreshSeconds, '30');
+        expect(m.autoRefreshSeconds, 30);
+        ctl.setAutoRefreshSeconds('300');
+        expect(s.get('srv.autoRefreshSeconds'), '300');
+        expect(m.autoRefreshSeconds, 300);
       });
     }
   });

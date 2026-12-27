@@ -12,6 +12,7 @@ import '../common/text.dart';
 import '../filter/ban_list.dart' show banListV3Version, banListVersion;
 import '../query/fake_net.dart' show FakeClock;
 import '../query/family.dart';
+import '../query/hll.dart';
 import '../query/l4d2.dart';
 import '../query/record.dart';
 import '../query/transport.dart' show CancelToken, CancellableClock, CancellableHttp, HttpAnswer;
@@ -442,6 +443,7 @@ ServerRecord? decodeFeedRow(GameDef d, Object? rawRow) {
       ver = '$ver (P48)';
     }
   }
+  final map = _cleanField(rawRow['m'], 60);
   final folder = _cleanField(rawRow['g'], 40);
   final desc = _cleanField(rawRow['d'], 100);
   var mode = _cleanField(rawRow['t'], 60);
@@ -456,6 +458,8 @@ ServerRecord? decodeFeedRow(GameDef d, Object? rawRow) {
     } else if (keywords.isNotEmpty) {
       mode = l4d2ModeFromKeywords(keywords);
     }
+  } else if (mode.isEmpty && map.isNotEmpty && isHllServer(d.key, gamedir: folder, appId: app)) {
+    mode = hllModeFromMap(map);
   }
   final raw = ciMap<String>()
     ..['appid'] = '$app'
@@ -476,7 +480,7 @@ ServerRecord? decodeFeedRow(GameDef d, Object? rawRow) {
     game: d.name,
     players: _clampInt(rawRow['p'], 0, 10000),
     max: _clampInt(rawRow['x'], 0, 10000),
-    map: _cleanField(rawRow['m'], 60),
+    map: map,
     pingMs: 0,
     host: host,
     port: port,

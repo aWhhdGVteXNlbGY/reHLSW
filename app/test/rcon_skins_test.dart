@@ -82,7 +82,7 @@ void main() {
         m.chooseGame(game);
         await t.runAsync(() => Future<void>.delayed(Duration.zero));
       }
-      m.select(m.view[game == null ? 1 : 0]);
+      m.select(game == null ? m.view.firstWhere((r) => r.rec.name == 'Server 1') : m.view[0]);
       await t.pump();
       await t.pump();
       return (s, ui);

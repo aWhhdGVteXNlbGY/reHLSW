@@ -432,7 +432,7 @@ class DetailsController extends ChangeNotifier with WidgetsBindingObserver {
         }
       }
       if (info != null || queries) {
-        model.touched();
+        model.rowTouched(r);
       }
     } on Object {
       if (_disposed || gen != _refreshGen || !identical(r, row)) {
@@ -493,7 +493,7 @@ class DetailsController extends ChangeNotifier with WidgetsBindingObserver {
         r.silent(at: model.now(), mono: model.mono());
       }
     }
-    model.touched();
+    model.rowTouched(r);
     _notify();
   }
 
@@ -1006,7 +1006,7 @@ class _BodyState extends State<DetailsBody> {
             if (await copyText(r.address) && mounted) {
               model
                 ..note = 'Copied ${r.address}'
-                ..touched();
+                ..noteOnly();
             }
           },
         ),
@@ -1427,7 +1427,6 @@ class _BodyState extends State<DetailsBody> {
         final cvarsMin = (m.sizeBandCvarsMin * ls).roundToDouble();
         final mapPreviewMin = lx(200);
         final mapPreviewDesign = lx(212);
-        final mapPreviewMax = lx(256);
         final previewGame = (d != null && d.key.isNotEmpty) ? d.key : f.game;
         final mapSupported = hostHasGames && _ui.mapPreviewPanel && f.map.isNotEmpty && MapPreviewLoader.supportsGame(previewGame);
         final previewImg = mapSupported ? _previewImage : null;
@@ -1448,7 +1447,6 @@ class _BodyState extends State<DetailsBody> {
                 cvarsMin: cvarsMin,
                 mapPreviewMin: mapPreviewMin,
                 mapPreviewDesign: mapPreviewDesign,
-                mapPreviewMax: mapPreviewMax,
                 infoMax: bandGraphWidth(double.infinity),
               )
             : null;
@@ -1467,7 +1465,6 @@ class _BodyState extends State<DetailsBody> {
           cvarsMin: cvarsMin,
           mapPreviewMin: mapPreviewMin,
           mapPreviewDesign: mapPreviewDesign,
-          mapPreviewMax: mapPreviewMax,
           // not wider than its graph (06 S10, 360 at most) unless dragged; no empty gap beside it
           infoMax: bandGraphWidth(double.infinity),
         );
@@ -1528,12 +1525,7 @@ class _BodyState extends State<DetailsBody> {
         );
         final mapInfo = wantMapSlot && cols.mapPreview > 2 && isL4d2GameName(previewGame) ? l4d2MapInfo(f.map) : null;
         final mapInnerW = math.max(0.0, cols.mapPreview - 2);
-        final mapWellH = wantMapSlot && cols.mapPreview > 2
-            ? math.min(
-                tableH,
-                MapPreviewPanel.idealCardHeight(context, innerWidth: mapInnerW, hasInfo: mapInfo != null),
-              )
-            : 0.0;
+        final mapWellH = wantMapSlot && cols.mapPreview > 2 ? tableH : 0.0;
         final infoBottom = widget.onJoin == null ? m.px(4) : m.px(4) + actionsH;
         final rawInfoH = math.max(0.0, box.maxHeight - m.px(34) - infoBottom);
         // the name, then graph and Ping line where the row is pinged

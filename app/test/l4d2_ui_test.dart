@@ -101,7 +101,14 @@ void main() {
       expect(wide.players, greaterThanOrEqualTo(200));
       expect(wide.cvars, greaterThanOrEqualTo(180));
       expect(wide.cvars, lessThan(bandColumns(990, players: true, cvars: true).cvars));
+      expect((wide.players - wide.cvars).abs(), lessThanOrEqualTo(2));
+      expect((wide.players - wide.mapPreview).abs(), lessThanOrEqualTo(2));
       expect(wide.info + wide.players + wide.cvars + wide.mapPreview + 54, closeTo(990, 0.5));
+
+      final veryWide = bandColumns(1400, players: true, cvars: true, mapPreview: true);
+      expect((veryWide.players - veryWide.cvars).abs(), lessThanOrEqualTo(2));
+      expect((veryWide.players - veryWide.mapPreview).abs(), lessThanOrEqualTo(2));
+      expect(veryWide.mapPreview, greaterThan(300));
 
       final narrow = bandColumns(780, players: true, cvars: true, mapPreview: true);
       final baseline = bandColumns(780, players: true, cvars: true, mapPreview: false);
@@ -325,12 +332,19 @@ void main() {
     m.select(m.view.firstWhere((r) => r.rec.map == 'c2m1_highway'));
     final uiSettings = UiSettings(m.settings)..setInfo(true)..setFilters(false);
 
-    // Wide desktop window: Map preview panel renders with campaign title and image.
+    // Wide desktop window: Map preview panel renders with campaign title, image, and bottom aligned with Players/Cvars.
     await pumpApp(t, m, ui: uiSettings, size: const Size(1280, 760));
     await t.pump();
     await t.pump();
     expect(find.byKey(const ValueKey<String>('details:map-preview')), findsOneWidget);
     expect(find.byKey(const ValueKey<String>('details:map-preview-image')), findsOneWidget);
+    final playersRect = t.getRect(find.byKey(const ValueKey<String>('table:players')));
+    final cvarsRect = t.getRect(find.byKey(const ValueKey<String>('table:cvars')));
+    final mapRect = t.getRect(find.byKey(const ValueKey<String>('details:map-preview')));
+    expect(mapRect.bottom, closeTo(playersRect.bottom, 0.5));
+    expect(mapRect.bottom, closeTo(cvarsRect.bottom, 0.5));
+    expect((mapRect.width - playersRect.width).abs(), lessThanOrEqualTo(14));
+    expect((mapRect.width - cvarsRect.width).abs(), lessThanOrEqualTo(14));
     expect(
       find.descendant(
         of: find.byKey(const ValueKey<String>('details:map-preview-title')),

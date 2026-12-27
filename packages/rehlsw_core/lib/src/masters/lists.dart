@@ -10,6 +10,7 @@ import '../common/ip.dart' show isOwnNetwork, parseIPv6;
 import '../common/json_bounded.dart';
 import '../common/text.dart';
 import '../query/doom_wads.dart';
+import '../query/hll.dart';
 import '../query/l4d2.dart';
 import '../query/record.dart';
 import 'quake_masters.dart' show goldSrcEngineApps;
@@ -256,17 +257,21 @@ ServerRecord? steamRow(GameDef d, Object? e, String goldVersion) {
   final app = _n(e, 'appid');
   final gold = d.family == 'goldsrc' && (app == 0 || goldSrcEngineApps.contains(app)) && _goldVerRx.hasMatch(ver);
   final port = gp > 0 ? gp : a.$2;
+  final map = _s(e, 'map', 60);
   final folder = _s(e, 'gamedir', 40);
   final gametype = _s(e, 'gametype', 256);
-  final mode = isL4d2Server(game: d.key, folder: folder, appId: app) && gametype.isNotEmpty
+  var mode = isL4d2Server(game: d.key, folder: folder, appId: app) && gametype.isNotEmpty
       ? l4d2ModeFromKeywords(gametype)
       : '';
+  if (mode.isEmpty && map.isNotEmpty && isHllServer(d.key, gamedir: folder, appId: app)) {
+    mode = hllModeFromMap(map);
+  }
   return ServerRecord(
     name: e['name'] is String ? TextSafe.cleanName(e['name'] as String, 100) : '',
     game: d.name,
     players: _n(e, 'players'),
     max: _n(e, 'max_players'),
-    map: _s(e, 'map', 60),
+    map: map,
     pingMs: 0,
     host: a.$1,
     port: port,

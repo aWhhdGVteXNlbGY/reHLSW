@@ -39,7 +39,7 @@ void main() {
     await tester.tap(find.byKey(const ValueKey<String>('game:$q3')));
     await tester.pump();
     await tester.pump();
-    expect(find.text('Server 0'), findsOneWidget);
+    expect(find.text('Server 4'), findsOneWidget);
     expect(find.text('20'), findsWidgets);
     final line = tester.widget<Text>(find.byKey(const ValueKey<String>('count-line')));
     expect(line.textSpan!.toPlainText(), startsWith('20 servers ('));
@@ -102,7 +102,7 @@ void main() {
         expect(v, v.roundToDouble());
       }
       // the server names fit their rows: the paragraph is never taller than the row
-      final name = find.text('Server 0');
+      final name = find.text('Server 4');
       expect(tester.getSize(name).height, lessThanOrEqualTo(mt.rowList));
       expect(tester.getSize(name).height, greaterThanOrEqualTo(t.body.fontSize!));
       await tester.pumpWidget(const SizedBox());

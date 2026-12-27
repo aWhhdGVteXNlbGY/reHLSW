@@ -184,7 +184,7 @@ class _ServersWindowState extends State<ServersWindow> with WidgetsBindingObserv
     },
     onAdminAlert: (msg) {
       _m.note = 'Admin alert from ${msg.sender}: ${msg.text}';
-      _m.rowsTouched();
+      _m.noteOnly(notify: false);
     },
   );
   late final DeepLinkGate _gate = DeepLinkGate(
@@ -665,7 +665,7 @@ class _ServersWindowState extends State<ServersWindow> with WidgetsBindingObserv
     RconController.setTrafficPaused(_m.isTrafficPaused);
     _details.follow(false);
     _m.note = 'Minimized (no traffic).';
-    _m.rowsTouched();
+    _m.noteOnly(notify: false);
     unawaited(NativeWindow.of(context).minimize());
   }
 
@@ -698,7 +698,7 @@ class _ServersWindowState extends State<ServersWindow> with WidgetsBindingObserv
   Future<void> _copyNoted(String text, String note) async {
     if (await copyText(text) && mounted) {
       _m.note = note;
-      _m.touched();
+      _m.noteOnly();
     }
   }
 
@@ -1481,7 +1481,7 @@ class _ServersWindowState extends State<ServersWindow> with WidgetsBindingObserv
       // 07 J16a: never nothing without a word
       _m.note = 'Choose a server first.';
       // the footer alone: a whole rebuild would take the keyboard focus off the Connect button
-      _m.rowsTouched();
+      _m.noteOnly(notify: false);
       return;
     }
     unawaited(_join.connect(row));
@@ -2554,7 +2554,7 @@ class _ServersWindowState extends State<ServersWindow> with WidgetsBindingObserv
                   } else {
                     // as Connect (07 J16a): never nothing without a word
                     _m.note = 'Choose a server first.';
-                    _m.rowsTouched();
+                    _m.noteOnly(notify: false);
                   }
                 },
                 onDelete: del == null

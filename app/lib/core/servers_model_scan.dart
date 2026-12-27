@@ -947,6 +947,21 @@ mixin _ServersModelScan on _ServersModelBase {
   static const Duration _quickRefreshFlushEvery = Duration(milliseconds: 150);
   static const Duration _viewportFlushEvery = Duration(milliseconds: 130);
 
+  /// True when an in-place row update changed the active sort column's key.
+  bool _sortKeyChanged(ServerRow before, ServerRow after) => switch (sortColumn) {
+    'players' => before.slots.$1 != after.slots.$1 || before.ping != after.ping || before.online != after.online,
+    'latency' => before.ping != after.ping || before.online != after.online,
+    'servers' => before.plainFold != after.plainFold,
+    'map' => before.mapFold != after.mapFold,
+    'mode' => before.modeFold != after.modeFold,
+    'version' => before.versionFold != after.versionFold,
+    'game' => before.gameLower != after.gameLower || before.folderLower != after.folderLower,
+    'anticheat' => before.antiCheatFold != after.antiCheatFold,
+    'addons' => before.addonsFold != after.addonsFold,
+    'limits' => before.limitsFold != after.limitsFold,
+    _ => false,
+  };
+
   /// Quick refresh (L26): the listed servers again, at most 5000; on Lists and History every entry.
   @override
   Future<void> quickRefresh({bool auto = false}) async {
@@ -965,17 +980,23 @@ mixin _ServersModelScan on _ServersModelBase {
         ..scanning = true
         ..status = 'Asking ${counted(rows.length, 'server')}';
       _changed();
+      var lanSortDirty = false;
       try {
         for (var i = 0; i < rows.length; i += lanRepingParallel) {
           if (cancelled()) {
             return;
           }
           final chunk = rows.skip(i).take(lanRepingParallel).toList();
+          final beforeRows = <ServerRow>[for (final r in chunk) r.row];
           await Future.wait(chunk.map((r) => _askEntry(r, cancelled: cancelled)));
           if (cancelled()) {
             return;
           }
-          for (final r in chunk) {
+          for (var k = 0; k < chunk.length; k++) {
+            final r = chunk[k];
+            if (!lanSortDirty && _sortKeyChanged(beforeRows[k], r.row)) {
+              lanSortDirty = true;
+            }
             _syncRowVisibleStats(r);
           }
           rowsTick.value++;
@@ -988,7 +1009,14 @@ mixin _ServersModelScan on _ServersModelBase {
           lan
             ..scanning = false
             ..status = '';
-          _changed();
+          if (lanSortDirty) {
+            _orderDirty = true;
+          }
+          _versions = null;
+          _modes = null;
+          _geoCountries = null;
+          _changed(view: false);
+          rowsTick.value++;
         }
       }
       return;
@@ -1118,6 +1146,8 @@ mixin _ServersModelScan on _ServersModelBase {
     final answeredRows = Set<ListRow>.identity();
     Timer? flushTimer;
     var flushDirty = false;
+    var sortDirty = false;
+    var fakeFlipped = false;
 
     void flushNow() {
       flushTimer?.cancel();
@@ -1145,7 +1175,11 @@ mixin _ServersModelScan on _ServersModelBase {
         return;
       }
       for (final r in matched) {
+        final beforeRow = r.row;
         r.answer(shaped, at: at, mono: monoAt);
+        if (!sortDirty && _sortKeyChanged(beforeRow, r.row)) {
+          sortDirty = true;
+        }
         answeredRows.add(r);
         _syncRowVisibleStats(r);
         if (r.rec.invite.isEmpty) {
@@ -1188,6 +1222,7 @@ mixin _ServersModelScan on _ServersModelBase {
           if (answeredRows.contains(r)) {
             continue;
           }
+          final beforeRow = r.row;
           final f = byGame[r.key] ?? byQ[r.query];
           if (f != null) {
             r.answer(f.game == d.name ? f : f.copyWith(game: d.name), at: at, mono: monoAt);
@@ -1202,9 +1237,19 @@ mixin _ServersModelScan on _ServersModelBase {
             r.silent(at: at, mono: monoAt);
             _syncRowVisibleStats(r);
           }
+          if (!sortDirty && _sortKeyChanged(beforeRow, r.row)) {
+            sortDirty = true;
+          }
         }
       }
+      final fakeBefore = List<bool>.generate(g.rows.length, (i) => g.rows[i].fake != null, growable: false);
       judgeRows(g.rows, d.name, mirrors, bans: net.bans, gameKey: d.key, family: d.family);
+      for (var i = 0; i < g.rows.length; i++) {
+        if ((g.rows[i].fake != null) != fakeBefore[i]) {
+          fakeFlipped = true;
+          break;
+        }
+      }
       g.bump();
       g.at = now();
       saveCache();
@@ -1226,7 +1271,18 @@ mixin _ServersModelScan on _ServersModelBase {
         g
           ..scanning = false
           ..status = '';
-        _changed();
+        if (fakeFlipped && hideFake) {
+          _changed();
+        } else {
+          if (sortDirty) {
+            _orderDirty = true;
+          }
+          _versions = null;
+          _modes = null;
+          _geoCountries = null;
+          _changed(view: false);
+          rowsTick.value++;
+        }
       }
     }
   }
@@ -1389,7 +1445,11 @@ mixin _ServersModelScan on _ServersModelBase {
       if (r == null) {
         return;
       }
+      final beforeRow = r.row;
       r.answer(f.game == d.name ? f : f.copyWith(game: d.name), at: at, mono: monoAt);
+      if (!_orderDirty && _sortKeyChanged(beforeRow, r.row)) {
+        _orderDirty = true;
+      }
       answeredRows.add(r);
       _syncRowVisibleStats(r);
       if (r.rec.invite.isEmpty) {
@@ -1428,7 +1488,11 @@ mixin _ServersModelScan on _ServersModelBase {
         final ep = Endpoint(f.host, f.queryPort > 0 ? f.queryPort : f.port);
         final r = byGameRow[rowKey(f.host, f.port)] ?? byQuery[ep];
         if (r != null && !answeredRows.contains(r)) {
+          final beforeRow = r.row;
           r.answer(f.game == d.name ? f : f.copyWith(game: d.name), at: at, mono: monoAt);
+          if (!_orderDirty && _sortKeyChanged(beforeRow, r.row)) {
+            _orderDirty = true;
+          }
           answeredRows.add(r);
           _syncRowVisibleStats(r);
           if (r.rec.invite.isEmpty) {
@@ -1442,7 +1506,11 @@ mixin _ServersModelScan on _ServersModelBase {
       }
       for (final r in selected) {
         if (!answeredRows.contains(r)) {
+          final beforeRow = r.row;
           r.silent(at: at, mono: monoAt);
+          if (!_orderDirty && _sortKeyChanged(beforeRow, r.row)) {
+            _orderDirty = true;
+          }
           _syncRowVisibleStats(r);
           anyUpdated = true;
           flushDirty = true;

@@ -8,6 +8,7 @@ import '../catalog/game_def.dart';
 import '../catalog/rules.dart';
 import 'arma3.dart';
 import 'desc_mode.dart';
+import 'hll.dart';
 import 'l4d2.dart';
 import '../common/bytes.dart';
 import '../common/bzip2.dart';
@@ -145,6 +146,9 @@ ServerRecord? parseSourceInfo(GameDef d, Uint8List r, Endpoint from, int pingMs)
   var mode = d.match != null ? Rules.modeFrom(d.match, raw) ?? '' : '';
   if (mode.isEmpty && keywords.isNotEmpty && isL4d2Server(game: d.key, folder: folder, appId: real)) {
     mode = l4d2ModeFromKeywords(keywords);
+  }
+  if (mode.isEmpty && map.isNotEmpty && isHllServer(d.key, gamedir: folder, appId: real)) {
+    mode = hllModeFromMap(map);
   }
   return ServerRecord(
     name: name,
@@ -673,11 +677,15 @@ class GoldsrcFamily extends QueryFamily {
       port = gp;
       queryPort = f.port;
     }
+    var mode = descMode(env.catalog, d, f); // rule 18a
+    if (mode.isEmpty && f.map.isNotEmpty && isHllServer(d.key, gamedir: f.folder, appId: f.appId)) {
+      mode = hllModeFromMap(f.map);
+    }
     return f.copyWith(
       port: port,
       queryPort: queryPort,
       version: ver,
-      mode: descMode(env.catalog, d, f), // rule 18a
+      mode: mode,
     );
   }
 
@@ -812,7 +820,15 @@ class GoldsrcFamily extends QueryFamily {
       }
     }
     // rule 18a: the detail shows the mode of the list
-    if (res.info != null) res.info = res.info!.copyWith(mode: descMode(c.env.catalog, d, res.info!));
+    if (res.info != null) {
+      var mode = descMode(c.env.catalog, d, res.info!);
+      if (mode.isEmpty &&
+          res.info!.map.isNotEmpty &&
+          isHllServer(d.key, gamedir: res.info!.folder, appId: res.info!.appId)) {
+        mode = hllModeFromMap(res.info!.map);
+      }
+      res.info = res.info!.copyWith(mode: mode);
+    }
   }
 
   @override

@@ -19,6 +19,7 @@ import '../masters/https_masters.dart'
         wardogsRegionKeyOf,
         wardogsTierOf;
 import '../query/goldsrc.dart' show stripRehldsWonVersion;
+import '../query/hll.dart';
 import '../query/l4d2.dart';
 import '../query/q3.dart';
 import '../query/record.dart';
@@ -226,6 +227,9 @@ class ServerRow {
   /// True when this row represents a Left 4 Dead 2 server.
   bool get isL4d2Row => isL4d2Server(game: game, folder: folder);
 
+  /// True when this row represents a Hell Let Loose server.
+  bool get isHllRow => isHllServer(game, gamedir: folder);
+
   /// Formatted WARDOGS region label (`EU Central`, `NA East`, ...) or empty.
   String get effectiveWardogsRegion {
     if (region.isNotEmpty) return formatWardogsRegion(region);
@@ -327,21 +331,32 @@ class ServerRow {
   late final String searchHaystack = title.isEmpty ? plainLower : '$plainLower ${Q3Text.plain(title).toLowerCase()}';
   late final String mapLower = map.toLowerCase();
 
-  /// User-facing map name (`Dark Carnival 1/5` for official L4D2 chapters, raw [map] otherwise).
-  late final String displayMap = isL4d2Row ? (l4d2MapLabel(map) ?? map) : map;
+  /// User-facing map name (`Dark Carnival 1/5` for L4D2, `Lake Balaton (Dawn)` for HLL, raw [map] otherwise).
+  late final String displayMap = isL4d2Row
+      ? (l4d2MapLabel(map) ?? map)
+      : (isHllRow ? (hllMapLabel(map) ?? map) : map);
 
-  /// Lowercase map search text covering both raw BSP name and user-facing campaign/chapter label.
+  /// Lowercase map search text covering both raw map code and user-facing label.
   late final String mapSearchHaystack = _computeMapSearchHaystack();
 
   String _computeMapSearchHaystack() {
-    if (!isL4d2Row) return mapLower;
-    final info = l4d2MapInfo(map);
-    if (info == null) return mapLower;
-    final labelLower = info.label.toLowerCase();
-    final titleLower = info.chapterTitle.toLowerCase();
-    final extra = 'chapter ${info.chapter} ch${info.chapter}${info.chapter == info.total ? ' finale' : ''}';
-    if (mapLower.contains(titleLower)) return '$mapLower $labelLower $extra';
-    return '$mapLower $labelLower $titleLower $extra';
+    if (isL4d2Row) {
+      final info = l4d2MapInfo(map);
+      if (info == null) return mapLower;
+      final labelLower = info.label.toLowerCase();
+      final titleLower = info.chapterTitle.toLowerCase();
+      final extra = 'chapter ${info.chapter} ch${info.chapter}${info.chapter == info.total ? ' finale' : ''}';
+      if (mapLower.contains(titleLower)) return '$mapLower $labelLower $extra';
+      return '$mapLower $labelLower $titleLower $extra';
+    }
+    if (isHllRow) {
+      final info = hllMapInfo(map);
+      if (info == null) return mapLower;
+      final labelLower = info.label.toLowerCase();
+      final modeLower = info.mode.toLowerCase();
+      return modeLower.isNotEmpty ? '$mapLower $labelLower $modeLower' : '$mapLower $labelLower';
+    }
+    return mapLower;
   }
 
   late final String modeTrimLower = mode.trim().toLowerCase();
@@ -1216,38 +1231,59 @@ List<T> _sortLatency<T>(List<T> items, ServerRow Function(T) rowOf, bool asc) {
   return List<T>.generate(n, (i) => items[outIdx[i]]);
 }
 
-/// O(N) counting sort for players (0..255) with exact tie preservation and fallback outside range.
+/// Latency-ascending tie-breaker matching [_sortLatency]'s ping rank:
+/// valid ping >= 0 ascending, then silent (!online), then pending (online && ping < 0).
+@pragma('vm:prefer-inline')
+int _comparePingAsc(ServerRow a, ServerRow b) {
+  final pa = a.ping, pb = b.ping;
+  final ra = pa >= 0 ? 0 : (a.online ? 2 : 1);
+  final rb = pb >= 0 ? 0 : (b.online ? 2 : 1);
+  if (ra != rb) return ra - rb;
+  if (ra == 0 && pa != pb) return pa - pb;
+  return 0;
+}
+
+/// O(N) counting sort for players (0..255) with latency-ascending and arrival tie-breakers.
 List<T> _sortPlayers<T>(List<T> items, ServerRow Function(T) rowOf, bool asc) {
   const int maxFastPlayers = 255;
   final n = items.length;
   final no = Float64List(n);
   final k = Float64List(n);
+  final pingRank = Uint8List(n);
+  final ping = Float64List(n);
   final counts = Int32List(maxFastPlayers + 1);
-  var noOrdered = true;
-  var prevNo = _noFirst;
   var anyOutside = false;
   for (var i = 0; i < n; i++) {
     final r = rowOf(items[i]);
     final v = r.slots.$1;
-    final rn = r.no;
-    no[i] = rn.toDouble();
-    if (rn < prevNo) noOrdered = false;
-    prevNo = rn;
+    final p = r.ping;
+    no[i] = r.no.toDouble();
     k[i] = v.toDouble();
+    ping[i] = p.toDouble();
+    pingRank[i] = p >= 0 ? 0 : (r.online ? 2 : 1);
     if (v >= 0 && v <= maxFastPlayers) {
       counts[v]++;
     } else {
       anyOutside = true;
     }
   }
+  int cmpTie(int i, int j) {
+    final rk = pingRank[i] - pingRank[j];
+    if (rk != 0) return rk;
+    if (pingRank[i] == 0) {
+      final pv = _cmp(ping[i], ping[j]);
+      if (pv != 0) return pv;
+    }
+    final t = _cmp(no[i], no[j]);
+    return t != 0 ? t : i - j;
+  }
+
   if (anyOutside) {
     final sign = asc ? 1 : -1;
     final idx = List<int>.generate(n, (i) => i, growable: false);
     idx.sort((i, j) {
       final v = _cmp(k[i], k[j]) * sign;
-      if (v != 0) return v;
-      final t = _cmp(no[i], no[j]);
-      return t != 0 ? t : i - j;
+      return v != 0 ? v : cmpTie(i, j);
     });
     return List<T>.generate(n, (i) => items[idx[i]]);
   }
@@ -1269,12 +1305,23 @@ List<T> _sortPlayers<T>(List<T> items, ServerRow Function(T) rowOf, bool asc) {
   for (var i = 0; i < n; i++) {
     outIdx[cur[k[i].toInt()]++] = i;
   }
-  if (!noOrdered) {
-    for (var v = 0; v <= maxFastPlayers; v++) {
-      final cnt = counts[v];
-      if (cnt > 1) {
-        final start = offsets[v];
-        _sortIntRangeByNo(outIdx, start, start + cnt, no);
+  for (var v = 0; v <= maxFastPlayers; v++) {
+    final cnt = counts[v];
+    if (cnt > 1) {
+      final start = offsets[v];
+      final end = start + cnt;
+      var ordered = true;
+      for (var i = start + 1; i < end; i++) {
+        if (cmpTie(outIdx[i - 1], outIdx[i]) > 0) {
+          ordered = false;
+          break;
+        }
+      }
+      if (!ordered) {
+        final slice = List<int>.generate(cnt, (i) => outIdx[start + i], growable: false)..sort(cmpTie);
+        for (var i = 0; i < cnt; i++) {
+          outIdx[start + i] = slice[i];
+        }
       }
     }
   }
@@ -1588,7 +1635,9 @@ int Function(ServerRow a, ServerRow b) rowComparator(
     case 'players':
       return (a, b) {
         final v = a.slots.$1.compareTo(b.slots.$1) * sign;
-        return v != 0 ? v : a.no.compareTo(b.no);
+        if (v != 0) return v;
+        final pv = _comparePingAsc(a, b);
+        return pv != 0 ? pv : a.no.compareTo(b.no);
       };
     case 'ip':
       return (a, b) {
@@ -1708,7 +1757,8 @@ int compareRows(
       final rb = pb >= 0 ? 0 : (b.online ? 2 : 1);
       v = ra != rb ? ra - rb : (ra == 0 ? (pa - pb) * sign : 0);
     case 'players':
-      v = a.slots.$1.compareTo(b.slots.$1) * sign;
+      final pv = a.slots.$1.compareTo(b.slots.$1) * sign;
+      v = pv != 0 ? pv : _comparePingAsc(a, b);
     case 'ip':
       final ipCmp = a.ipSortKey.compareTo(b.ipSortKey) * sign;
       v = ipCmp != 0

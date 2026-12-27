@@ -99,6 +99,7 @@ export 'src/query/goldsrc.dart'
         reassemble,
         rehldsWonShortVersion,
         stripRehldsWonVersion;
+export 'src/query/hll.dart';
 export 'src/query/l4d2.dart';
 export 'src/query/rehldswon.dart';
 export 'src/query/loopback_net.dart';

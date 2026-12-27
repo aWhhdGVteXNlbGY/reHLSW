@@ -30,11 +30,11 @@ void main() {
     // the source list is there, 10 answers came, the pass still runs
     expect(m.view.length, 20);
     expect(find.text('...'), findsWidgets);
-    expect(find.text('Server 0'), findsOneWidget);
+    expect(find.text('Server 4'), findsOneWidget);
     expect(find.textContaining('Scanning: 10 of 20 servers'), findsOneWidget);
     expect(find.byKey(const ValueKey<String>('scan-progress')), findsOneWidget);
-    // latency sort: answered first, pending last
-    expect(m.view.first.rec.name, 'Server 0');
+    // players desc + latency asc default sort: highest-player answered first, pending last
+    expect(m.view.first.rec.name, 'Server 4');
     expect(m.view.last.pending, isTrue);
     net.hold!.complete();
     await t.pump(const Duration(milliseconds: 300));
@@ -67,7 +67,7 @@ void main() {
     await pumpApp(t, m);
     m.chooseGame(q3);
     await t.pump(const Duration(milliseconds: 300));
-    final pick = m.view.firstWhere((r) => r.rec.name == 'Server 3');
+    final pick = m.view[2];
     m.select(pick);
     await t.pump();
     final row = find.byKey(ValueKey<String>('row:${pick.key}'));

@@ -74,7 +74,7 @@ void main() {
     await t.pump();
     expect(find.text('Filter ändern'), findsWidgets);
     expect(find.text('Change filters'), findsNothing);
-    await t.tap(find.text('Server 0'), buttons: kSecondaryButton);
+    await t.tap(find.text('Server 4'), buttons: kSecondaryButton);
     await t.pumpAndSettle();
     expect(find.text('Mit anderem Client verbinden...'), findsOneWidget);
     expect(find.text('Serverinfo...'), findsOneWidget);

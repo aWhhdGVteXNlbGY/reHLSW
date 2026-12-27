@@ -356,12 +356,12 @@ void main() {
     );
     final m = model(net: net);
 
-    // Other games keep Latency ascending as default
+    // Other games default to Players descending
     m.chooseGame(q3);
     await pumpEventQueue();
     expect(m.isWardogsGame, isFalse);
-    expect(m.sortColumn, 'latency');
-    expect(m.sortAsc, isTrue);
+    expect(m.sortColumn, 'players');
+    expect(m.sortAsc, isFalse);
 
     // Switching to WARDOGS uses Country/Region (`country`) ascending with populated servers first within each region
     m.chooseGame(wd.name);
@@ -393,12 +393,12 @@ void main() {
     ]);
 
     // Manual sort override for WARDOGS stays isolated from other games
-    m.sortBy('players');
-    expect(m.sortColumn, 'players');
+    m.sortBy('latency');
+    expect(m.sortColumn, 'latency');
     m.chooseGame(q3);
     await pumpEventQueue();
-    expect(m.sortColumn, 'latency');
-    expect(m.sortAsc, isTrue);
+    expect(m.sortColumn, 'players');
+    expect(m.sortAsc, isFalse);
   });
 
   test('WARDOGS sorts server names naturally within equal region and players and in name column', () async {

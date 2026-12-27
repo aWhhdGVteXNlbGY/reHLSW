@@ -33,7 +33,7 @@ void main() {
       final chosen = m.view[ctl.firstRow + 2];
       await t.tap(key('row:${chosen.key}'), warnIfMissed: false);
       await t.pump();
-      await sort('Players');
+      await sort('Latency');
       expect(m.view.indexOf(m.selected!) - ctl.firstRow, 2, reason: 'the chosen row keeps its place on screen');
       expect(key('row:${chosen.key}'), findsOneWidget);
       expect(m.scroll[m.tab], ctl.firstRow, reason: '05 L25d: the place after the sort is the kept one');
@@ -44,7 +44,7 @@ void main() {
         await wheel(t, find.byType(ServerList), at > 60 ? -100 : 100);
       }
       expect(key('row:${chosen.key}'), findsNothing, reason: 'the wheel moved it out of sight');
-      await sort('Latency');
+      await sort('Players');
       expect(key('row:${chosen.key}'), findsOneWidget, reason: 'a sort shows the chosen row again');
       expect(m.scroll[m.tab], ctl.firstRow);
 

@@ -2,6 +2,7 @@
 library;
 
 import '../masters/lists.dart' show unmap, v4Bytes;
+import 'hll.dart';
 
 /// Official Left 4 Dead 2 campaign chapter entry.
 class L4d2MapInfo {
@@ -608,17 +609,23 @@ L4d2MapInfo? l4d2MapInfo(String map) {
 /// User-facing campaign + chapter label (e.g. `Dark Carnival 1/5`), or null if unknown.
 String? l4d2MapLabel(String map) => l4d2MapInfo(map)?.label;
 
-/// Display map name for list columns: `Dark Carnival 1/5` for official L4D2 chapters, raw [map] otherwise.
+/// Display map name for list columns: human-readable labels for L4D2 and Hell Let Loose, raw [map] otherwise.
 String displayMapName(String game, String map) {
-  if (map.isEmpty || !isL4d2GameName(game)) return map;
-  return l4d2MapLabel(map) ?? map;
+  if (map.isEmpty) return map;
+  if (isL4d2GameName(game)) return l4d2MapLabel(map) ?? map;
+  if (isHllGameName(game)) return hllMapLabel(map) ?? map;
+  return map;
 }
 
-/// Detail view map name: `Dark Carnival 1/5 (c2m1_highway)` for official L4D2 chapters, raw [map] otherwise.
+/// Detail view map name: readable label with raw code for L4D2 and Hell Let Loose, raw [map] otherwise.
 String detailMapName(String game, String map) {
-  if (map.isEmpty || !isL4d2GameName(game)) return map;
-  final label = l4d2MapLabel(map);
-  return label == null ? map : '$label ($map)';
+  if (map.isEmpty) return map;
+  if (isL4d2GameName(game)) {
+    final label = l4d2MapLabel(map);
+    return label == null ? map : '$label ($map)';
+  }
+  if (isHllGameName(game)) return hllDetailMapName(map);
+  return map;
 }
 
 /// Ordered candidate VTF basenames (under `materials/vgui/maps/*.vtf`, without `.vtf`) for an L4D2 [map].

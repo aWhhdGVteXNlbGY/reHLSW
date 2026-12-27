@@ -155,7 +155,7 @@ void main() {
     m.chooseGame(q3);
     await pumpEventQueue();
     m.setFilters(name: 'server 1', latency: 100);
-    expect(m.view.map((r) => r.rec.name), ['Server 1', 'Server 10', 'Server 11']);
+    expect(m.view.map((r) => r.rec.name), ['Server 1', 'Server 11', 'Server 10']);
     m.setFilters(name: '', latency: 0, hasPlayers: true);
     expect(m.view.every((r) => r.rec.players > 0), isTrue);
     m.setFilters(map: 'x', mode: 'CTF', version: '1.32c', hasPlayers: false);
@@ -168,6 +168,7 @@ void main() {
     final m = model(net: net);
     m.chooseGame(q3);
     await pumpEventQueue();
+    m.sortBy('latency');
     expect(m.view.map((r) => r.rec.name), ['c', 'a', 'b']);
     m.sortBy('latency');
     expect(m.view.map((r) => r.rec.name), ['a', 'c', 'b']);

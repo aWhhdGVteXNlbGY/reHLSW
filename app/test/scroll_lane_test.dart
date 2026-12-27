@@ -19,7 +19,7 @@ const String longName = 'A very long server name that goes on and on [EU] 128 ti
 
 FakeNet manyNet({int players = 0}) => FakeNet(
   internet: {
-    q3: [for (var i = 0; i < 200; i++) rec(i == 0 ? longName : 'Server $i', '9.9.$i.1', 27960, players: i % 5, ping: 20 + i)],
+    q3: [for (var i = 0; i < 200; i++) rec(i == 0 ? longName : 'Server $i', '9.9.$i.1', 27960, players: i == 0 ? 16 : i % 5, ping: 20 + i)],
   },
   answers: {'9.9.0.1:27960': rec(longName, '9.9.0.1', 27960, ping: 20)},
 )..players = players;

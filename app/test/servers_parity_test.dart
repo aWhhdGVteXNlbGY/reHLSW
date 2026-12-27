@@ -832,8 +832,9 @@ void main() {
       final (m, _, _) = await pumpSkin(t, skin, net: _manyNet(200), size: const Size(1280, 720));
       await t.pump(const Duration(milliseconds: 200));
       final list = ServerListController.last!;
+      final picked = m.view[34];
       list.scrollTo(30);
-      m.select(m.view[34]);
+      m.select(picked);
       await t.pump();
       final first = list.firstRow;
       final shown = <String>{for (final r in m.view) if (find.byKey(ValueKey<String>('row:${r.key}')).evaluate().isNotEmpty) r.key};
@@ -847,10 +848,10 @@ void main() {
       await t.pump(const Duration(milliseconds: 150));
       await t.pump();
       expect(ResizeWatch.instance.active.value, isFalse);
-      expect(m.selected?.rec.name, 'Server 34', reason: skin);
+      expect(m.selected?.rec.name, picked.rec.name, reason: skin);
       expect(list.firstRow, first, reason: '$skin: the list keeps its place');
       // a change of the rows during a drag shows at once
-      final gone = m.view[34].key;
+      final gone = picked.key;
       t.view.physicalSize = const Size(1300, 900);
       await t.pump(const Duration(milliseconds: 16));
       m.setFilters(name: 'Server 19');

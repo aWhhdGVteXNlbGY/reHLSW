@@ -129,7 +129,7 @@ void main() {
     net.requeryHold = Completer<List<ServerRecord>>();
     final run = m.quickRefresh();
     expect(seenStatus, 'Asking 2 servers');
-    expect(net.lastEndpoints, const <Endpoint>[Endpoint('198.51.100.1', 27960), Endpoint('198.51.100.2', 27960)]);
+    expect(net.lastEndpoints, const <Endpoint>[Endpoint('198.51.100.2', 27960), Endpoint('198.51.100.1', 27960)]);
     net.requeryHold!.complete(<ServerRecord>[answers['198.51.100.1:27960']!, answers['198.51.100.2:27960']!]);
     await run;
     m.removeListener(watchStatus);

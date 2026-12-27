@@ -607,7 +607,7 @@ void main() {
       expect(m.visiblePlayerCount, 10);
 
       // In-place rowTouched updates cached player count.
-      final first = m.view.first;
+      final first = m.view.firstWhere((r) => r.rec.name == 'Alpha Server');
       first.answer(first.rec.copyWith(players: 12), at: m.now(), mono: m.mono());
       m.rowTouched(first);
       expect(m.visiblePlayerCount, 18);

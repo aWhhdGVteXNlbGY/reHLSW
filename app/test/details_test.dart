@@ -90,7 +90,7 @@ void main() {
     expect(ui.filters, isTrue);
     expect(find.byType(DetailsBand), findsOneWidget);
     expect(find.byKey(const ValueKey<String>('info-tab')), findsNothing);
-    await tester.tap(find.text('Server 2'));
+    await tester.tap(find.text('Server 4'));
     await tester.pump();
     await tester.pump();
     expect(find.text('Limits'), findsOneWidget);
@@ -550,7 +550,7 @@ void main() {
     m.chooseGame(q3);
     await tester.runAsync(() => Future<void>.delayed(Duration.zero));
     await pumpApp(tester, m, ui: UiSettings(m.settings)..setInfo(true));
-    await tester.tap(find.text('Server 2'));
+    await tester.tap(find.text('Server 4'));
     await tester.pump();
     await tester.pump();
     final table = find.byKey(const ValueKey<String>('table:players'));

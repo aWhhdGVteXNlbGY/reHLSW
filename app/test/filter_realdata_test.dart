@@ -140,7 +140,18 @@ void main() {
                 ? compareNatural(key(v[i - 1]) as String, key(v[i]) as String)
                 : Comparable.compare(key(v[i - 1]), key(v[i]));
             expect(asc ? c <= 0 : c >= 0, isTrue, reason: '$col asc=$asc at $i: ${key(v[i - 1])} / ${key(v[i])}');
-            if (c == 0) expect(v[i - 1].no < v[i].no, isTrue, reason: 'tie order $col asc=$asc at $i');
+            if (c == 0) {
+              if (col == 'players') {
+                final a = v[i - 1].row, b = v[i].row;
+                final ra = a.ping >= 0 ? 0 : (a.online ? 2 : 1);
+                final rb = b.ping >= 0 ? 0 : (b.online ? 2 : 1);
+                final pc = ra != rb ? ra - rb : (ra == 0 ? a.ping - b.ping : 0);
+                expect(pc <= 0, isTrue, reason: 'tie latency players asc=$asc at $i');
+                if (pc == 0) expect(v[i - 1].no < v[i].no, isTrue, reason: 'tie order players asc=$asc at $i');
+              } else {
+                expect(v[i - 1].no < v[i].no, isTrue, reason: 'tie order $col asc=$asc at $i');
+              }
+            }
           }
         }
       }

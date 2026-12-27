@@ -86,7 +86,6 @@ class MapPreviewPanel extends StatelessWidget {
         if (w <= 0 || h <= 0) return const SizedBox.shrink();
         final padX = m.px(8);
         final padY = m.px(6);
-        final idealImgH = (w / 2.0).roundToDouble();
         final titleH = _lineHeightOf(mapInfo != null ? t.bodyBold : t.secondary);
         final subLineH = _lineHeightOf(t.secondary);
         const sepH = 1.0;
@@ -102,9 +101,7 @@ class MapPreviewPanel extends StatelessWidget {
           return wrap(SizedBox(width: w, height: h, child: framed));
         }
 
-        final showChapterTitle = mapInfo != null && h >= idealImgH + fullFooterH;
-        final activeFooterH = showChapterTitle ? fullFooterH : compactFooterH;
-        final useExactTwoToOne = h >= idealImgH + activeFooterH;
+        final showChapterTitle = mapInfo != null && h >= fullFooterH + minImageH;
 
         final footer = Padding(
           padding: EdgeInsets.fromLTRB(padX, padY, padX, padY),
@@ -147,10 +144,7 @@ class MapPreviewPanel extends StatelessWidget {
           Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: <Widget>[
-              if (useExactTwoToOne)
-                SizedBox(width: w, height: idealImgH, child: framed)
-              else
-                Expanded(child: framed),
+              Expanded(child: framed),
               Container(height: sepH, color: c.separator),
               footer,
             ],

@@ -20,7 +20,7 @@ const q3 = 'Quake 3 Arena';
 
 FakeNet _net() {
   final rows = <ServerRecord>[
-    rec('Frag Fest #1', '198.51.100.1', 27960, players: 3, ping: 5),
+    rec('Frag Fest #1', '198.51.100.1', 27960, players: 15, max: 16, ping: 5),
     rec('${'Very long server name with colours ^1red ^2green and more text ' * 3}end', '198.51.100.2', 27960, players: 15, max: 16),
     rec('\u65e5\u672c\u8a9e\u30b5\u30fc\u30d0\u30fc', '198.51.100.3', 27961, players: 0, map: 'q3dm17'),
     rec('Locked', '198.51.100.4', 27960, password: true),

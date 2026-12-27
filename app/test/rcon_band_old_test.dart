@@ -49,7 +49,7 @@ void main() {
       m.chooseGame(q3);
       await t.runAsync(() => Future<void>.delayed(Duration.zero));
       if (select) {
-        m.select(m.view[1]);
+        m.select(m.view.firstWhere((r) => r.rec.name == 'Server 1'));
       }
       final ui = UiSettings(m.settings)..setRcon(true);
       final store = MemStore();

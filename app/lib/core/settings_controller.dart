@@ -460,26 +460,36 @@ class SettingsController extends ChangeNotifier {
     notifyListeners();
   }
 
-  static const List<String> autoRefreshChoices = <String>['0', '15', '30', '60', '120'];
+  static const List<String> autoRefreshChoices = <String>['0', '30', '60', '120', '300'];
 
   static String autoRefreshLabel(String value) => switch (value) {
-    '15' => '15 s',
     '30' => '30 s',
     '60' => '60 s',
     '120' => '120 s',
+    '300' => '300 s',
     _ => 'Off',
   };
 
   /// Periodic visible-server auto-refresh interval (`srv.autoRefreshSeconds`, Off by default).
   String get autoRefreshSeconds {
     final raw = settings.get('srv.autoRefreshSeconds', '0').trim();
-    return autoRefreshChoices.contains(raw) ? raw : '0';
+    if (autoRefreshChoices.contains(raw)) {
+      return raw;
+    }
+    final parsed = int.tryParse(raw);
+    if (parsed != null && parsed > 0 && parsed < 30) {
+      return '30';
+    }
+    return '0';
   }
 
   String _lastNonZeroAutoRefresh = '30';
 
   void setAutoRefreshSeconds(String value) {
-    final next = autoRefreshChoices.contains(value) ? value : '0';
+    final trimmed = value.trim();
+    final parsed = int.tryParse(trimmed);
+    final clamped = (parsed != null && parsed > 0 && parsed < 30) ? '30' : trimmed;
+    final next = autoRefreshChoices.contains(clamped) ? clamped : '0';
     if (next != '0') {
       _lastNonZeroAutoRefresh = next;
     }

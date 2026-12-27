@@ -6,7 +6,7 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:rehlsw_core/rehlsw_core.dart'
-    show Q3Text, ServerRecord, TextSafe, formatWonBaseVersion, l4d2MapInfo, rehldsWonTooltip, rowDim;
+    show Q3Text, ServerRecord, TextSafe, detailMapName, formatWonBaseVersion, l4d2MapInfo, rehldsWonTooltip, rowDim;
 
 import '../../core/geo_service.dart';
 import '../../core/host_caps.dart';
@@ -482,7 +482,7 @@ class ServerListController extends ChangeNotifier {
     }
     final isHistory = model.tab == ServersTab.history;
     final needMode = !classic;
-    final needMap = !classic || model.isL4d2Game || model.tab != ServersTab.internet;
+    final needMap = !classic || model.isL4d2Game || model.isHllGame || model.tab != ServersTab.internet;
     final needGame = !classic || isHistory;
     final modeCap = (fitMax['Mode']! * scale).roundToDouble() - pad;
     final verCap = ((isHistory ? 160.0 : fitMax['Version']!) * scale).roundToDouble() - pad;
@@ -1054,6 +1054,9 @@ class ServerListController extends ChangeNotifier {
     if (!had || a == null) {
       return;
     }
+    if (firstRow == 0 && model.selected == null) {
+      return;
+    }
     final guess = firstRow + _anchorOffset;
     final int i;
     if (guess >= 0 && guess < v.length && identical(v[guess], a)) {
@@ -1074,7 +1077,7 @@ class ServerListController extends ChangeNotifier {
     }
   }
 
-  /// After a layout: the selected row when it is on the screen, else the top row.
+  /// After a layout: the selected row when it is on the screen, else the top row (or no anchor at row 0).
   void rememberAnchor() {
     final v = rows;
     final sel = model.selected;
@@ -1086,6 +1089,11 @@ class ServerListController extends ChangeNotifier {
           return;
         }
       }
+    }
+    if (firstRow == 0) {
+      _anchor = null;
+      _anchorOffset = 0;
+      return;
     }
     _anchor = firstRow < v.length ? v[firstRow] : null;
     _anchorOffset = 0;
@@ -2626,8 +2634,16 @@ class _ServerRow extends StatelessWidget {
       'Map' => e.row.displayMap != f.map
           ? HoverTip(
               message: () {
-                final info = l4d2MapInfo(f.map);
-                return info != null ? '${info.label} - ${info.chapterTitle} (${f.map})' : f.map;
+                if (e.row.isL4d2Row) {
+                  final info = l4d2MapInfo(f.map);
+                  if (info != null) {
+                    return '${info.label} - ${info.chapterTitle} (${f.map})';
+                  }
+                }
+                if (e.row.isHllRow) {
+                  return detailMapName(f.game, f.map);
+                }
+                return f.map;
               },
               child: left(e.row.displayMap),
             )

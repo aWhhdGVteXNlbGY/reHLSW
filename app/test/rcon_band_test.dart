@@ -116,7 +116,7 @@ void main() {
     m.chooseGame(q3);
     await tester.runAsync(() => Future<void>.delayed(Duration.zero));
     if (select) {
-      m.select(m.view[1]);
+      m.select(m.view.firstWhere((r) => r.rec.name == 'Server 1'));
     }
     final ui = UiSettings(m.settings)..setInfo(false);
     final s = store ?? MemStore();
@@ -437,7 +437,7 @@ void main() {
     final m = model(net: q3Net());
     m.chooseGame(q3);
     await tester.runAsync(() => Future<void>.delayed(Duration.zero));
-    m.select(m.view[1]);
+    m.select(m.view.firstWhere((r) => r.rec.name == 'Server 1'));
     await pumpApp(tester, m, ui: UiSettings(m.settings)..setInfo(false), store: MemStore(), rconOpen: (host, port, pw, set, {user = ''}) {
       final l = FakeRcon(pw, set.protocol)..banList = const <RconBan>[RconBan('IP', '192.0.2.99', ''), RconBan('IP', '198.51.100.7', '')];
       links.add(l);
@@ -545,7 +545,7 @@ void main() {
     final m = model(net: q3Net());
     m.chooseGame(q3);
     await tester.runAsync(() => Future<void>.delayed(Duration.zero));
-    m.select(m.view[1]);
+    m.select(m.view.firstWhere((r) => r.rec.name == 'Server 1'));
     await pumpApp(tester, m, ui: UiSettings(m.settings)..setInfo(false), store: MemStore(), rconOpen: (host, port, pw, set, {user = ''}) {
       final l = FakeRcon(pw, set.protocol)
         ..statusText = '${FakeRcon.status}  4    7  100 Zed                   0 203.0.113.70:27960     4096 25000\n';

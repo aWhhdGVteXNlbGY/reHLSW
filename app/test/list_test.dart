@@ -33,7 +33,7 @@ void main() {
     final silent = m.view.firstWhere((r) => r.rec.name == 'Server 1');
     silent.rec = silent.rec.copyWith(map: 'silentmap');
     silent.silent();
-    await pumpApp(tester, m);
+    await pumpApp(tester, m, ui: UiSettings(m.settings)..setInfo(false)..setFilters(false));
     final c = RehlswTheme.of(tester.element(find.byType(ServerList)));
     Color name(String n) => tester.widget<ServerName>(find.byWidgetPredicate((w) => w is ServerName && w.raw == n)).color;
     Color label(String s) => tester.widget<Label>(find.byWidgetPredicate((w) => w is Label && w.text == s).first).color;
@@ -79,9 +79,9 @@ void main() {
       }
       return null;
     });
-    await tester.tap(find.text('Server 0'));
+    await tester.tap(find.text('Server 4'));
     await tester.pump();
-    expect(m.selected!.rec.name, 'Server 0');
+    expect(m.selected!.rec.name, 'Server 4');
     await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
     await tester.pump();
     expect(m.selected!.rec.name, m.view[1].rec.name);
@@ -218,7 +218,7 @@ void main() {
     await tester.tap(find.text('< 100').last);
     await tester.pumpAndSettle();
     expect(m.fLatency, 100);
-    expect(m.view.map((r) => r.rec.name), ['Server 1', 'Server 10', 'Server 11']);
+    expect(m.view.map((r) => r.rec.name), ['Server 1', 'Server 11', 'Server 10']);
     await tester.tap(find.byKey(const ValueKey<String>('check:Server not full')));
     await tester.pump();
     expect(m.fNotFull, isTrue);

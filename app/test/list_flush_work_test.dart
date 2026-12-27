@@ -51,6 +51,7 @@ void main() {
       final rows = _made(600);
       final net = _StreamNet(rows);
       final (m, _, _) = await pumpSkin(t, skin, size: const Size(1280, 860), net: net);
+      m.sortBy('latency');
       await t.pump(const Duration(milliseconds: 50));
       final d = catalog.byName('Quake 3 Arena')!;
       net.listed!(pendingRows(d, [for (final f in rows) Endpoint(f.host, f.port)]));

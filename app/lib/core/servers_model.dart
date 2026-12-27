@@ -562,7 +562,7 @@ abstract class _ServersModelBase extends ChangeNotifier {
   static const Duration viewportDeadBackoff = Duration(seconds: 120);
   static const Duration viewportCacheFlushEvery = Duration(minutes: 5);
   static const int viewportPerIpMax = 16;
-  static const List<int> autoRefreshChoices = <int>[0, 15, 30, 60, 120];
+  static const List<int> autoRefreshChoices = <int>[0, 30, 60, 120, 300];
 
   int _viewportFirst = 0;
   int _viewportVisible = 40;
@@ -575,14 +575,18 @@ abstract class _ServersModelBase extends ChangeNotifier {
   bool _viewportCacheDirty = false;
   Duration? _lastCacheSaveMono;
 
-  /// Optional periodic viewport auto-refresh interval in seconds (0 = Off, 15, 30, 60, 120).
+  /// Optional periodic viewport auto-refresh interval in seconds (0 = Off, 30, 60, 120, 300).
   int get autoRefreshSeconds {
     final v = settings.getInt('srv.autoRefreshSeconds', 0);
+    if (v > 0 && v < 30) {
+      return 30;
+    }
     return autoRefreshChoices.contains(v) ? v : 0;
   }
 
   void setAutoRefreshSeconds(int seconds) {
-    final next = autoRefreshChoices.contains(seconds) ? seconds : 0;
+    final clamped = (seconds > 0 && seconds < 30) ? 30 : seconds;
+    final next = autoRefreshChoices.contains(clamped) ? clamped : 0;
     if (autoRefreshSeconds == next && settings.ini.containsKey('srv.autoRefreshSeconds')) {
       return;
     }
@@ -1257,6 +1261,12 @@ abstract class _ServersModelBase extends ChangeNotifier {
     return real.isNotEmpty && isL4d2Server(game: catalog.byName(real)?.key ?? real);
   }
 
+  /// True when Hell Let Loose is the active game on the current tab.
+  bool get isHllGame {
+    final real = realOf(game).$1;
+    return real.isNotEmpty && isHllServer(catalog.byName(real)?.key ?? real);
+  }
+
   /// True when the `Official Valve servers` filter applies and is shown (never on LAN).
   bool get l4d2OfficialFilterAvailable => tab != ServersTab.lan && isL4d2Game;
 
@@ -1376,8 +1386,8 @@ abstract class _ServersModelBase extends ChangeNotifier {
     ServersTab.internet => isWardogsGame ? (_wardogsSort ?? wardogsSortDefault) : _sort,
   };
 
-  /// Fastest first. A browser has no latency: most players first.
-  static const (String, bool) sortDefault = hostHasQueries ? ('latency', true) : ('players', false);
+  /// Most players first, fastest latency breaks ties.
+  static const (String, bool) sortDefault = ('players', false);
 
   /// 05 L15c, L22d: the Last connected column (the Version column of History), descending.
   static const (String, bool) historySortDefault = ('version', false);
@@ -4036,6 +4046,17 @@ abstract class _ServersModelBase extends ChangeNotifier {
   }
 
   bool _prepare = false;
+
+  /// Redraws footer notices without rebuilding or re-sorting the server list view.
+  void noteOnly({bool notify = true}) {
+    if (_disposed) {
+      return;
+    }
+    progressTick.value++;
+    if (notify) {
+      _changed(view: false);
+    }
+  }
 
   /// Rows changed in place (details answers).
   void touched() {
