@@ -200,12 +200,20 @@ class _MobileFilterSheetState extends State<MobileFilterSheet> {
                           onChanged: (v) => md.setFilters(wdHardcore: v),
                         ),
                       ] else ...<Widget>[
-                        _TouchCheckRow(
-                          key: const ValueKey<String>('mobile-filter:no-bots'),
-                          label: 'No bots',
-                          checked: md.fNoBots,
-                          onChanged: (v) => md.setFilters(noBots: v),
-                        ),
+                        if (md.isL4d2Game)
+                          _TouchCheckRow(
+                            key: const ValueKey<String>('mobile-filter:l4d2-official'),
+                            label: 'Official Valve servers',
+                            checked: md.fL4d2Official,
+                            onChanged: (v) => md.setFilters(l4d2Official: v),
+                          )
+                        else
+                          _TouchCheckRow(
+                            key: const ValueKey<String>('mobile-filter:no-bots'),
+                            label: 'No bots',
+                            checked: md.fNoBots,
+                            onChanged: (v) => md.setFilters(noBots: v),
+                          ),
                         _TouchCheckRow(
                           key: const ValueKey<String>('mobile-filter:hide-dead'),
                           label: 'Hide unresponsive',

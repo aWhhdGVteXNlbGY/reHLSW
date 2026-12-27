@@ -246,6 +246,7 @@ Master servers: => Master-palvelimet:
 Master server (host/port) => Master-palvelin (osoite/portti)
 Hide fake servers => Piilota valepalvelimet
 No bots => Ei botteja
+Official Valve servers => Viralliset Valve-palvelimet
 Hidden servers => Piilotetut palvelimet
 1 more is connecting => 1 lisää yhdistää
 No master server answered. => Yksikään master-palvelin ei vastannut.

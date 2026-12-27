@@ -181,7 +181,7 @@ class _MobileServerRow extends StatelessWidget {
 
     final showGame = model.tab == ServersTab.lists || model.tab == ServersTab.history;
     final gameName = showGame ? model.gameCellOf(row) : '';
-    final mapName = f.map.trim();
+    final mapName = row.row.displayMap.trim();
     final subtitle = switch ((gameName.isNotEmpty, mapName.isNotEmpty)) {
       (true, true) => '$mapName - $gameName',
       (false, true) => mapName,

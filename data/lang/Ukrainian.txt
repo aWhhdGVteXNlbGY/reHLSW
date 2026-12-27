@@ -233,6 +233,7 @@ Master servers: => Майстер-сервери:
 Master server (host/port) => Майстер-сервер (хост/порт)
 Hide fake servers => Сховати фейки
 No bots => Без ботів
+Official Valve servers => Офіційні сервери Valve
 Hidden servers => Приховані сервери
 1 more is connecting => Ще 1 підключається
 No master server answered. => Жоден майстер-сервер не відповів.

@@ -246,6 +246,7 @@ Master servers: => Κεντρικοί διακομιστές:
 Master server (host/port) => Κεντρικός διακομιστής (host/port)
 Hide fake servers => Απόκρυψη ψεύτικων
 No bots => Χωρίς bots
+Official Valve servers => Επίσημοι διακομιστές Valve
 Hidden servers => Κρυφοί διακομιστές
 1 more is connecting => 1 ακόμα συνδέεται
 No master server answered. => Κανένας κεντρικός διακομιστής δεν απάντησε.

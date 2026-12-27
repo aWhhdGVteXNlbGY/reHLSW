@@ -888,7 +888,10 @@ class _ClassicFilterBar extends StatelessWidget {
                           check('Hide fake servers', model.hideFake, (v) => model.setFilters(fake: v)),
                           const SizedBox(height: 2),
                         ],
-                        check('No bots', model.fNoBots, (v) => model.setFilters(noBots: v)),
+                        if (model.isL4d2Game)
+                          check('Official Valve servers', model.fL4d2Official, (v) => model.setFilters(l4d2Official: v))
+                        else
+                          check('No bots', model.fNoBots, (v) => model.setFilters(noBots: v)),
                       ],
                     ),
             ),

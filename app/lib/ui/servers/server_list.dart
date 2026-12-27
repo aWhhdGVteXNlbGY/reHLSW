@@ -237,7 +237,7 @@ String formatServerRowsTsv(List<ListRow> rows, ServersModel model, List<ColumnSp
     'Game' => model.gameCellOf(r),
     'Mode' => listModeFor(r.rec),
     'Players' => r.row.playersWithQueue,
-    'Map' => r.rec.map,
+    'Map' => r.row.displayMap,
     'Latency' => r.shownPing > 0 ? '${r.shownPing} ms' : (r.online ? '-' : 'no answer'),
     'Version' => model.tab == ServersTab.history ? model.lastConnectedOf(r) : listVersionFor(r.rec),
     'IP address' => r.address,
@@ -549,7 +549,7 @@ class ServerListController extends ChangeNotifier {
           }
         }
         if (needMap && mapW < mapCap) {
-          final w = measure(rec.map);
+          final w = measure(r.row.displayMap);
           if (w > mapW) {
             mapW = w;
           }
@@ -885,7 +885,7 @@ class ServerListController extends ChangeNotifier {
           'Game' => model.gameCellOf(r),
           'Mode' => listModeFor(r.rec),
           'Players' => r.row.playersWithQueue,
-          'Map' => r.rec.map,
+          'Map' => r.row.displayMap,
           'Latency' => r.pending ? '...' : (!r.online ? 'no answer' : (r.shownPing > 0 ? '${r.shownPing} ms' : '-')),
           'Version' => model.tab == ServersTab.history ? model.lastConnectedOf(r) : listVersionFor(r.rec),
           'IP address' => r.address,
@@ -2606,7 +2606,9 @@ class _ServerRow extends StatelessWidget {
             ),
         ],
       ),
-      'Map' => left(f.map),
+      'Map' => e.row.displayMap != f.map
+          ? HoverTip(message: () => f.map, child: left(e.row.displayMap))
+          : left(f.map),
       // L0: pending "..." and no answer (10, muted) without a dot
       // 05 L22c: no answer leaves it empty (old app)
       'Latency' when classic => left(

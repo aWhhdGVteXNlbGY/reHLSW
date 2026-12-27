@@ -35,14 +35,17 @@ double bandMax(double room, List<double> heights, int i) {
   return math.max(heights[i], room - others);
 }
 
-/// Widths of the Preview band's columns (06 S0): info, Players, Cvars; a hidden panel gives its width to the others.
-/// [info] and [playersW] are the dragged widths (null: the design's, growing proportionally when the window is wider than
-/// the compact reference frame); Cvars takes the rest. Minimums: info 240, Players 200, Cvars 220; with less room the
-/// minimums win from the right. [infoMax] caps the info column while it is not dragged (its graph's width).
-({double info, double players, double cvars}) bandColumns(
+/// Widths of the Preview band's columns (06 S0): info, Players, Cvars, and optional desktop Map preview.
+/// A hidden panel gives its width to the others. [info] and [playersW] are the dragged widths (null: the design's,
+/// growing proportionally when the window is wider than the compact reference frame); Cvars takes the rest.
+/// Minimums: info 240, Players 200, Cvars 220 (180 when Map preview is shown); with less room the minimums win from
+/// the right. When [mapPreview] is true, the right-hand Map slot is shown only if the band has comfortable width for
+/// all visible columns without squishing; otherwise `mapPreview` is 0 and the standard layout is used.
+({double info, double players, double cvars, double mapPreview}) bandColumns(
   double width, {
   required bool players,
   required bool cvars,
+  bool mapPreview = false,
   double? info,
   double? playersW,
   double gap = 18,
@@ -51,14 +54,61 @@ double bandMax(double room, List<double> heights, int i) {
   double infoMin = 240,
   double playersMin = 200,
   double cvarsMin = 220,
+  double mapPreviewMin = 200,
+  double mapPreviewDesign = 220,
+  double mapPreviewMax = 256,
   double infoMax = double.infinity,
 }) {
+  final scale = infoDesign / 316.0;
+  if (mapPreview) {
+    final previewParts = 2 + (players ? 1 : 0) + (cvars ? 1 : 0);
+    final previewAvail = width - gap * (previewParts - 1);
+    final slimmerCvarsMin = math.min(cvarsMin, (180.0 * scale).roundToDouble());
+    final reqInfo = info != null ? math.max(infoMin, info) : infoMin;
+    final reqPlayers = players ? (playersW != null ? math.max(playersMin, playersW) : playersMin) : 0.0;
+    final reqCvars = cvars ? slimmerCvarsMin : 0.0;
+    final needed = reqInfo + reqPlayers + reqCvars + mapPreviewMin;
+    if (previewAvail >= needed) {
+      if (!players && !cvars) {
+        final mp = math.min(mapPreviewMax, math.max(mapPreviewMin, mapPreviewDesign)).roundToDouble();
+        final iw = (previewAvail - mp).clamp(infoMin, previewAvail - mapPreviewMin);
+        return (info: iw, players: 0, cvars: 0, mapPreview: previewAvail - iw);
+      }
+      if (!players || !cvars) {
+        final restMin = players ? playersMin : slimmerCvarsMin;
+        final refDesign = infoDesign + (players ? playersDesign : (200.0 * scale).roundToDouble()) + mapPreviewDesign;
+        final extra = math.max(0.0, previewAvail - refDesign);
+        final mp = (mapPreviewDesign + extra * 0.15).clamp(mapPreviewMin, mapPreviewMax).roundToDouble();
+        final rem = previewAvail - mp;
+        var iw = info ?? math.min(infoMax, (infoDesign + extra * 0.20).roundToDouble());
+        iw = iw.clamp(infoMin, math.max(infoMin, rem - restMin));
+        final rest = rem - iw;
+        return (info: iw, players: players ? rest : 0, cvars: cvars ? rest : 0, mapPreview: mp);
+      }
+      // Four columns: info, Players, slimmer Cvars, Map preview.
+      final infoSlimDesign = (276.0 * scale).roundToDouble();
+      final playersSlimDesign = (240.0 * scale).roundToDouble();
+      final cvarsSlimDesign = (200.0 * scale).roundToDouble();
+      final refTotal = infoSlimDesign + playersSlimDesign + cvarsSlimDesign + mapPreviewDesign;
+      final extra = math.max(0.0, previewAvail - refTotal);
+      final mp = (mapPreviewDesign + extra * 0.15).clamp(mapPreviewMin, mapPreviewMax).roundToDouble();
+      final rem = previewAvail - mp;
+      final remExtra = math.max(0.0, rem - (infoSlimDesign + playersSlimDesign + cvarsSlimDesign));
+      var iw = info ?? math.min(infoMax, (infoSlimDesign + remExtra * (playersW == null ? 0.28 : 0.40)).roundToDouble());
+      var pw = playersW ?? (playersSlimDesign + remExtra * (info == null ? 0.36 : 0.50)).roundToDouble();
+      iw = iw.clamp(infoMin, math.max(infoMin, rem - playersMin - slimmerCvarsMin));
+      pw = pw.clamp(playersMin, math.max(playersMin, rem - iw - slimmerCvarsMin));
+      final cw = rem - iw - pw;
+      if (cw >= slimmerCvarsMin) {
+        return (info: iw, players: pw, cvars: cw, mapPreview: mp);
+      }
+    }
+  }
   final parts = 1 + (players ? 1 : 0) + (cvars ? 1 : 0);
   final avail = width - gap * (parts - 1);
   if (!players && !cvars) {
-    return (info: avail, players: 0, cvars: 0);
+    return (info: avail, players: 0, cvars: 0, mapPreview: 0);
   }
-  final scale = infoDesign / 316.0;
   if (!players || !cvars) {
     // two parts: above the 1200 px reference width both grow proportionally unless info was dragged
     final restMin = players ? playersMin : cvarsMin;
@@ -67,7 +117,7 @@ double bandMax(double room, List<double> heights, int i) {
     var iw = info ?? math.min(infoMax, (infoDesign + extra * 0.15).roundToDouble());
     iw = iw.clamp(infoMin, math.max(infoMin, avail - restMin));
     final rest = avail - iw;
-    return (info: iw, players: players ? rest : 0, cvars: cvars ? rest : 0);
+    return (info: iw, players: players ? rest : 0, cvars: cvars ? rest : 0, mapPreview: 0);
   }
   // three parts: above the 1200 px reference width (954 = 316 + 300 + 338) distribute extra across un-dragged panels
   final cvarsDesign = 338.0 * scale;
@@ -76,5 +126,5 @@ double bandMax(double room, List<double> heights, int i) {
   var pw = playersW ?? (playersDesign + extra * (info == null ? 0.36 : 0.50)).roundToDouble();
   iw = iw.clamp(infoMin, math.max(infoMin, avail - playersMin - cvarsMin));
   pw = pw.clamp(playersMin, math.max(playersMin, avail - iw - cvarsMin));
-  return (info: iw, players: pw, cvars: avail - iw - pw);
+  return (info: iw, players: pw, cvars: avail - iw - pw, mapPreview: 0);
 }

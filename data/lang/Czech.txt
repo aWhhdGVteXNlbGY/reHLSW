@@ -246,6 +246,7 @@ Master servers: => Hlavní servery:
 Master server (host/port) => Hlavní server (host/port)
 Hide fake servers => Skrýt falešné servery
 No bots => Bez botů
+Official Valve servers => Oficiální Valve servery
 Hidden servers => Skryté servery
 1 more is connecting => 1 další se připojuje
 No master server answered. => Žádný hlavní server neodpověděl.

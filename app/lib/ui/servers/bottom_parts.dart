@@ -305,7 +305,9 @@ class _FilterBandState extends State<FilterBand> {
                 final stacked = widget.mayStack && box.maxWidth < m.px(stackAt) - m.px(16);
                 // Favorites, History and Lan hold the longer box Scan only installed games: the compact fields come
                 // sooner there, so both columns of boxes and Reset stay in sight at the 1200 px window (05 L2, L24f).
-                final compactBelow = md.isWardogsGame ? 1080.0 : (md.tab != ServersTab.internet ? 980.0 : 900.0);
+                final compactBelow = md.isWardogsGame
+                    ? 1080.0
+                    : (md.isL4d2Game || md.tab != ServersTab.internet ? 980.0 : 900.0);
                 final compact = !stacked && box.maxWidth < m.px(compactBelow) - m.px(16);
                 final wrapChecks = stacked && box.maxWidth < m.px(440);
                 final nameW = compact ? 95.0 : 150.0;
@@ -456,7 +458,10 @@ class _FilterBandState extends State<FilterBand> {
                           // F11: the box is an Internet tab filter.
                           if (md.tab == ServersTab.internet)
                             check('Hide fake servers', md.hideFake, (v) => md.setFilters(fake: v)),
-                          check('No bots', md.fNoBots, (v) => md.setFilters(noBots: v)),
+                          if (md.isL4d2Game)
+                            check('Official Valve servers', md.fL4d2Official, (v) => md.setFilters(l4d2Official: v))
+                          else
+                            check('No bots', md.fNoBots, (v) => md.setFilters(noBots: v)),
                         ],
                       );
                 final resetBtn = Padding(

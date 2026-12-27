@@ -19,6 +19,7 @@ import '../masters/https_masters.dart'
         wardogsRegionKeyOf,
         wardogsTierOf;
 import '../query/goldsrc.dart' show stripRehldsWonVersion;
+import '../query/l4d2.dart';
 import '../query/q3.dart';
 import '../query/record.dart';
 import '../query/rehldswon.dart';
@@ -222,6 +223,9 @@ class ServerRow {
   bool get isWardogsRow =>
       gameLower == 'wardogs' || invite.contains('wardogs.game') || invite.contains('wardogserverlist.com');
 
+  /// True when this row represents a Left 4 Dead 2 server.
+  bool get isL4d2Row => gameLower == 'left 4 dead 2' || gameLower == 'left4dead2' || folderLower == 'left4dead2';
+
   /// Formatted WARDOGS region label (`EU Central`, `NA East`, ...) or empty.
   String get effectiveWardogsRegion {
     if (region.isNotEmpty) return formatWardogsRegion(region);
@@ -322,6 +326,23 @@ class ServerRow {
   late final String plainLower = plain.toLowerCase();
   late final String searchHaystack = title.isEmpty ? plainLower : '$plainLower ${Q3Text.plain(title).toLowerCase()}';
   late final String mapLower = map.toLowerCase();
+
+  /// User-facing map name (`Dark Carnival 1/5` for official L4D2 chapters, raw [map] otherwise).
+  late final String displayMap = isL4d2Row ? (l4d2MapLabel(map) ?? map) : map;
+
+  /// Lowercase map search text covering both raw BSP name and user-facing campaign/chapter label.
+  late final String mapSearchHaystack = _computeMapSearchHaystack();
+
+  String _computeMapSearchHaystack() {
+    if (!isL4d2Row) return mapLower;
+    final info = l4d2MapInfo(map);
+    if (info == null) return mapLower;
+    final labelLower = info.label.toLowerCase();
+    final titleLower = info.chapterTitle.toLowerCase();
+    if (mapLower.contains(titleLower)) return '$mapLower $labelLower';
+    return '$mapLower $labelLower $titleLower';
+  }
+
   late final String modeTrimLower = mode.trim().toLowerCase();
   late final String gameLower = game.toLowerCase();
   late final String folderLower = folder.toLowerCase();
@@ -350,7 +371,7 @@ class ServerRow {
 
   /// Cached folded sort keys for text columns.
   late final String plainFold = sortFold(plain);
-  late final String mapFold = sortFold(map);
+  late final String mapFold = sortFold(displayMap);
   late final String modeFold = sortFold(mode);
   late final String versionFold = sortFold(stripRehldsWonVersion(version));
   late final String antiCheatFold = sortFold(antiCheat);
@@ -495,6 +516,8 @@ class ServerFilter {
   int maxLatency = 0;
   bool notFull = false, hasPlayers = false, noPassword = false, noBots = false, hideDead = false, noPingIsDead = false;
   bool wdLimitedGear = false, wdInfantryOnly = false, wdHardcore = false;
+  bool l4d2OfficialOnly = false;
+  Set<String> valveClusterIps = const <String>{};
 
   String? _gameSrc;
   String _gameLower = '';
@@ -549,7 +572,8 @@ class ServerFilter {
       noBots ||
       wdLimitedGear ||
       wdInfantryOnly ||
-      wdHardcore;
+      wdHardcore ||
+      l4d2OfficialOnly;
   bool get active => game.isNotEmpty || mod.isNotEmpty || wardogsTier.isNotEmpty || wardogsRegion.isNotEmpty || narrowing || hideDead;
 
   void _syncMod() {
@@ -643,6 +667,15 @@ class ServerFilter {
     if (wdLimitedGear && !r.wardogsModifiers.contains('Limited Gear')) return false;
     if (wdInfantryOnly && !r.wardogsModifiers.contains('Infantry Only')) return false;
     if (wdHardcore && !r.wardogsModifiers.contains('Hardcore')) return false;
+    if (l4d2OfficialOnly) {
+      final ok = isL4d2OfficialServer(
+        name: r.plain,
+        host: r.host,
+        maxPlayers: r.slots.$2,
+        valveIpClusterCount: valveClusterIps.contains(r.host) ? l4d2ValveClusterMinCount : 0,
+      );
+      if (!ok) return false;
+    }
     if (game.isNotEmpty) {
       if (_gameSrc != game) {
         _gameSrc = game;
@@ -724,7 +757,7 @@ class ServerFilter {
         _mapSrc = map;
         _mapTerms = _CompiledTerms.parse(map);
       }
-      if (!_mapTerms.matches(r.mapLower)) return false;
+      if (!_mapTerms.matches(r.mapSearchHaystack)) return false;
     }
     if (player.isNotEmpty) {
       if (_playerSrc != player) {

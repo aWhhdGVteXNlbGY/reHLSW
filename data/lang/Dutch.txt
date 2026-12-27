@@ -246,6 +246,7 @@ Master servers: => Masterservers:
 Master server (host/port) => Masterserver (host/poort)
 Hide fake servers => Nepservers verbergen
 No bots => Geen bots
+Official Valve servers => Officiële Valve-servers
 Hidden servers => Verborgen servers
 1 more is connecting => nog 1 verbindt
 No master server answered. => Geen enkele masterserver antwoordde.

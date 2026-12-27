@@ -173,6 +173,7 @@ Master servers: => Мастер-серверы:
 Master server (host/port) => Мастер-сервер (хост/порт)
 Hide fake servers => Скрыть фейки
 No bots => Без ботов
+Official Valve servers => Официальные серверы Valve
 Hidden servers => Скрытые серверы
 1 more is connecting => ещё 1 подключается
 No master server answered. => Ни один мастер-сервер не ответил.

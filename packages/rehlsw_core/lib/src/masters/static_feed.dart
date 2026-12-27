@@ -12,6 +12,7 @@ import '../common/text.dart';
 import '../filter/ban_list.dart' show banListV3Version, banListVersion;
 import '../query/fake_net.dart' show FakeClock;
 import '../query/family.dart';
+import '../query/l4d2.dart';
 import '../query/record.dart';
 import '../query/transport.dart' show CancelToken, CancellableClock, CancellableHttp, HttpAnswer;
 import 'lists.dart';
@@ -443,11 +444,14 @@ ServerRecord? decodeFeedRow(GameDef d, Object? rawRow) {
   }
   final folder = _cleanField(rawRow['g'], 40);
   final desc = _cleanField(rawRow['d'], 100);
-  final mode = _cleanField(rawRow['t'], 60);
+  var mode = _cleanField(rawRow['t'], 60);
   final sRaw = rawRow['s'];
   final secure = sRaw == 1 || sRaw == true || sRaw == '1' || sRaw == 'true';
   final os = _cleanField(rawRow['o'], 16);
   final keywords = _cleanField(rawRow['k'], 256);
+  if (mode.isEmpty && keywords.isNotEmpty && (d.key == 'left4dead2' || app == 550 || folder.toLowerCase() == 'left4dead2')) {
+    mode = l4d2ModeFromKeywords(keywords);
+  }
   final raw = ciMap<String>()
     ..['appid'] = '$app'
     ..['folder'] = folder

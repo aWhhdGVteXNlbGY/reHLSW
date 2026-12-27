@@ -1,0 +1,322 @@
+import 'dart:typed_data';
+
+import 'package:rehlsw_core/rehlsw_core.dart';
+import 'package:rehlsw_core/src/query/goldsrc.dart' show parseSourceInfo;
+import 'package:test/test.dart';
+
+import 'budget_test.dart' show Rig;
+
+Uint8List _a2sInfoPacket({
+  required String name,
+  required String map,
+  required String folder,
+  required String desc,
+  required int appId,
+  required int players,
+  required int maxPlayers,
+  String version = '2.2.4.3',
+  String keywords = '',
+}) {
+  final out = BytesBuilder()
+    ..add(const [0xFF, 0xFF, 0xFF, 0xFF, 0x49, 17])
+    ..add(name.codeUnits)
+    ..addByte(0)
+    ..add(map.codeUnits)
+    ..addByte(0)
+    ..add(folder.codeUnits)
+    ..addByte(0)
+    ..add(desc.codeUnits)
+    ..addByte(0)
+    ..addByte(appId & 0xFF)
+    ..addByte((appId >> 8) & 0xFF)
+    ..addByte(players)
+    ..addByte(maxPlayers)
+    ..addByte(0) // bots
+    ..addByte(0x64) // dedicated
+    ..addByte(0x6C) // linux
+    ..addByte(0) // visibility
+    ..addByte(1) // vac
+    ..add(version.codeUnits)
+    ..addByte(0);
+  if (keywords.isNotEmpty) {
+    out
+      ..addByte(0x20) // EDF keywords
+      ..add(keywords.codeUnits)
+      ..addByte(0);
+  }
+  return out.takeBytes();
+}
+
+Uint8List _a2sRulesPacket(Map<String, String> rules) {
+  final out = BytesBuilder()
+    ..add(const [0xFF, 0xFF, 0xFF, 0xFF, 0x45])
+    ..addByte(rules.length & 0xFF)
+    ..addByte((rules.length >> 8) & 0xFF);
+  rules.forEach((k, v) {
+    out
+      ..add(k.codeUnits)
+      ..addByte(0)
+      ..add(v.codeUnits)
+      ..addByte(0);
+  });
+  return out.takeBytes();
+}
+
+void main() {
+  final l4d2Def = GameDef(
+    key: 'left4dead2',
+    name: 'Left 4 Dead 2',
+    family: 'goldsrc',
+    steamApp: 550,
+    folders: const ['left4dead2'],
+  );
+
+  group('L4D2 campaigns, chapters, and VTF lookup', () {
+    test('contains all 14 official campaigns and 57 chapters with valid ranges', () {
+      expect(l4d2OfficialMaps.length, 57);
+      final campaigns = <String>{};
+      final byCampaign = <String, List<L4d2MapInfo>>{};
+      for (final e in l4d2OfficialMaps.entries) {
+        expect(e.key, e.value.map);
+        expect(e.value.chapter, inInclusiveRange(1, e.value.total));
+        expect(e.value.chapterTitle, isNotEmpty);
+        expect(e.value.vtfName, isNotEmpty);
+        campaigns.add(e.value.campaign);
+        (byCampaign[e.value.campaignId] ??= <L4d2MapInfo>[]).add(e.value);
+      }
+      expect(campaigns.length, 14);
+      expect(byCampaign.length, 14);
+      for (final list in byCampaign.values) {
+        final total = list.first.total;
+        expect(list.length, total);
+        expect(list.map((e) => e.chapter).toSet(), {for (var i = 1; i <= total; i++) i});
+      }
+    });
+
+    test('formats labels and detail names cleanly for L4D2 and leaves other games unchanged', () {
+      expect(l4d2MapLabel('c2m1_highway'), 'Dark Carnival 1/5');
+      expect(l4d2MapLabel('C2M5_CONCERT.bsp'), 'Dark Carnival 5/5');
+      expect(l4d2MapLabel('maps/c14m2_lighthouse'), 'The Last Stand 2/2');
+      expect(l4d2MapLabel('custom_survival_map'), isNull);
+
+      expect(displayMapName('Left 4 Dead 2', 'c2m1_highway'), 'Dark Carnival 1/5');
+      expect(displayMapName('left4dead2', 'c8m1_apartment'), 'No Mercy 1/5');
+      expect(displayMapName('Counter-Strike 1.6', 'c2m1_highway'), 'c2m1_highway');
+      expect(detailMapName('Left 4 Dead 2', 'c2m1_highway'), 'Dark Carnival 1/5 (c2m1_highway)');
+      expect(detailMapName('Left 4 Dead 2', 'custom_map'), 'custom_map');
+      expect(detailMapName('Quake 3 Arena', 'c2m1_highway'), 'c2m1_highway');
+    });
+
+    test('returns ordered VTF candidates including c7 and c8 exceptions and campaign fallback', () {
+      expect(l4d2VtfCandidates('c2m1_highway'), ['c2m1_highway', 'c2']);
+      expect(l4d2VtfCandidates('c7m1_docks'), ['l4d_river01_docks', 'c7m1_docks', 'c7']);
+      expect(l4d2VtfCandidates('c7m3_port'), ['l4d_river03_port', 'c7m3_port', 'c7']);
+      expect(l4d2VtfCandidates('c8m1_apartment'), ['l4d_hospital01_apartment', 'c8m1_apartment', 'c8']);
+      expect(l4d2VtfCandidates('c8m5_rooftop'), ['l4d_hospital05_rooftop', 'c8m5_rooftop', 'c8']);
+      expect(l4d2VtfCandidates('c14m1_junkyard'), ['c14m1_junkyard', 'c14']);
+      expect(l4d2VtfCandidates('c2m1_highway_scavenge'), ['c2m1_highway_scavenge', 'c2']);
+      expect(l4d2VtfCandidates('custom_arena'), ['custom_arena']);
+    });
+  });
+
+  group('L4D2 mode extraction', () {
+    test('maps canonical rules and keywords and ignores noise tags', () {
+      expect(l4d2ModeFromRules('coop'), 'Coop');
+      expect(l4d2ModeFromRules('versus'), 'Versus');
+      expect(l4d2ModeFromRules('realism'), 'Realism');
+      expect(l4d2ModeFromRules('survival'), 'Survival');
+      expect(l4d2ModeFromRules('scavenge'), 'Scavenge');
+      expect(l4d2ModeFromRules('teamversus'), 'Team Versus');
+      expect(l4d2ModeFromRules('teamscavenge'), 'Team Scavenge');
+      expect(l4d2ModeFromRules('mutation12'), 'Realism Versus');
+      expect(l4d2ModeFromRules('l4d1coop'), 'L4D1 Coop');
+      expect(l4d2ModeFromRules('l4d1vs'), 'L4D1 Versus');
+      expect(l4d2ModeFromRules('mutation4'), 'Mutation');
+      expect(l4d2ModeFromRules('community5'), 'Mutation');
+      expect(l4d2ModeFromRules('unknown_mode'), '');
+
+      expect(l4d2ModeFromKeywords('secure,empty,coop,increased_maxplayers'), 'Coop');
+      expect(l4d2ModeFromKeywords('versus,mutation12,secure'), 'Realism Versus');
+      expect(l4d2ModeFromKeywords('coop,community2,empty'), 'Mutation');
+      expect(l4d2ModeFromKeywords('empty,secure,increased_maxplayers,no-steam'), '');
+    });
+
+    test('steamRow and decodeFeedRow populate L4D2 mode from gametype/keywords', () {
+      final rec = steamRow(l4d2Def, {
+        'addr': '155.133.244.76:27015',
+        'name': 'Valve Left4Dead 2 Peru Server (srcds2014-lim1.381.1)',
+        'map': 'c2m1_highway',
+        'gamedir': 'left4dead2',
+        'appid': 550,
+        'players': 4,
+        'max_players': 8,
+        'gametype': 'versus,secure,empty',
+      }, '');
+      expect(rec, isNotNull);
+      expect(rec!.mode, 'Versus');
+
+      final feedRec = decodeFeedRow(l4d2Def, {
+        'a': '155.133.244.76:27015',
+        'n': 'Valve Left4Dead 2 Peru Server (srcds2014-lim1.381.1)',
+        'm': 'c8m1_apartment',
+        'g': 'left4dead2',
+        'i': 550,
+        'k': 'secure,mutation12',
+      });
+      expect(feedRec, isNotNull);
+      expect(feedRec!.mode, 'Realism Versus');
+    });
+
+    test('live A2S derives L4D2 mode from keywords and falls back to mp_gamemode rule', () async {
+      final r = Rig();
+      final d = Rig.catalog.byKey('left4dead2')!;
+      const host = '155.133.244.76';
+      final ep = Endpoint(host, 27015);
+
+      // Keywords in A2S_INFO
+      final parsed = parseSourceInfo(
+        d,
+        _a2sInfoPacket(
+          name: 'L4D2 Test',
+          map: 'c2m1_highway',
+          folder: 'left4dead2',
+          desc: 'Left 4 Dead 2',
+          appId: 550,
+          players: 4,
+          maxPlayers: 8,
+          keywords: 'secure,scavenge',
+        ),
+        ep,
+        20,
+      );
+      expect(parsed?.mode, 'Scavenge');
+
+      // Empty keywords in A2S_INFO -> fallback to mp_gamemode from A2S_RULES
+      const chal = [1, 2, 3, 4];
+      const ff = [0xFF, 0xFF, 0xFF, 0xFF];
+      final infoPkt = _a2sInfoPacket(
+        name: 'L4D2 Rules Fallback',
+        map: 'c5m1_waterfront',
+        folder: 'left4dead2',
+        desc: 'Left 4 Dead 2',
+        appId: 550,
+        players: 3,
+        maxPlayers: 4,
+      );
+      final rulesPkt = _a2sRulesPacket({'mp_gamemode': 'realism'});
+      r.fake.udpServer(host, 27015)
+        ..onPrefix([...ff, 0x54], [infoPkt])
+        ..onPrefix([...ff, 0x55, ...ff], [
+          [...ff, 0x41, ...chal]
+        ])
+        ..onPrefix([...ff, 0x55, ...chal], [
+          [...ff, 0x44, 0]
+        ])
+        ..onPrefix([...ff, 0x56, ...ff], [
+          [...ff, 0x41, ...chal]
+        ])
+        ..onPrefix([...ff, 0x56, ...chal], [rulesPkt]);
+      final live = await r.clock.run(() => r.q.live(d, host, 27015));
+      expect(live.info?.mode, 'Realism');
+    });
+  });
+
+  group('L4D2 Official Valve servers filter and row search', () {
+    test('recognizes official Valve names including 63-byte truncated Falkenstein names and rejects spoofs', () {
+      expect(isL4d2OfficialValveName('Valve Left4Dead 2 Frankfurt Server (srcds1003-fra-dpkt.429.9)'), isTrue);
+      expect(isL4d2OfficialValveName('Valve Left4Dead 2 Falkenstein Server (srcds1005-fsn-hetz.421.10'), isTrue);
+      expect(isL4d2OfficialValveName('Valve Left4Dead 2 US SouthWest Server (srcds2001-lax2.389.58)'), isTrue);
+
+      expect(isL4d2OfficialValveName('Valve Left4Dead 2 East Server'), isFalse);
+      expect(isL4d2OfficialValveName('Valve L4D2 US West Server'), isFalse);
+      expect(isL4d2OfficialValveName('Community Modded L4D2 Server'), isFalse);
+    });
+
+    test('matches Valve AS32590 and Hetzner/DataPacket partner /24s and enforces strict official checks', () {
+      expect(isValveOfficialIp('155.133.244.76'), isTrue);
+      expect(isValveOfficialIp('162.254.192.132'), isTrue);
+      expect(isValveOfficialIp('138.199.142.210'), isTrue);
+      expect(isValveOfficialIp('157.180.58.213'), isTrue);
+      expect(isValveOfficialIp('65.109.72.55'), isTrue);
+      expect(isValveOfficialIp('89.222.108.169'), isTrue);
+      expect(isValveOfficialIp('31.56.117.223'), isFalse);
+      expect(isValveOfficialIp('192.168.1.1'), isFalse);
+
+      // Official on known Valve IP
+      expect(
+        isL4d2OfficialServer(
+          name: 'Valve Left4Dead 2 Falkenstein Server (srcds1005-fsn-hetz.421.10',
+          host: '138.199.142.210',
+          maxPlayers: 4,
+        ),
+        isTrue,
+      );
+      // Official on future partner IP with >= 16 cluster instances
+      expect(
+        isL4d2OfficialServer(
+          name: 'Valve Left4Dead 2 Warsaw Server (srcds2001-waw1.10.2)',
+          host: '198.51.100.42',
+          maxPlayers: 8,
+          valveIpClusterCount: 16,
+        ),
+        isTrue,
+      );
+      // Spoof on random IP with low cluster count
+      expect(
+        isL4d2OfficialServer(
+          name: 'Valve Left4Dead 2 EU West Server (srcds402-fra2.274.325)',
+          host: '31.56.117.223',
+          maxPlayers: 4,
+          valveIpClusterCount: 1,
+        ),
+        isFalse,
+      );
+      // Reject non-Valve max players (e.g. 12-slot modded server)
+      expect(
+        isL4d2OfficialServer(
+          name: 'Valve Left4Dead 2 Frankfurt Server (srcds1003-fra-dpkt.429.9)',
+          host: '89.222.108.169',
+          maxPlayers: 12,
+        ),
+        isFalse,
+      );
+    });
+
+    test('ServerRow displayMap, search haystack, mapFold, and ServerFilter work together', () {
+      final cat = Rig.catalog;
+      final official = ServerRow(
+        name: 'Valve Left4Dead 2 Falkenstein Server (srcds1005-fsn-hetz.421.10',
+        game: 'Left 4 Dead 2',
+        players: '3 / 4',
+        map: 'c2m1_highway',
+        host: '138.199.142.210',
+        port: 27015,
+        folder: 'left4dead2',
+      );
+      final community = ServerRow(
+        name: 'Community 10v10 Server',
+        game: 'Left 4 Dead 2',
+        players: '12 / 20',
+        map: 'c1m1_hotel',
+        host: '198.51.100.99',
+        port: 27015,
+        folder: 'left4dead2',
+      );
+
+      expect(official.isL4d2Row, isTrue);
+      expect(official.displayMap, 'Dark Carnival 1/5');
+      expect(official.mapFold, sortFold('Dark Carnival 1/5'));
+
+      for (final q in const ['c2m1', 'highway', 'dark carnival', '1/5']) {
+        final f = ServerFilter()..map = q;
+        expect(f.match(official, cat), isTrue, reason: 'query "$q" should match official row');
+        expect(f.match(community, cat), isFalse, reason: 'query "$q" should not match hotel row');
+      }
+
+      final fOff = ServerFilter()..l4d2OfficialOnly = true;
+      expect(fOff.narrowing, isTrue);
+      expect(fOff.match(official, cat), isTrue);
+      expect(fOff.match(community, cat), isFalse);
+    });
+  });
+}

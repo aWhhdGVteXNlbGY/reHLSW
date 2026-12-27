@@ -246,6 +246,7 @@ Master servers: => Glavni strežniki:
 Master server (host/port) => Glavni strežnik (host/port)
 Hide fake servers => Skrij lažne strežnike
 No bots => Brez botov
+Official Valve servers => Uradni strežniki Valve
 Hidden servers => Skriti strežniki
 1 more is connecting => Še 1 se povezuje
 No master server answered. => Noben glavni strežnik ni odgovoril.

@@ -42,6 +42,7 @@ const List<KeyDef> keyTable = [
   KeyDef('srv.f.geoRegion', KeyKind.text, '', maxChars: 40),
   KeyDef('srv.splitEuRegions', KeyKind.boolean, '0'),
   KeyDef('srv.f.noBots', KeyKind.boolean, '0'),
+  KeyDef('srv.f.l4d2Official', KeyKind.boolean, '0'),
   KeyDef('gi.cvars', KeyKind.boolean, '1'),
   KeyDef('gi.window.cvars', KeyKind.boolean, '0'),
   KeyDef('gi.players', KeyKind.boolean, '1'),

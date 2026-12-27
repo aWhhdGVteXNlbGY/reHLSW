@@ -321,7 +321,7 @@ class _ServerInfoWindowState extends State<ServerInfoWindow> {
       name: f.name.trim().isEmpty ? r.address : f.name,
       game: data.gameLabel,
       address: r.address,
-      map: f.map,
+      map: detailMapName(f.game, f.map),
       players: r.asked ? r.row.players : '',
       latency: data.latency,
       locked: f.password,
@@ -397,7 +397,7 @@ class _ServerInfoWindowState extends State<ServerInfoWindow> {
       ('Server', infoName(r)),
       ('Game', data.gameLabel),
       ('IP Address', r.address),
-      ('Map', f.map),
+      ('Map', detailMapName(f.game, f.map)),
     ];
     for (var i = 0; i < fields.length; i++) {
       final y = m.px(14) + i * m.px(28);

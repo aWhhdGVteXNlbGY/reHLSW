@@ -246,6 +246,7 @@ Master servers: => Pagrindiniai serveriai:
 Master server (host/port) => Pagrindinis serveris (host/port)
 Hide fake servers => Slėpti netikrus serverius
 No bots => Be botų
+Official Valve servers => Oficialūs Valve serveriai
 Hidden servers => Paslėpti serveriai
 1 more is connecting => Dar 1 jungiasi
 No master server answered. => Nė vienas pagrindinis serveris neatsakė.

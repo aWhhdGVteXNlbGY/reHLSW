@@ -233,6 +233,7 @@ Master servers: => Serveurs maîtres :
 Master server (host/port) => Serveur maître (hôte/port)
 Hide fake servers => Sans faux serveurs
 No bots => Sans bots
+Official Valve servers => Serveurs Valve officiels
 Hidden servers => Serveurs masqués
 1 more is connecting => 1 autre se connecte
 No master server answered. => Aucun serveur maître n'a répondu.

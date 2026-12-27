@@ -19,6 +19,7 @@ export 'src/common/md5.dart';
 export 'src/common/proxy.dart';
 export 'src/common/sha256.dart';
 export 'src/common/text.dart';
+export 'src/common/vtf.dart';
 export 'src/filter/ban_list.dart';
 export 'src/filter/client_observer.dart';
 export 'src/filter/fake_rules.dart';
@@ -98,6 +99,7 @@ export 'src/query/goldsrc.dart'
         reassemble,
         rehldsWonShortVersion,
         stripRehldsWonVersion;
+export 'src/query/l4d2.dart';
 export 'src/query/rehldswon.dart';
 export 'src/query/loopback_net.dart';
 export 'src/query/list_filter.dart';

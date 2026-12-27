@@ -8,6 +8,7 @@ import '../catalog/game_def.dart';
 import '../catalog/rules.dart';
 import 'arma3.dart';
 import 'desc_mode.dart';
+import 'l4d2.dart';
 import '../common/bytes.dart';
 import '../common/bzip2.dart';
 import '../common/text.dart';
@@ -141,6 +142,10 @@ ServerRecord? parseSourceInfo(GameDef d, Uint8List r, Endpoint from, int pingMs)
   if (tvName.isNotEmpty) raw['tvname'] = tvName;
   if (keywords.isNotEmpty) raw['keywords'] = keywords;
   final queue = (d.key == 'dayz' || real == 221100) && keywords.isNotEmpty ? dayzQueueFromKeywords(keywords) : 0;
+  var mode = d.match != null ? Rules.modeFrom(d.match, raw) ?? '' : '';
+  if (mode.isEmpty && keywords.isNotEmpty && (d.key == 'left4dead2' || real == 550 || folder.toLowerCase() == 'left4dead2')) {
+    mode = l4d2ModeFromKeywords(keywords);
+  }
   return ServerRecord(
     name: name,
     game: d.name,
@@ -159,7 +164,7 @@ ServerRecord? parseSourceInfo(GameDef d, Uint8List r, Endpoint from, int pingMs)
     bots: bots,
     queue: queue,
     raw: raw,
-    mode: d.match != null ? Rules.modeFrom(d.match, raw) ?? '' : '',
+    mode: mode,
     noExtra: noExtra,
     tv: r[p0 + 5] == 0x70,
   );
@@ -766,6 +771,18 @@ class GoldsrcFamily extends QueryFamily {
         version: markRehldsWonVersion(res.info!.version),
         rehldsWon: rwInfo,
       );
+    }
+    // Derive L4D2 mode from A2S keywords or mp_gamemode rule before descMode fallback.
+    if (res.info != null &&
+        res.info!.mode.isEmpty &&
+        (d.key == 'left4dead2' || res.info!.appId == 550 || res.info!.folder.toLowerCase() == 'left4dead2')) {
+      var l4d2Mode = l4d2ModeFromKeywords(res.info!.raw?['keywords'] ?? '');
+      if (l4d2Mode.isEmpty) {
+        l4d2Mode = l4d2ModeFromRules(res.rule('mp_gamemode'));
+      }
+      if (l4d2Mode.isNotEmpty) {
+        res.info = res.info!.copyWith(mode: l4d2Mode);
+      }
     }
     // rule 18a: the detail shows the mode of the list
     if (res.info != null) res.info = res.info!.copyWith(mode: descMode(c.env.catalog, d, res.info!));

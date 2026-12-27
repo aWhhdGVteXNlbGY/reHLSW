@@ -246,6 +246,7 @@ Master servers: => Serwery główne:
 Master server (host/port) => Serwer główny (host/port)
 Hide fake servers => Ukryj fałszywe serwery
 No bots => Bez botów
+Official Valve servers => Oficjalne serwery Valve
 Hidden servers => Ukryte serwery
 1 more is connecting => 1 gracz jeszcze dołącza
 No master server answered. => Żaden serwer główny nie odpowiedział.

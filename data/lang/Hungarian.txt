@@ -246,6 +246,7 @@ Master servers: => Mesterszerverek:
 Master server (host/port) => Mesterszerver (host/port)
 Hide fake servers => Hamisak elrejtése
 No bots => Botok nélkül
+Official Valve servers => Hivatalos Valve-szerverek
 Hidden servers => Rejtett szerverek
 1 more is connecting => még 1 csatlakozik
 No master server answered. => Egyetlen mesterszerver sem válaszolt.

@@ -246,6 +246,7 @@ Master servers: => Masterservere:
 Master server (host/port) => Masterserver (vert/port)
 Hide fake servers => Skjul falske servere
 No bots => Ingen boter
+Official Valve servers => Offisielle Valve-servere
 Hidden servers => Skjulte servere
 1 more is connecting => 1 til kobler til
 No master server answered. => Ingen masterserver svarte.

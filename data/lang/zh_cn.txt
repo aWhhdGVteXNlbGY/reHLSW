@@ -246,6 +246,7 @@ Master servers: => 主服务器：
 Master server (host/port) => 主服务器 (主机/端口)
 Hide fake servers => 隐藏虚假服务器
 No bots => 无机器人
+Official Valve servers => 官方 Valve 服务器
 Hidden servers => 已隐藏的服务器
 1 more is connecting => 另有 1 人正在连接
 No master server answered. => 没有主服务器响应。

@@ -44,6 +44,7 @@ void main() {
       'srv.ip': '1',
       'srv.splitEuRegions': '0',
       'srv.f.noBots': '0',
+      'srv.f.l4d2Official': '0',
       'gi.cvars': '1',
       'gi.window.cvars': '0',
       'gi.players': '1',

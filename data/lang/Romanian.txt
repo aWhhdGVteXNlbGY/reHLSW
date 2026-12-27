@@ -246,6 +246,7 @@ Master servers: => Servere master:
 Master server (host/port) => Server master (host/port)
 Hide fake servers => Ascunde servere false
 No bots => Fără boți
+Official Valve servers => Servere oficiale Valve
 Hidden servers => Servere ascunse
 1 more is connecting => încă 1 se conectează
 No master server answered. => Niciun server master nu a răspuns.

@@ -6,6 +6,9 @@ mixin _ServersModelFilter on _ServersModelBase {
   ServerFilter get filter {
     final (real, rawMod) = _ServersModelBase.realOf(game);
     final wd = _wardogsPathOf(game);
+    final l4d2Official = isL4d2Game && fL4d2Official;
+    final inet = l4d2Official && tab == ServersTab.internet ? internetList : null;
+    inet?._ensureStats();
     return ServerFilter()
       ..game = tab == ServersTab.internet ? '' : real
       ..mod = wd != null ? '' : rawMod
@@ -21,10 +24,12 @@ mixin _ServersModelFilter on _ServersModelBase {
       ..notFull = fNotFull
       ..hasPlayers = fHasPlayers
       ..noPassword = fNoPassword
-      ..noBots = fNoBots
+      ..noBots = !isWardogsGame && !isL4d2Game && fNoBots
       ..wdLimitedGear = isWardogsGame && fWdLimitedGear
       ..wdInfantryOnly = isWardogsGame && fWdInfantryOnly
       ..wdHardcore = isWardogsGame && fWdHardcore
+      ..l4d2OfficialOnly = l4d2Official
+      ..valveClusterIps = inet?._valveClusterIps ?? const <String>{}
       // 05 L9: every tab
       ..hideDead = hideDead
       ..noPingIsDead = hostHasQueries && tab == ServersTab.internet;
@@ -748,6 +753,7 @@ mixin _ServersModelFilter on _ServersModelBase {
     bool? wdLimitedGear,
     bool? wdInfantryOnly,
     bool? wdHardcore,
+    bool? l4d2Official,
     bool? dead,
     bool? fake,
   }) {
@@ -763,6 +769,7 @@ mixin _ServersModelFilter on _ServersModelBase {
         wdLimitedGear == null &&
         wdInfantryOnly == null &&
         wdHardcore == null &&
+        l4d2Official == null &&
         dead == null &&
         fake == null;
     final narrows = onlyText && !_viewDirty && !_orderDirty && _touchedRows.isEmpty && _narrows(fName, name ?? fName) && _narrows(fMap, map ?? fMap);
@@ -779,6 +786,7 @@ mixin _ServersModelFilter on _ServersModelBase {
     fWdLimitedGear = wdLimitedGear ?? fWdLimitedGear;
     fWdInfantryOnly = wdInfantryOnly ?? fWdInfantryOnly;
     fWdHardcore = wdHardcore ?? fWdHardcore;
+    fL4d2Official = l4d2Official ?? fL4d2Official;
     hideDead = dead ?? hideDead;
     hideFake = fake ?? hideFake;
     _saveFilters();
@@ -806,8 +814,9 @@ mixin _ServersModelFilter on _ServersModelBase {
       !fNotFull &&
       !fHasPlayers &&
       !fNoPassword &&
-      !fNoBots &&
+      ((isWardogsGame || isL4d2Game) || !fNoBots) &&
       (!isWardogsGame || (!fWdLimitedGear && !fWdInfantryOnly && !fWdHardcore)) &&
+      (!isL4d2Game || !fL4d2Official) &&
       !hideDead &&
       (hideFake || tab != ServersTab.internet) &&
       (!scanInstalledOnly || tab == ServersTab.internet);
@@ -832,6 +841,7 @@ mixin _ServersModelFilter on _ServersModelBase {
       wdLimitedGear: false,
       wdInfantryOnly: false,
       wdHardcore: false,
+      l4d2Official: false,
       dead: false,
       fake: tab == ServersTab.internet ? true : null,
     );

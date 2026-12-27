@@ -2,7 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/widgets.dart';
 import 'package:rehlsw_core/rehlsw_core.dart'
-    show GameDef, LiveResult, PlayerInfo, cvarRows, detailLines, rankingOf;
+    show GameDef, LiveResult, PlayerInfo, cvarRows, detailLines, detailMapName, rankingOf;
 
 import '../../core/band_data.dart';
 import '../../core/geo_service.dart';
@@ -403,7 +403,7 @@ class _MobileDetailsSheetState extends State<MobileDetailsSheet> {
     final infoRows = <(String, String)>[
       ('Game', gameText),
       ('Players', r.row.playersWithQueue),
-      if (f.map.isNotEmpty) ('Map', f.map),
+      if (f.map.isNotEmpty) ('Map', detailMapName(f.game, f.map)),
       (wardogs ? 'Join Code' : 'IP address', r.address),
       for (final k in const <String>['Limits', 'Version', 'Clients', 'AddOns', 'Mutators', 'Anticheat'])
         if (detail(k) ?? (k == 'Version' ? detail('Server version') : null) case final String v)

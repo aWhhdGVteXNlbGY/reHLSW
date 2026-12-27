@@ -246,6 +246,7 @@ Master servers: => Masterserver:
 Master server (host/port) => Masterserver (Host/Port)
 Hide fake servers => Fake-Server ausblenden
 No bots => Ohne Bots
+Official Valve servers => Offizielle Valve-Server
 Hidden servers => Ausgeblendete Server
 1 more is connecting => 1 weiterer verbindet sich
 No master server answered. => Kein Masterserver hat geantwortet.

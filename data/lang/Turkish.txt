@@ -233,6 +233,7 @@ Master servers: => Ana sunucular:
 Master server (host/port) => Ana sunucu (host/port)
 Hide fake servers => Sahte sunucuları gizle
 No bots => Bot yok
+Official Valve servers => Resmi Valve sunucuları
 Hidden servers => Gizli sunucular
 1 more is connecting => 1 kişi daha bağlanıyor
 No master server answered. => Hiçbir ana sunucu yanıt vermedi.

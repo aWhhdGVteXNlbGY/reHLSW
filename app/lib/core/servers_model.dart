@@ -74,6 +74,7 @@ class GameList {
   List<MapEntry<String, int>> _modsCache = const <MapEntry<String, int>>[];
   Map<String, (int, int)> _wardogsTierStats = const <String, (int, int)>{};
   Map<String, Map<String, (int, int)>> _wardogsRegionStats = const <String, Map<String, (int, int)>>{};
+  Set<String> _valveClusterIps = const <String>{};
 
   void bump() {
     version++;
@@ -94,11 +95,20 @@ class GameList {
     Map<String, int>? modCounts;
     Map<String, (int, int)>? wdTiers;
     Map<String, Map<String, (int, int)>>? wdRegions;
+    Map<String, int>? valveIpCounts;
     final isWardogs = game.toLowerCase() == 'wardogs';
+    final isL4d2 = isL4d2GameName(game);
     for (var i = 0; i < len; i++) {
       final r = rows[i];
       final isFake = r.fake != null;
       if (isFake) fakes++;
+      if (isL4d2) {
+        final mx = r.rec.max;
+        if ((mx == 0 || mx == 4 || mx == 8) && r.rec.host.isNotEmpty && isL4d2OfficialValveName(r.row.plain)) {
+          valveIpCounts ??= <String, int>{};
+          valveIpCounts[r.rec.host] = (valveIpCounts[r.rec.host] ?? 0) + 1;
+        }
+      }
       if (isWardogs) {
         final tier = r.row.wardogsTier;
         if (tier.isNotEmpty) {
@@ -130,6 +140,15 @@ class GameList {
     _folderStats = folderStats ?? const <String, (int, int)>{};
     _wardogsTierStats = wdTiers ?? const <String, (int, int)>{};
     _wardogsRegionStats = wdRegions ?? const <String, Map<String, (int, int)>>{};
+    if (valveIpCounts == null) {
+      _valveClusterIps = const <String>{};
+    } else {
+      final clusters = <String>{
+        for (final e in valveIpCounts.entries)
+          if (e.value >= l4d2ValveClusterMinCount) e.key,
+      };
+      _valveClusterIps = clusters.isEmpty ? const <String>{} : clusters;
+    }
     if (modCounts == null || modCounts.length < 2) {
       _modsCache = const <MapEntry<String, int>>[];
     } else {
@@ -814,6 +833,7 @@ abstract class _ServersModelBase extends ChangeNotifier {
   int fLatency = 0;
   bool fNotFull = false, fHasPlayers = false, fNoPassword = false, fNoBots = false, hideDead = false, hideFake = true;
   bool fWdLimitedGear = false, fWdInfantryOnly = false, fWdHardcore = false;
+  bool fL4d2Official = false;
 
   /// Cached live metadata (`Anti-Cheat`, `AddOns`, `Limits`) keyed by `ListRow.key`.
   final Map<String, ({String antiCheat, String addons, String limits})> _liveMeta =
@@ -1051,6 +1071,12 @@ abstract class _ServersModelBase extends ChangeNotifier {
   bool get isWardogsGame {
     final real = realOf(game).$1;
     return real.isNotEmpty && catalog.byName(real)?.key == 'wardogs';
+  }
+
+  /// True when Left 4 Dead 2 is the active game on the current tab.
+  bool get isL4d2Game {
+    final real = realOf(game).$1;
+    return real.isNotEmpty && catalog.byName(real)?.key == 'left4dead2';
   }
 
   /// True when the region filter dropdown is active and visible on the current tab/game.
@@ -1350,6 +1376,7 @@ abstract class _ServersModelBase extends ChangeNotifier {
     fWdLimitedGear = settings.getBool('srv.f.wdLimitedGear', false);
     fWdInfantryOnly = settings.getBool('srv.f.wdInfantryOnly', false);
     fWdHardcore = settings.getBool('srv.f.wdHardcore', false);
+    fL4d2Official = settings.getBool('srv.f.l4d2Official', false);
     _filtersKept = _filterValues();
     _sort = _sortOf(settings.get('srv.sort'), _sort);
     final (wc, wa) = _sortOf(settings.get('srv.sort.wardogs'), ('', true));
@@ -1412,6 +1439,7 @@ abstract class _ServersModelBase extends ChangeNotifier {
       'srv.f.wdLimitedGear': on(fWdLimitedGear),
       'srv.f.wdInfantryOnly': on(fWdInfantryOnly),
       'srv.f.wdHardcore': on(fWdHardcore),
+      'srv.f.l4d2Official': on(fL4d2Official),
       'srv.hideDead': on(hideDead),
       'srv.hideFake': on(hideFake),
     };
@@ -2063,6 +2091,7 @@ abstract class _ServersModelBase extends ChangeNotifier {
         fWdLimitedGear = false;
         fWdInfantryOnly = false;
         fWdHardcore = false;
+        fL4d2Official = false;
       }
       _saveFilters();
     }
@@ -2102,6 +2131,7 @@ abstract class _ServersModelBase extends ChangeNotifier {
           fWdLimitedGear = false;
           fWdInfantryOnly = false;
           fWdHardcore = false;
+          fL4d2Official = false;
           _saveFilters();
         }
       }

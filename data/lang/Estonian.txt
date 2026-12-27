@@ -246,6 +246,7 @@ Master servers: => Põhiserverid:
 Master server (host/port) => Põhiserver (host/port)
 Hide fake servers => Peida võltsserverid
 No bots => Ilma bottideta
+Official Valve servers => Ametlikud Valve'i serverid
 Hidden servers => Peidetud serverid
 1 more is connecting => Veel 1 ühendub
 No master server answered. => Ükski põhiserver ei vastanud.

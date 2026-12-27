@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:collection';
 import 'dart:math' as math;
+import 'dart:ui' as ui;
 
 import 'package:flutter/gestures.dart'
     show GestureDisposition, OneSequenceGestureRecognizer, PointerScrollEvent, kPrimaryMouseButton, kSecondaryMouseButton;
@@ -14,6 +15,7 @@ import '../../core/clipboard.dart';
 import '../../core/host_bridge.dart' show RconController, RconControllerAdmin, rconJoinRowHook;
 import '../../core/host_caps.dart';
 import '../../core/lang.dart' show Lang, tr, trValue;
+import '../../core/map_preview.dart';
 import '../../core/rows.dart';
 import '../../core/servers_model.dart';
 import '../../core/ui_settings.dart';
@@ -28,6 +30,7 @@ import '../widgets/paint.dart';
 import '../widgets/scroll_lane.dart';
 import 'bands.dart';
 import 'lists_parts.dart' show showSkinDialog;
+import 'map_preview_panel.dart';
 import 'server_list.dart';
 
 /// The server of the details band (area 06 S13): follows the selection and tracks it while the band is open and the window
@@ -719,8 +722,53 @@ class _BodyState extends State<DetailsBody> {
   double? _dragInfo, _dragPlayers;
   String _lastRulesSig = '';
   int _compactTab = 0;
+  ui.Image? _previewImage;
+  String _previewKey = '';
+  int _previewGen = 0;
 
   UiSettings get _ui => widget.ui;
+
+  void _setPreviewImage(ui.Image? next) {
+    if (identical(_previewImage, next)) return;
+    _previewImage?.dispose();
+    _previewImage = next;
+  }
+
+  void _syncMapPreview(String game, String map) {
+    final eligible = hostHasGames && map.isNotEmpty && MapPreviewLoader.supportsGame(game);
+    final key = eligible ? '${game.trim().toLowerCase()}|${map.trim().toLowerCase()}' : '';
+    if (key == _previewKey) return;
+    _previewKey = key;
+    final gen = ++_previewGen;
+    if (!eligible) {
+      _setPreviewImage(null);
+      return;
+    }
+    final hit = MapPreviewLoader.cached(game, map);
+    if (hit != null) {
+      _setPreviewImage(hit);
+      return;
+    }
+    _setPreviewImage(null);
+    unawaited(
+      MapPreviewLoader.load(game, map).then((img) {
+        if (!mounted || gen != _previewGen) {
+          img?.dispose();
+          return;
+        }
+        if (img != null) {
+          setState(() => _setPreviewImage(img));
+        }
+      }),
+    );
+  }
+
+  @override
+  void dispose() {
+    _previewGen++;
+    _setPreviewImage(null);
+    super.dispose();
+  }
 
   RconController? _activeRconFor(ListRow r) {
     final candidate = widget.rcon ?? RconController.controllerFor(r.key);
@@ -933,8 +981,9 @@ class _BodyState extends State<DetailsBody> {
         ),
       ));
     if (f.map.isNotEmpty) {
-      rows.add(('Map', value(f.map)));
+      rows.add(('Map', value(detailMapName(f.game, f.map))));
     }
+    _syncMapPreview(f.game, f.map);
     for (final k in const ['Limits', 'Version', 'Clients', 'AddOns', 'Mutators', 'Anticheat']) {
       final v = detail(k) ?? (k == 'Version' ? detail('Server version') : null);
       if (v != null && v.isNotEmpty) {
@@ -1269,10 +1318,12 @@ class _BodyState extends State<DetailsBody> {
         }
         final gap = lx(18);
         final w = box.maxWidth - m.px(12) - m.px(8);
+        final previewImg = _previewImage;
         final cols = bandColumns(
           w,
           players: showP,
           cvars: showC,
+          mapPreview: previewImg != null,
           info: _dragInfo ?? _ui.bandColumns['info'],
           playersW: _dragPlayers ?? _ui.bandColumns['players'],
           gap: gap,
@@ -1281,6 +1332,9 @@ class _BodyState extends State<DetailsBody> {
           infoMin: (m.sizeBandInfoMin * ls).roundToDouble(),
           playersMin: (m.sizeBandPlayersMin * ls).roundToDouble(),
           cvarsMin: (m.sizeBandCvarsMin * ls).roundToDouble(),
+          mapPreviewMin: lx(200),
+          mapPreviewDesign: lx(220),
+          mapPreviewMax: lx(256),
           // not wider than its graph (06 S10, 360 at most) unless dragged; no empty gap beside it
           infoMax: bandGraphWidth(double.infinity),
         );
@@ -1288,6 +1342,7 @@ class _BodyState extends State<DetailsBody> {
         final x0 = m.px(12);
         final px = x0 + cols.info + gap;
         final cx = (showP ? px + cols.players + gap : px);
+        final mx = showC ? cx + cols.cvars + gap : (showP ? px + cols.players + gap : px);
         final tableTop = m.px(32);
         final actionsH = m.px(34);
         final tableH = math.max(0.0, box.maxHeight - tableTop - m.px(36));
@@ -1550,6 +1605,21 @@ class _BodyState extends State<DetailsBody> {
                     ('Copy name and value', cvarRowText),
                   ],
                   onPanelMenu: _panelMenu,
+                ),
+              ),
+            ],
+            if (previewImg != null && cols.mapPreview > 2 * BandWell.insetOf(context)) ...<Widget>[
+              panelHead('Map', '', mx, cols.mapPreview),
+              Positioned(left: mx, top: tableTop, width: cols.mapPreview, height: tableH, child: const BandWell()),
+              Positioned(
+                left: mx + BandWell.insetOf(context),
+                top: tableTop + 1,
+                width: cols.mapPreview - 2 * BandWell.insetOf(context),
+                height: math.max(0.0, tableH - 2),
+                child: MapPreviewPanel(
+                  image: previewImg,
+                  rawMap: f.map,
+                  info: isL4d2GameName(f.game) ? l4d2MapInfo(f.map) : null,
                 ),
               ),
             ],

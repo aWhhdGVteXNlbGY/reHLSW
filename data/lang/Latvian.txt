@@ -246,6 +246,7 @@ Master servers: => Galvenie serveri:
 Master server (host/port) => Galvenais serveris (host/port)
 Hide fake servers => Slēpt viltus serverus
 No bots => Bez botiem
+Official Valve servers => Oficiālie Valve serveri
 Hidden servers => Slēptie serveri
 1 more is connecting => Vēl 1 savienojas
 No master server answered. => Neviens galvenais serveris neatbildēja.
