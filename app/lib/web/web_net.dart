@@ -289,7 +289,13 @@ class WebNet extends ServerNet {
   /// The rows at [eps] (query addresses) out of one snapshot. Where a port is the query port of one server and the game
   /// port of another, both are given: the caller knows its rows by their game port.
   @override
-  Future<List<ServerRecord>> requery(GameDef d, List<Endpoint> eps, {ProbeProgress? progress, bool Function()? cancelled}) async {
+  Future<List<ServerRecord>> requery(
+    GameDef d,
+    List<Endpoint> eps, {
+    ProbeProgress? progress,
+    RowSink? found,
+    bool Function()? cancelled,
+  }) async {
     if (!canAsk(d)) {
       throw StateError(needsDesktopNote);
     }
@@ -308,7 +314,12 @@ class WebNet extends ServerNet {
     for (final e in eps) {
       final key = '${e.host}:${e.port}';
       final q = s.byQuery[key], g = s.byGame[key];
-      out.addAll(<ServerRecord>[?q, ?g]);
+      if (q != null && out.add(q)) {
+        found?.call(q);
+      }
+      if (g != null && out.add(g)) {
+        found?.call(g);
+      }
       if (q != null || g != null) {
         answered++;
       }
@@ -316,6 +327,14 @@ class WebNet extends ServerNet {
     progress?.call(eps.length, answered);
     return out.toList();
   }
+
+  @override
+  Future<List<ServerRecord>> viewportRequery(
+    GameDef d,
+    List<Endpoint> eps, {
+    RowSink? found,
+    bool Function()? cancelled,
+  }) async => const <ServerRecord>[];
 
   @override
   ServerTracker? tracker(GameDef d, String host, int port, int qport, {void Function(LiveResult partial)? onPartial}) => null;

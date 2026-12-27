@@ -97,6 +97,9 @@ abstract class QueryFamily {
   /// Per-endpoint probes for families whose request embeds the target address (e.g. SA-MP).
   List<Uint8List> probesFor(GameDef d, Endpoint ep) => probes(d);
 
+  /// Time-aware per-endpoint probes (allows reusing cached per-endpoint challenge tokens).
+  List<Uint8List> probesForAt(GameDef d, Endpoint ep, int nowMs) => probesFor(d, ep);
+
   /// One answer as a record; null = not this family's answer. May throw [PacketError] (caught by [parseSafe]).
   ServerRecord? parse(GameDef d, Uint8List r, Endpoint from, int pingMs);
   int queryPort(GameDef d, int gamePort) => gamePort;
@@ -107,6 +110,12 @@ abstract class QueryFamily {
 
   /// The packet to send when [answer] is a challenge.
   Uint8List? challengeFor(Uint8List answer) => null;
+
+  /// Endpoint-aware challenge handler (updates per-endpoint challenge cache when present).
+  Uint8List? challengeForEndpoint(Uint8List answer, Endpoint ep, int nowMs) => challengeFor(answer);
+
+  /// Called when an endpoint fails to answer a round so stale cached challenges can be invalidated.
+  void onEndpointSilent(Endpoint ep) {}
 
   /// Requests for a server silent to [probes] twice (02 rule 5a); none by default.
   List<Uint8List> lastProbes(GameDef d) => const [];

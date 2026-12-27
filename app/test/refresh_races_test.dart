@@ -99,10 +99,11 @@ class _RaceNet extends FakeNet {
     GameDef d,
     List<Endpoint> eps, {
     ProbeProgress? progress,
+    RowSink? found,
     bool Function()? cancelled,
   }) async {
     if (!manualRequeries) {
-      return super.requery(d, eps, progress: progress, cancelled: cancelled);
+      return super.requery(d, eps, progress: progress, found: found, cancelled: cancelled);
     }
     requeries++;
     final h = _RequeryHandle(d.name, eps, cancelled);

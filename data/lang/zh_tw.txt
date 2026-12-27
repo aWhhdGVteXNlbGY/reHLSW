@@ -1120,3 +1120,4 @@ Live ping, players, cvars, and add-ons require the [[desktop app]]. => 即時延
 Web Lite: snapshot data. Live queries need the [[desktop app]]. => Web Lite：快照資料。即時查詢需要[[桌面版應用程式]]。
 Web Lite only shows servers from the public snapshot. Direct IP:port queries require the [[desktop app]]. => Web Lite 僅顯示公開快照中的伺服器。直接 IP:連接埠 查詢需要[[桌面版應用程式]]。
 Live ping requires the desktop app. => 即時延遲需要桌面版應用程式。
+Auto-refresh visible servers => 自動重新整理可見伺服器

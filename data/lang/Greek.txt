@@ -1120,3 +1120,4 @@ Live ping, players, cvars, and add-ons require the [[desktop app]]. => Το ζω
 Web Lite: snapshot data. Live queries need the [[desktop app]]. => Web Lite: δεδομένα στιγμιοτύπου. Τα ζωντανά ερωτήματα απαιτούν την [[εφαρμογή υπολογιστή]].
 Web Lite only shows servers from the public snapshot. Direct IP:port queries require the [[desktop app]]. => Το Web Lite εμφανίζει μόνο διακομιστές από το δημόσιο στιγμιότυπο. Τα άμεσα ερωτήματα IP:θύρα απαιτούν την [[εφαρμογή υπολογιστή]].
 Live ping requires the desktop app. => Το ζωντανό ping απαιτεί την εφαρμογή υπολογιστή.
+Auto-refresh visible servers => Αυτόματη ανανέωση ορατών διακομιστών

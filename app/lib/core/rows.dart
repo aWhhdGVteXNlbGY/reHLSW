@@ -72,6 +72,15 @@ class ListRow {
   /// The same two moments in running time (05 L32a): how old an answer is never hangs on the system clock.
   Duration? askedMono, answeredMono;
 
+  /// Consecutive silent probes in the current session (used for dead-row backoff in viewport refresh).
+  int consecutiveSilent = 0;
+
+  /// Last stats snapshot counted into [ServersModel]'s visible totals (for O(1) incremental updates).
+  int statsEpoch = -1;
+  bool countedLive = false;
+  int countedPlayers = 0;
+  bool countedQueued = false;
+
   ServerRow? _row;
   FakeItem? _fakeItem;
   String? _fakeItemFamily;
@@ -288,6 +297,7 @@ class ListRow {
     asked = true;
     online = true;
     pending = false;
+    consecutiveSilent = 0;
     askedAt = at ?? askedAt;
     answeredAt = at ?? answeredAt;
     askedMono = mono ?? askedMono;
@@ -299,6 +309,7 @@ class ListRow {
     _recordPing(0);
     online = false;
     pending = false;
+    consecutiveSilent++;
     askedAt = at ?? askedAt;
     askedMono = mono ?? askedMono;
     _row = null;

@@ -35,9 +35,9 @@ import 'zandronum.dart';
 
 /// Family name (the "family" of a game) to its object. An unknown family gets no answers.
 class Families {
-  Families([Clock? clock]) {
+  Families([Clock? clock, A2sChallengeCache? challengeCache]) {
     final l = <QueryFamily>[
-      GoldsrcFamily(),
+      GoldsrcFamily(challengeCache: challengeCache),
       Quake3Family(),
       QuakeWorldFamily(),
       Quake2Family(),
@@ -72,7 +72,7 @@ class Families {
 
 /// Probes and details of servers on one environment.
 class Queries {
-  Queries(this.env) : families = Families(env.clock);
+  Queries(this.env, {A2sChallengeCache? challengeCache}) : families = Families(env.clock, challengeCache);
   final QueryEnv env;
   final Families families;
 

@@ -173,7 +173,7 @@ Future<BulkResult> bulkProbe(
           if (!quick) nIn++;
         }
         if (!quick || found.containsKey(ep)) continue;
-        final ch = family.challengeFor(b);
+        final ch = family.challengeForEndpoint(b, ep, rxAt);
         if (ch != null) {
           final n = (challenged[ep] ?? 0) + 1;
           challenged[ep] = n;
@@ -270,7 +270,10 @@ Future<BulkResult> bulkProbe(
       var pktCount = 0;
 
       Future<void> sendEndpoint(Endpoint ep) async {
-        final probes = round < 2 ? family.probesFor(d, ep) : last;
+        if (round == 1 && !alive.contains(ep)) {
+          family.onEndpointSilent(ep);
+        }
+        final probes = round < 2 ? family.probesForAt(d, ep, clock.nowMs()) : last;
         for (final pr in probes) {
           if (isCancelled()) return;
           await udp.send(pr, ep);
@@ -443,6 +446,11 @@ Future<BulkResult> bulkProbe(
       await rx;
     } finally {
       udp.close();
+    }
+  }
+  for (final e in eps) {
+    if (!found.containsKey(e) && !fallback.containsKey(e)) {
+      family.onEndpointSilent(e);
     }
   }
   if (isCancelled()) return BulkResult(found.values.toList(), const []);
@@ -668,4 +676,220 @@ Future<List<ServerRecord>> _single(Queries q, QueryFamily family, GameDef d, Lis
   pump();
   await done.future;
   return res;
+}
+
+/// Rate-limit-safe single-socket UDP viewport probe (1 round, 0 retries).
+/// Never falls back to per-server [_single] sockets below 64 rows.
+/// Paces globally (~40 tx pps, burst 8) and interleaves per IP (max [maxInFlightPerIp] in-flight
+/// and at least [perIpSpacingMs] between sends to the same IP) so multi-port hosts trickle cleanly
+/// without bursts or head-of-line stalls. Skips endpoints actively tracked by Details/Preview.
+Future<List<ServerRecord>> viewportProbe(
+  Queries q,
+  GameDef d,
+  List<Endpoint> eps, {
+  RowSink? found,
+  bool Function()? cancelled,
+  int globalPps = 40,
+  int globalBurst = 8,
+  int perIpSpacingMs = 250,
+  int maxInFlightPerIp = 2,
+  int tailWaitMs = 900,
+}) async {
+  bool isCancelled() => cancelled?.call() ?? false;
+  if (eps.isEmpty || isCancelled()) return const [];
+  final family = q.families.of(d);
+  if (family == null || !family.usesUdp || !quickFamily(family.name) || family.probes(d).isEmpty) {
+    return const [];
+  }
+  final env = q.env;
+  final clock = env.clock;
+  final targets = <Endpoint>[];
+  final want = <Endpoint>{};
+  for (final ep in eps) {
+    if (env.gate.tracked(ep.host, ep.port)) continue;
+    if (want.add(ep)) targets.add(ep);
+  }
+  if (targets.isEmpty || isCancelled()) return const [];
+
+  final udp = await env.net.bulkUdp();
+  if (udp == null) return const [];
+  final timedUdp = udp is TimedBulkUdp ? udp as TimedBulkUdp : null;
+
+  final foundMap = <Endpoint, ServerRecord>{};
+  final sentAt = <Endpoint, int>{};
+  final challenged = <Endpoint, int>{};
+  final inFlightByIp = <String, Map<Endpoint, int>>{};
+  final lastSentByIp = <String, int>{};
+  final queue = ListQueue<Endpoint>.from(targets);
+  var lastSend = clock.nowMs();
+  var stop = false;
+
+  final pps = globalPps > 0 ? globalPps : 40;
+  final burst = globalBurst > 0 ? globalBurst : 8;
+  var tokens = burst.toDouble();
+  var lastRefillMs = clock.nowMs();
+
+  void refillTokens(int now) {
+    final dt = now - lastRefillMs;
+    if (dt > 0) {
+      tokens = (tokens + dt * pps / 1000.0).clamp(0.0, burst.toDouble());
+      lastRefillMs = now;
+    }
+  }
+
+  void pruneTimedOutInFlight(int now) {
+    if (inFlightByIp.isEmpty) return;
+    final emptyIps = <String>[];
+    inFlightByIp.forEach((ip, map) {
+      map.removeWhere((_, at) => now - at >= tailWaitMs);
+      if (map.isEmpty) emptyIps.add(ip);
+    });
+    for (final ip in emptyIps) {
+      inFlightByIp.remove(ip);
+    }
+  }
+
+  Future<void> rxLoop() async {
+    while (!stop && !isCancelled()) {
+      try {
+        final Uint8List b;
+        final Endpoint ep;
+        final int rxAt;
+        if (timedUdp != null) {
+          final m = await timedUdp.receiveTimed(50);
+          if (m == null || stop || isCancelled()) continue;
+          (b, ep, rxAt) = m;
+        } else {
+          final m = await udp.receive(50);
+          if (m == null || stop || isCancelled()) continue;
+          (b, ep) = m;
+          rxAt = clock.nowMs();
+        }
+        if (!want.contains(ep) || foundMap.containsKey(ep)) continue;
+        final ch = family.challengeForEndpoint(b, ep, rxAt);
+        if (ch != null) {
+          final n = (challenged[ep] ?? 0) + 1;
+          challenged[ep] = n;
+          if (n > 1) continue;
+          final beforeSend = clock.nowMs();
+          sentAt[ep] = beforeSend;
+          lastSentByIp[ep.host] = beforeSend;
+          if (beforeSend > lastSend) lastSend = beforeSend;
+          final ipMap = inFlightByIp[ep.host];
+          if (ipMap != null && ipMap.containsKey(ep)) {
+            ipMap[ep] = beforeSend;
+          }
+          unawaited(udp.send(ch, ep).then((_) {
+            if (!stop && !isCancelled()) {
+              final now = clock.nowMs();
+              sentAt[ep] = now;
+              lastSentByIp[ep.host] = now;
+              if (now > lastSend) lastSend = now;
+            }
+          }, onError: (Object _) {}));
+          continue;
+        }
+        final ping = rxAt - (sentAt[ep] ?? rxAt);
+        var f = parseSafe(family, d, b, ep, ping < 1 ? 1 : ping);
+        if (f == null) continue;
+        f = family.quickFinish(env, d, f.copyWith(queryPort: ep.port));
+        if (!foundMap.containsKey(ep) && listKeeps(env.catalog, d, f) && !family.isFallbackAnswer(d, f)) {
+          foundMap[ep] = f;
+          final ipMap = inFlightByIp[ep.host];
+          if (ipMap != null) {
+            ipMap.remove(ep);
+            if (ipMap.isEmpty) inFlightByIp.remove(ep.host);
+          }
+          found?.call(f);
+        }
+      } on Object {
+        if (stop) break;
+      }
+    }
+  }
+
+  Future<void>? rx;
+  try {
+    rx = rxLoop();
+    var sentTotal = 0;
+    while (queue.isNotEmpty && !isCancelled()) {
+      final now = clock.nowMs();
+      refillTokens(now);
+      pruneTimedOutInFlight(now);
+      if (tokens < 1.0) {
+        final wait = ((1.0 - tokens) * 1000.0 / pps).ceil().clamp(1, 50);
+        await clock.delay(wait);
+        continue;
+      }
+      Endpoint? picked;
+      var minWaitMs = 50;
+      for (final cand in queue) {
+        final ip = cand.host;
+        final lastIp = lastSentByIp[ip];
+        final spacingLeft = lastIp == null ? 0 : perIpSpacingMs - (now - lastIp);
+        final ipFlight = inFlightByIp[ip];
+        final flightCount = ipFlight?.length ?? 0;
+        if (spacingLeft <= 0 && flightCount < maxInFlightPerIp) {
+          picked = cand;
+          break;
+        }
+        var waitForCand = spacingLeft > 0 ? spacingLeft : 0;
+        if (flightCount >= maxInFlightPerIp && ipFlight != null && ipFlight.isNotEmpty) {
+          var oldest = now;
+          for (final t in ipFlight.values) {
+            if (t < oldest) oldest = t;
+          }
+          final flightLeft = tailWaitMs - (now - oldest);
+          if (flightLeft > waitForCand) waitForCand = flightLeft;
+        }
+        if (waitForCand > 0 && waitForCand < minWaitMs) {
+          minWaitMs = waitForCand;
+        }
+      }
+      if (picked == null) {
+        await clock.delay(minWaitMs.clamp(1, 50));
+        continue;
+      }
+      queue.remove(picked);
+      final probes = family.probesForAt(d, picked, now);
+      if (probes.isEmpty) continue;
+      for (final pr in probes) {
+        if (isCancelled()) break;
+        await udp.send(pr, picked);
+        final sentMs = clock.nowMs();
+        sentAt[picked] = sentMs;
+        lastSentByIp[picked.host] = sentMs;
+        if (sentMs > lastSend) lastSend = sentMs;
+        tokens = (tokens - 1.0).clamp(0.0, burst.toDouble());
+      }
+      if (isCancelled()) break;
+      (inFlightByIp[picked.host] ??= <Endpoint, int>{})[picked] = sentAt[picked] ?? clock.nowMs();
+      env.gate.note(picked.host, picked.port, clock.nowMs() - env.gate.gapMs + bulkGapAfterMs);
+      sentTotal++;
+      if (sentTotal % 4 == 0) {
+        await clock.delay(0);
+      }
+    }
+    if (!isCancelled()) {
+      final deadline = lastSend + tailWaitMs;
+      while (foundMap.length < want.length && !isCancelled()) {
+        final left = deadline - clock.nowMs();
+        if (left <= 0) break;
+        await clock.delay(left < 50 ? left : 50);
+      }
+    }
+  } finally {
+    stop = true;
+    try {
+      await rx;
+    } finally {
+      udp.close();
+    }
+  }
+  for (final ep in targets) {
+    if (!foundMap.containsKey(ep)) {
+      family.onEndpointSilent(ep);
+    }
+  }
+  return foundMap.values.toList();
 }

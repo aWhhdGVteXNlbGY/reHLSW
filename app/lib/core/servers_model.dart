@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:collection';
 import 'dart:convert';
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart';
@@ -541,12 +542,165 @@ abstract class _ServersModelBase extends ChangeNotifier {
 
   /// True when "Minimize (no traffic)" (`Ctrl+M`) paused all live tracking and auto-refresh.
   bool _minimizedNoTraffic = false;
+  bool _appHidden = false;
+  bool _unfocusedPaused = false;
+  Timer? _unfocusPauseTimer;
   bool _autoRefreshWanted = false;
+  bool _autoRefreshActive = false;
 
   bool get minimizedNoTraffic => _minimizedNoTraffic;
 
-  /// True while all background traffic is suspended (minimized no-traffic mode or while a game is running).
-  bool get isTrafficPaused => _minimizedNoTraffic || playing.isNotEmpty;
+  /// True while all background traffic is suspended (minimized no-traffic mode, OS minimize, or while a game is running).
+  bool get isTrafficPaused => _minimizedNoTraffic || _appHidden || playing.isNotEmpty;
+
+  /// True while background viewport refresh is paused (minimized, unfocused for > 15 s, or playing a game).
+  bool get isViewportRefreshPaused => isTrafficPaused || _unfocusedPaused;
+
+  static const Duration unfocusPauseDelay = Duration(seconds: 15);
+  static const Duration viewportScrollDebounce = Duration(milliseconds: 500);
+  static const Duration viewportStaleAge = Duration(seconds: 60);
+  static const Duration viewportDeadBackoff = Duration(seconds: 120);
+  static const Duration viewportCacheFlushEvery = Duration(minutes: 5);
+  static const int viewportPerIpMax = 16;
+  static const List<int> autoRefreshChoices = <int>[0, 15, 30, 60, 120];
+
+  int _viewportFirst = 0;
+  int _viewportVisible = 40;
+  bool _viewportSet = false;
+  Timer? _scrollViewportTimer;
+  Timer? _periodicViewportTimer;
+  bool _viewportRefreshing = false;
+  int _viewportGen = 0;
+  final Map<String, int> _viewportIpOffset = <String, int>{};
+  bool _viewportCacheDirty = false;
+  Duration? _lastCacheSaveMono;
+
+  /// Optional periodic viewport auto-refresh interval in seconds (0 = Off, 15, 30, 60, 120).
+  int get autoRefreshSeconds {
+    final v = settings.getInt('srv.autoRefreshSeconds', 0);
+    return autoRefreshChoices.contains(v) ? v : 0;
+  }
+
+  void setAutoRefreshSeconds(int seconds) {
+    final next = autoRefreshChoices.contains(seconds) ? seconds : 0;
+    if (autoRefreshSeconds == next && settings.ini.containsKey('srv.autoRefreshSeconds')) {
+      return;
+    }
+    _setting('srv.autoRefreshSeconds', '$next');
+    _syncPeriodicViewportTimer();
+    _changed(view: false);
+  }
+
+  /// Updates the current non-persisted visible row range from the server list widget.
+  void setViewport(int first, int visible) {
+    final f = first < 0 ? 0 : first;
+    final v = visible < 1 ? 40 : visible;
+    if (_viewportSet && _viewportFirst == f && _viewportVisible == v) {
+      return;
+    }
+    final scrolled = _viewportSet && _viewportFirst != f;
+    _viewportFirst = f;
+    _viewportVisible = v;
+    _viewportSet = true;
+    if (scrolled && !_disposed && hostHasQueries && tab == ServersTab.internet && !isViewportRefreshPaused) {
+      _scheduleScrollViewportRefresh();
+    }
+  }
+
+  /// Updates OS window lifecycle state (hidden/paused/inactive/resumed) for background refresh pausing.
+  void setAppLifecycle({required bool hidden, required bool inactive}) {
+    if (_disposed) {
+      return;
+    }
+    if (hidden) {
+      _unfocusPauseTimer?.cancel();
+      _unfocusPauseTimer = null;
+      if (!_appHidden) {
+        _appHidden = true;
+        _cancelViewportRefresh();
+      }
+      return;
+    }
+    if (inactive) {
+      _appHidden = false;
+      if (!_unfocusedPaused && _unfocusPauseTimer == null) {
+        _unfocusPauseTimer = Timer(unfocusPauseDelay, () {
+          _unfocusPauseTimer = null;
+          if (_disposed) {
+            return;
+          }
+          _unfocusedPaused = true;
+          _cancelViewportRefresh();
+        });
+      }
+      return;
+    }
+    _unfocusPauseTimer?.cancel();
+    _unfocusPauseTimer = null;
+    final wasPaused = _appHidden || _unfocusedPaused || _minimizedNoTraffic;
+    _appHidden = false;
+    _unfocusedPaused = false;
+    if (_minimizedNoTraffic) {
+      setMinimizedNoTraffic(false);
+    }
+    _syncPeriodicViewportTimer();
+    if (wasPaused && hostHasQueries && tab == ServersTab.internet && !isViewportRefreshPaused) {
+      unawaited(refreshViewportIfStale());
+    }
+  }
+
+  void _cancelViewportRefresh() {
+    _viewportGen++;
+    _scrollViewportTimer?.cancel();
+    _scrollViewportTimer = null;
+    _periodicViewportTimer?.cancel();
+    _periodicViewportTimer = null;
+  }
+
+  void _scheduleScrollViewportRefresh() {
+    _scrollViewportTimer?.cancel();
+    _scrollViewportTimer = Timer(viewportScrollDebounce, () {
+      _scrollViewportTimer = null;
+      if (!_disposed && !isViewportRefreshPaused && tab == ServersTab.internet) {
+        unawaited(refreshViewportIfStale());
+      }
+    });
+  }
+
+  void _syncPeriodicViewportTimer() {
+    _periodicViewportTimer?.cancel();
+    _periodicViewportTimer = null;
+    final secs = autoRefreshSeconds;
+    if (_disposed || !hostHasQueries || secs <= 0 || isViewportRefreshPaused || !_autoRefreshActive) {
+      return;
+    }
+    _periodicViewportTimer = Timer(Duration(seconds: secs), _onPeriodicViewportTick);
+  }
+
+  Future<void> _onPeriodicViewportTick() async {
+    _periodicViewportTimer = null;
+    if (_disposed || !hostHasQueries || autoRefreshSeconds <= 0 || !_autoRefreshActive) {
+      return;
+    }
+    if (!isViewportRefreshPaused && tab == ServersTab.internet) {
+      await refreshViewport(periodic: true);
+    }
+    // Fixed-delay: start the next countdown only after the current wave finishes.
+    _syncPeriodicViewportTimer();
+  }
+
+  void _markViewportCacheDirty() {
+    _viewportCacheDirty = true;
+    final m = _mono();
+    final last = _lastCacheSaveMono;
+    if (last == null) {
+      _lastCacheSaveMono = m;
+      return;
+    }
+    if (m - last >= viewportCacheFlushEvery) {
+      saveCache();
+    }
+  }
 
   int _rowRefreshGen = 0;
 
@@ -637,6 +791,7 @@ abstract class _ServersModelBase extends ChangeNotifier {
         _auto?.cancel();
         _auto = null;
       }
+      _cancelViewportRefresh();
       stopAllRefreshes();
     } else {
       if (_note == 'Minimized (no traffic).') {
@@ -646,6 +801,7 @@ abstract class _ServersModelBase extends ChangeNotifier {
       if (!isTrafficPaused && _autoRefreshWanted && !_disposed) {
         _auto ??= Timer.periodic(const Duration(seconds: refreshCheckSeconds), (_) => unawaited(refreshEntries()));
       }
+      _syncPeriodicViewportTimer();
     }
     _changed(view: false);
   }
@@ -660,9 +816,13 @@ abstract class _ServersModelBase extends ChangeNotifier {
         _auto?.cancel();
         _auto = null;
       }
+      _cancelViewportRefresh();
       stopAllRefreshes();
-    } else if (!nowPlaying && wasPlaying && !_minimizedNoTraffic && _autoRefreshWanted && !_disposed) {
-      _auto ??= Timer.periodic(const Duration(seconds: refreshCheckSeconds), (_) => unawaited(refreshEntries()));
+    } else if (!nowPlaying && wasPlaying && !isTrafficPaused) {
+      if (_autoRefreshWanted && !_disposed) {
+        _auto ??= Timer.periodic(const Duration(seconds: refreshCheckSeconds), (_) => unawaited(refreshEntries()));
+      }
+      _syncPeriodicViewportTimer();
     }
     _changed(view: false);
   }
@@ -1587,6 +1747,8 @@ abstract class _ServersModelBase extends ChangeNotifier {
   /// slices of [cacheSlice] rows, one per event loop turn, so the end of a big scan never stops the window for the whole
   /// file (05 L27c); the bytes are those of one whole write. A newer save replaces one still running; [flushCache] ends it.
   void saveCache() {
+    _viewportCacheDirty = false;
+    _lastCacheSaveMono = _mono();
     if (_pendingCacheSlices.isNotEmpty || _inFlightCacheSlices.isNotEmpty) {
       _hydrateAllPendingCache();
     }
@@ -1623,6 +1785,9 @@ abstract class _ServersModelBase extends ChangeNotifier {
 
   /// A cache write still running is finished now (exit, tests); refused saves get their last try (13 S6b).
   void flushCache() {
+    if (_viewportCacheDirty && _cacheJob == null) {
+      saveCache();
+    }
     final job = _cacheJob;
     if (job != null) {
       _cacheStep(job, all: true, syncWrite: true);
@@ -1765,6 +1930,7 @@ abstract class _ServersModelBase extends ChangeNotifier {
   static const int _isolateCacheSliceMinBytes = 16384;
 
   void _loadCache() {
+    _lastCacheSaveMono = _mono();
     final b = _readBytes('servers.cache.json', _CacheJob.fileMax);
     if (b == null || b.isEmpty) {
       return;
@@ -2017,6 +2183,9 @@ abstract class _ServersModelBase extends ChangeNotifier {
     if (t == tab) {
       return;
     }
+    _viewportGen++;
+    _scrollViewportTimer?.cancel();
+    _scrollViewportTimer = null;
     _multi.remove(tab);
     _anchor.remove(tab);
     tab = t;
@@ -2175,6 +2344,9 @@ abstract class _ServersModelBase extends ChangeNotifier {
     }
     final isMod = name.indexOf(modSep) > 0;
     if (real != game) {
+      _viewportGen++;
+      _scrollViewportTimer?.cancel();
+      _scrollViewportTimer = null;
       _multi.remove(tab);
       _anchor.remove(tab);
       final prevReal = realOf(game).$1;
@@ -3168,6 +3340,11 @@ abstract class _ServersModelBase extends ChangeNotifier {
       unawaited(refreshAll());
       return;
     }
+    final d = catalog.byName(name);
+    if (!g.scanning && g.rows.isNotEmpty && supportsViewportRefresh(d)) {
+      unawaited(refreshViewportIfStale());
+      return;
+    }
     final since = g.lastAuto ?? g.at;
     if (!g.scanning && since != null && autoQuickRefresh(g.rows.length, _age(since))) {
       g.lastAuto = now();
@@ -3253,6 +3430,8 @@ abstract class _ServersModelBase extends ChangeNotifier {
   int? _fakeMatchesCache;
   Set<ListRow>? _fakeMatchRows;
   final Set<ListRow> _touchedRows = Set<ListRow>.identity();
+  static int _nextViewEpoch = 1;
+  int _viewEpoch = 0;
   int _visibleLiveCount = 0;
   int _visiblePlayerCount = 0;
   int _visibleQueueCount = 0;
@@ -3261,7 +3440,40 @@ abstract class _ServersModelBase extends ChangeNotifier {
   bool _flipOnly = false;
   bool _orderDirty = false;
 
+  int _bumpViewEpoch() => _viewEpoch = _nextViewEpoch++;
+
+  void _stampRowStats(ListRow r, int epoch) {
+    r
+      ..statsEpoch = epoch
+      ..countedLive = !r.pending
+      ..countedPlayers = r.rec.players
+      ..countedQueued = r.rec.queue > 0;
+  }
+
+  /// Updates cached visible totals in O(1) after an in-place row update.
+  void _syncRowVisibleStats(ListRow r) {
+    if (_visibleStatsDirty || r.statsEpoch != _viewEpoch) {
+      return;
+    }
+    final nextLive = !r.pending;
+    final nextPlayers = r.rec.players;
+    final nextQueued = r.rec.queue > 0;
+    if (nextLive != r.countedLive) {
+      _visibleLiveCount += nextLive ? 1 : -1;
+      r.countedLive = nextLive;
+    }
+    if (nextPlayers != r.countedPlayers) {
+      _visiblePlayerCount += nextPlayers - r.countedPlayers;
+      r.countedPlayers = nextPlayers;
+    }
+    if (nextQueued != r.countedQueued) {
+      _visibleQueueCount += nextQueued ? 1 : -1;
+      r.countedQueued = nextQueued;
+    }
+  }
+
   void _recomputeVisibleStats() {
+    final epoch = _bumpViewEpoch();
     var live = 0;
     var players = 0;
     var queued = 0;
@@ -3270,6 +3482,7 @@ abstract class _ServersModelBase extends ChangeNotifier {
       if (!r.pending) live++;
       players += r.rec.players;
       if (r.rec.queue > 0) queued++;
+      _stampRowStats(r, epoch);
     }
     _visibleLiveCount = live;
     _visiblePlayerCount = players;
@@ -3348,6 +3561,10 @@ abstract class _ServersModelBase extends ChangeNotifier {
   Future<void> refreshAll({bool purge = true});
   Future<void> quickRefresh({bool auto = false});
   Future<void> refreshRow(ListRow r, {bool force = false});
+  bool supportsViewportRefresh(GameDef? d);
+  Future<void> refreshViewport({bool periodic = false});
+  Future<void> refreshViewportIfStale();
+  bool _hasUdpCarrier(GameDef d);
   void stopRefresh();
   Future<void> refreshEntries({bool all = false});
   Future<void> searchLan({bool purge = true});
@@ -3711,7 +3928,7 @@ abstract class _ServersModelBase extends ChangeNotifier {
         return;
       }
       final d = catalog.byName(game);
-      if (d == null || d.family.isEmpty || !net.canAsk(d)) {
+      if (d == null || !_hasUdpCarrier(d) || !net.canAsk(d)) {
         return;
       }
       final byQuery = <Endpoint, List<ListRow>>{};
@@ -3864,16 +4081,17 @@ abstract class _ServersModelBase extends ChangeNotifier {
       _modes = null;
     }
     if (!_viewDirty) {
-      for (var i = 0; i < _view.length; i++) {
-        if (identical(_view[i], r)) {
-          _touchedRows.add(r);
-          _visibleStatsDirty = true;
-          rowsTick.value++;
-          if (modeChanged) {
-            notifyListeners();
-          }
-          return;
+      if (_visibleStatsDirty) {
+        _recomputeVisibleStats();
+      }
+      if (r.statsEpoch == _viewEpoch) {
+        _touchedRows.add(r);
+        _syncRowVisibleStats(r);
+        rowsTick.value++;
+        if (modeChanged) {
+          notifyListeners();
         }
+        return;
       }
     }
     _rowsChanged(<ListRow>[r]);
@@ -3954,6 +4172,11 @@ abstract class _ServersModelBase extends ChangeNotifier {
     _completeDeferredCacheLoad();
     _auto?.cancel();
     _auto = null;
+    _autoRefreshActive = false;
+    _cancelViewportRefresh();
+    _unfocusPauseTimer?.cancel();
+    _unfocusPauseTimer = null;
+    _viewportIpOffset.clear();
     for (final g in _internet.values) {
       final s = g._stream;
       if (s != null) {

@@ -88,6 +88,14 @@ class CoreNet implements ServerNet {
     ..saveFarms = farmStore?.save;
   late final StaticFeed staticFeed = StaticFeed(env, wallNow: _wallNow);
   late final InternetLists internet = InternetLists(env, cache: cache, blacklists: blacklists, bans: bans);
+
+  /// Optional shared A2S challenge cache (wired by ChallengeReusingServerNet for bulk and viewport requeries).
+  A2sChallengeCache? challengeCache;
+
+  @override
+  void attachChallengeCache(A2sChallengeCache cache) {
+    challengeCache = cache;
+  }
   late final ClientObserver? _observer = bans == null ? null : ClientObserver(env, bans!);
   @override
   final Queries queries;
@@ -304,8 +312,166 @@ class CoreNet implements ServerNet {
   }
 
   @override
-  Future<List<ServerRecord>> requery(GameDef d, List<Endpoint> eps, {ProbeProgress? progress, bool Function()? cancelled}) =>
-      internet.requery(d, eps, progress: progress, cancelled: cancelled);
+  Future<List<ServerRecord>> requery(
+    GameDef d,
+    List<Endpoint> eps, {
+    ProbeProgress? progress,
+    RowSink? found,
+    bool Function()? cancelled,
+  }) async {
+    if (d.family.isNotEmpty) {
+      return internet.requery(
+        d,
+        eps,
+        progress: progress,
+        found: found,
+        cancelled: cancelled,
+        challengeCache: challengeCache,
+      );
+    }
+    final carriers = <GameDef>[
+      for (final c in askedAs(env.catalog, d))
+        if (c.family.isNotEmpty) c,
+    ];
+    if (carriers.isEmpty) {
+      return internet.requery(
+        d,
+        eps,
+        progress: progress,
+        found: found,
+        cancelled: cancelled,
+        challengeCache: challengeCache,
+      );
+    }
+    final limited = eps.take(5000).toList();
+    if (limited.isEmpty || (cancelled?.call() ?? false)) {
+      return const <ServerRecord>[];
+    }
+    final carrierByKey = <String, GameDef>{for (final c in carriers) c.key: c};
+    final knownByCarrier = <String, List<Endpoint>>{};
+    final unknown = <Endpoint>[];
+    for (final ep in limited) {
+      final ck = _carrierOf['${ep.host.toLowerCase()}:${ep.port}'];
+      if (ck != null && carrierByKey.containsKey(ck)) {
+        (knownByCarrier[ck] ??= <Endpoint>[]).add(ep);
+      } else {
+        unknown.add(ep);
+      }
+    }
+    final out = <ServerRecord>[];
+    final answered = <Endpoint>{};
+    var askedDone = 0;
+
+    void takeAnswer(GameDef carrier, ServerRecord f) {
+      final ep = Endpoint(f.host, f.queryPort > 0 ? f.queryPort : f.port);
+      _carrier(f.host, f.port, carrier.key);
+      if (ep.port != f.port) {
+        _carrier(ep.host, ep.port, carrier.key);
+      }
+      if (answered.add(ep)) {
+        final shaped = f.copyWith(game: d.name);
+        out.add(shaped);
+        found?.call(shaped);
+      }
+    }
+
+    for (final entry in knownByCarrier.entries) {
+      if (cancelled?.call() ?? false) break;
+      final carrier = carrierByKey[entry.key]!;
+      final batch = entry.value;
+      final baseAsked = askedDone;
+      final got = await internet.requery(
+        carrier,
+        batch,
+        progress: progress == null ? null : (a, n) => progress(baseAsked + a, answered.length),
+        found: (f) => takeAnswer(carrier, f),
+        cancelled: cancelled,
+        challengeCache: challengeCache,
+      );
+      for (final f in got) {
+        takeAnswer(carrier, f);
+      }
+      askedDone += batch.length;
+    }
+
+    var remaining = unknown;
+    for (final carrier in carriers) {
+      if (remaining.isEmpty || (cancelled?.call() ?? false)) break;
+      final baseAsked = askedDone;
+      final got = await internet.requery(
+        carrier,
+        remaining,
+        progress: progress == null ? null : (a, n) => progress((baseAsked + a).clamp(0, limited.length), answered.length),
+        found: (f) => takeAnswer(carrier, f),
+        cancelled: cancelled,
+        challengeCache: challengeCache,
+      );
+      for (final f in got) {
+        takeAnswer(carrier, f);
+      }
+      remaining = <Endpoint>[for (final ep in remaining) if (!answered.contains(ep)) ep];
+    }
+    return out;
+  }
+
+  @override
+  Future<List<ServerRecord>> viewportRequery(
+    GameDef d,
+    List<Endpoint> eps, {
+    RowSink? found,
+    bool Function()? cancelled,
+  }) async {
+    if (d.family.isNotEmpty) {
+      return internet.viewportRequery(
+        d,
+        eps,
+        found: found,
+        cancelled: cancelled,
+        challengeCache: challengeCache,
+      );
+    }
+    final udpCarriers = <GameDef>[
+      for (final c in askedAs(env.catalog, d))
+        if (c.family.isNotEmpty && (queries.families.of(c)?.usesUdp ?? false) && quickFamily(c.family)) c,
+    ];
+    if (udpCarriers.isEmpty || eps.isEmpty || (cancelled?.call() ?? false)) {
+      return const <ServerRecord>[];
+    }
+    final carrier = udpCarriers.first;
+    final eligible = <Endpoint>[
+      for (final ep in eps)
+        if ((_carrierOf['${ep.host.toLowerCase()}:${ep.port}'] ?? carrier.key) == carrier.key) ep,
+    ];
+    if (eligible.isEmpty) {
+      return const <ServerRecord>[];
+    }
+    final out = <ServerRecord>[];
+    final answered = <Endpoint>{};
+    void take(ServerRecord f) {
+      final ep = Endpoint(f.host, f.queryPort > 0 ? f.queryPort : f.port);
+      _carrier(f.host, f.port, carrier.key);
+      if (ep.port != f.port) {
+        _carrier(ep.host, ep.port, carrier.key);
+      }
+      if (answered.add(ep)) {
+        final shaped = f.copyWith(game: d.name);
+        out.add(shaped);
+        found?.call(shaped);
+      }
+    }
+
+    final got = await internet.viewportRequery(
+      carrier,
+      eligible,
+      found: take,
+      cancelled: cancelled,
+      challengeCache: challengeCache,
+    );
+    for (final f in got) {
+      take(f);
+    }
+    return out;
+  }
 
   /// Add a game (08 G53, 02 rule 80a): every answer of the one address with its family.
   Future<List<(ServerRecord, String)>> detectAll(String host, int port) => _detector.detectAll(host, port);

@@ -633,17 +633,29 @@ class _ServersWindowState extends State<ServersWindow> with WidgetsBindingObserv
   void _onWindowRestored() {
     if (_m.minimizedNoTraffic) {
       _m.setMinimizedNoTraffic(false);
-      RconController.setTrafficPaused(_m.isTrafficPaused);
-      _details.follow(_detailsShown);
     }
+    _m.setAppLifecycle(hidden: false, inactive: false);
+    RconController.setTrafficPaused(_m.isTrafficPaused);
+    _details.follow(_detailsShown);
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed && _m.minimizedNoTraffic) {
-      _m.setMinimizedNoTraffic(false);
-      RconController.setTrafficPaused(_m.isTrafficPaused);
-      _details.follow(_detailsShown);
+    switch (state) {
+      case AppLifecycleState.hidden:
+      case AppLifecycleState.paused:
+      case AppLifecycleState.detached:
+        _m.setAppLifecycle(hidden: true, inactive: false);
+        RconController.setTrafficPaused(_m.isTrafficPaused);
+      case AppLifecycleState.inactive:
+        _m.setAppLifecycle(hidden: false, inactive: true);
+      case AppLifecycleState.resumed:
+        if (_m.minimizedNoTraffic) {
+          _m.setMinimizedNoTraffic(false);
+        }
+        _m.setAppLifecycle(hidden: false, inactive: false);
+        RconController.setTrafficPaused(_m.isTrafficPaused);
+        _details.follow(_detailsShown);
     }
   }
 

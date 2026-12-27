@@ -1120,3 +1120,4 @@ Live ping, players, cvars, and add-ons require the [[desktop app]]. => Az élő 
 Web Lite: snapshot data. Live queries need the [[desktop app]]. => Web Lite: pillanatkép-adatok. Az élő lekérdezésekhez az [[asztali alkalmazás]] szükséges.
 Web Lite only shows servers from the public snapshot. Direct IP:port queries require the [[desktop app]]. => A Web Lite csak a nyilvános pillanatkép szervereit mutatja. A közvetlen IP:port lekérdezésekhez az [[asztali alkalmazás]] szükséges.
 Live ping requires the desktop app. => Az élő pinghez az asztali alkalmazás szükséges.
+Auto-refresh visible servers => Látható szerverek automatikus frissítése

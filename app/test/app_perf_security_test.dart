@@ -700,8 +700,17 @@ class _QuickRefreshTestNet extends FakeNet {
   BanList? get bans => _bans;
 
   @override
-  Future<List<ServerRecord>> requery(GameDef d, List<Endpoint> eps, {ProbeProgress? progress, bool Function()? cancelled}) async {
+  Future<List<ServerRecord>> requery(
+    GameDef d,
+    List<Endpoint> eps, {
+    ProbeProgress? progress,
+    RowSink? found,
+    bool Function()? cancelled,
+  }) async {
     lastRequeryEps = List<Endpoint>.of(eps);
+    for (final f in requeryReplies) {
+      found?.call(f);
+    }
     return requeryReplies;
   }
 }

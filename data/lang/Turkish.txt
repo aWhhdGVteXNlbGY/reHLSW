@@ -1120,3 +1120,4 @@ Live ping, players, cvars, and add-ons require the [[desktop app]]. => Canlı pi
 Web Lite: snapshot data. Live queries need the [[desktop app]]. => Web Lite: anlık görüntü verileri. Canlı sorgular için [[masaüstü uygulaması]] gerekir.
 Web Lite only shows servers from the public snapshot. Direct IP:port queries require the [[desktop app]]. => Web Lite yalnızca herkese açık anlık görüntüdeki sunucuları gösterir. Doğrudan IP:port sorguları için [[masaüstü uygulaması]] gerekir.
 Live ping requires the desktop app. => Canlı ping için masaüstü uygulaması gerekir.
+Auto-refresh visible servers => Görünür sunucuları otomatik yenile

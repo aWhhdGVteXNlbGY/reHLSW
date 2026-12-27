@@ -15,6 +15,7 @@ import '../query/bulk.dart';
 import '../query/family.dart';
 import '../query/follow_ups.dart';
 import '../query/gate.dart';
+import '../query/goldsrc.dart' show A2sChallengeCache;
 import '../query/list_filter.dart';
 import '../query/queries.dart';
 import '../query/record.dart';
@@ -507,20 +508,100 @@ class InternetLists {
   void clearMasters() => cache.clear();
 
   /// Quick refresh (05 L26): the listed servers only, at most 5000; the masters are not asked. No follow ups (02 rule 11).
-  Future<List<ServerRecord>> requery(GameDef d, List<Endpoint> eps, {ProbeProgress? progress, bool Function()? cancelled}) async {
+  Future<List<ServerRecord>> requery(
+    GameDef d,
+    List<Endpoint> eps, {
+    ProbeProgress? progress,
+    RowSink? found,
+    bool Function()? cancelled,
+    A2sChallengeCache? challengeCache,
+  }) async {
     final l = eps.take(5000).toList();
     if (l.isEmpty || (cancelled?.call() ?? false)) return const [];
-    final q = Queries(env);
-    final probed = d.family.isEmpty ? const <ServerRecord>[] : await probeList(q, d, l, progress: progress, cancelled: cancelled);
+    final q = Queries(env, challengeCache: challengeCache);
+    final List<ServerRecord> probed;
+    if (d.family.isNotEmpty) {
+      probed = await probeList(q, d, l, progress: progress, found: found, cancelled: cancelled);
+    } else {
+      final carriers = [
+        for (final c in askedAs(catalog, d))
+          if (c.family.isNotEmpty) c,
+      ];
+      if (carriers.isEmpty) {
+        probed = const <ServerRecord>[];
+      } else {
+        probed = <ServerRecord>[];
+        var remaining = l;
+        final answered = <Endpoint>{};
+        for (final carrier in carriers) {
+          if (remaining.isEmpty || (cancelled?.call() ?? false)) break;
+          final got = await probeList(
+            q,
+            carrier,
+            remaining,
+            progress: progress == null ? null : (a, n) => progress(l.length, answered.length + n),
+            found: (f) {
+              final ep = Endpoint(f.host, f.queryPort > 0 ? f.queryPort : f.port);
+              if (answered.add(ep)) {
+                final shaped = f.copyWith(game: d.name);
+                probed.add(shaped);
+                found?.call(shaped);
+              }
+            },
+            cancelled: cancelled,
+          );
+          for (final f in got) {
+            final ep = Endpoint(f.host, f.queryPort > 0 ? f.queryPort : f.port);
+            if (answered.add(ep)) {
+              final shaped = f.copyWith(game: d.name);
+              probed.add(shaped);
+              found?.call(shaped);
+            }
+          }
+          remaining = [for (final ep in remaining) if (!answered.contains(ep)) ep];
+        }
+      }
+    }
     if ((cancelled?.call() ?? false) || !hasHttpsLiveFallback(d)) return probed;
     final snap = await httpsRequerySnapshot(env, d, l);
     if (snap == null || snap.isEmpty) return probed;
     final got = {for (final r in probed) '${r.host}:${r.port}'};
-    return [
-      ...probed,
-      for (final r in snap)
-        if (!got.contains('${r.host}:${r.port}')) r,
+    final extra = <ServerRecord>[];
+    for (final r in snap) {
+      if (!got.contains('${r.host}:${r.port}')) {
+        extra.add(r);
+        found?.call(r);
+      }
+    }
+    return [...probed, ...extra];
+  }
+
+  /// Rate-limit-safe single-socket UDP viewport refresh (1 round, 0 retries, paced globally and per IP).
+  Future<List<ServerRecord>> viewportRequery(
+    GameDef d,
+    List<Endpoint> eps, {
+    RowSink? found,
+    bool Function()? cancelled,
+    A2sChallengeCache? challengeCache,
+  }) async {
+    if (eps.isEmpty || (cancelled?.call() ?? false)) return const [];
+    final q = Queries(env, challengeCache: challengeCache);
+    if (d.family.isNotEmpty) {
+      return viewportProbe(q, d, eps, found: found, cancelled: cancelled);
+    }
+    final carriers = [
+      for (final c in askedAs(catalog, d))
+        if (c.family.isNotEmpty && (q.families.of(c)?.usesUdp ?? false) && quickFamily(c.family)) c,
     ];
+    if (carriers.isEmpty) return const [];
+    final got = await viewportProbe(
+      q,
+      carriers.first,
+      eps,
+      found: found == null ? null : (f) => found(f.copyWith(game: d.name)),
+      cancelled: cancelled,
+    );
+    return [for (final f in got) f.copyWith(game: d.name)];
   }
 
   /// 02 rule 11: the follow ups of the pass over the kept rows that answered (04 F7, F9); a failure gives the rows as they were.

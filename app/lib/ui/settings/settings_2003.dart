@@ -224,6 +224,7 @@ class SettingsInterface2003 extends StatefulWidget {
       check('Register rehlsw:// links'),
       check('Smooth Window Rendering'),
       check('Close all windows when a game starts'),
+      check('Auto-refresh visible servers') + 6 + 64,
       check('Offline GeoIP (Country & Region)'),
       check('Split EU region into sub-regions'),
       check('Filter by country instead of region'),
@@ -341,6 +342,38 @@ class _SettingsInterface2003State extends State<SettingsInterface2003> {
         if (desktop) check('settings:update-auto', 'Check for updates automatically', 21, 383, ctl.autoUpdates, ctl.setAutoUpdates),
         if (desktop) head('LINKS', 21, 426),
         if (desktop) check('settings:links-register', 'Register rehlsw:// links', 21, 438, ctl.registerLinks, ctl.setRegisterLinks),
+        if (desktop)
+          Positioned(
+            left: 21,
+            top: 468,
+            width: math.max(40, col - 70),
+            child: ClipRect(
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: PxCheck(
+                  'Auto-refresh visible servers',
+                  key: const ValueKey<String>('settings:auto-refresh-toggle'),
+                  checked: ctl.autoRefreshSeconds != '0',
+                  onChanged: ctl.setAutoRefreshEnabled,
+                ),
+              ),
+            ),
+          ),
+        if (desktop)
+          Positioned(
+            left: 21 + col - 64,
+            top: 464,
+            child: ChoiceBox(
+              key: const ValueKey<String>('settings:auto-refresh-seconds'),
+              value: ctl.autoRefreshSeconds,
+              choices: SettingsController.autoRefreshChoices,
+              labelOf: SettingsController.autoRefreshLabel,
+              shownOf: SettingsController.autoRefreshLabel,
+              rawOf: (v) => v != '0',
+              width: 64,
+              onChanged: ctl.setAutoRefreshSeconds,
+            ),
+          ),
         if (widget.webLite)
           button(
             'settings:reset-defaults',

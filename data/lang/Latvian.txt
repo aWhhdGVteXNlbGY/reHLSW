@@ -1120,3 +1120,4 @@ Live ping, players, cvars, and add-ons require the [[desktop app]]. => Tiešajam
 Web Lite: snapshot data. Live queries need the [[desktop app]]. => Web Lite: momentuzņēmuma dati. Tiešajiem vaicājumiem ir vajadzīga [[datora lietotne]].
 Web Lite only shows servers from the public snapshot. Direct IP:port queries require the [[desktop app]]. => Web Lite rāda tikai publiskā momentuzņēmuma serverus. Tiešiem IP:porta vaicājumiem ir vajadzīga [[datora lietotne]].
 Live ping requires the desktop app. => Tiešajam pingam ir vajadzīga datora lietotne.
+Auto-refresh visible servers => Automātiski atsvaidzināt redzamos serverus

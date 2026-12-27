@@ -950,6 +950,7 @@ class ServerListController extends ChangeNotifier {
     if (f != firstRow) {
       firstRow = f;
       model.setScroll(f);
+      model.setViewport(firstRow, visibleRows);
       rememberAnchor();
       notifyListeners();
     }
@@ -974,6 +975,7 @@ class ServerListController extends ChangeNotifier {
     if (f != firstRow) {
       firstRow = f;
       model.setScroll(f);
+      model.setViewport(firstRow, visibleRows);
       // the new place is the anchor at once: rows changing before the next layout keep it (05 L0)
       rememberAnchor();
       notifyListeners();
@@ -1002,11 +1004,13 @@ class ServerListController extends ChangeNotifier {
             firstRow = f;
             model.setScroll(f);
           }
+          model.setViewport(firstRow, visibleRows);
           return;
         }
       }
     }
     firstRow = firstRow.clamp(0, maxFirst);
+    model.setViewport(firstRow, visibleRows);
   }
 
   // 05 L0: while rows stream in and the order changes, the selected row (else the top row) stays where it is on the screen.
@@ -1112,6 +1116,7 @@ class ServerListController extends ChangeNotifier {
     final next = (cur + delta).clamp(0, l.length - 1);
     firstRow = _firstRowFor(next);
     model.setScroll(firstRow);
+    model.setViewport(firstRow, visibleRows);
     if (extend) {
       model.selectRange(l[next]);
     } else {

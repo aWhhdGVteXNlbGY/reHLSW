@@ -777,7 +777,15 @@ Future<MasterResult> _finishSteamRows(
     for (final kv in rows.entries) {
       final f = kv.value;
       final p = byAddr[kv.key];
-      final r = p == null ? f : p.copyWith(port: f.port, queryPort: f.queryPort, name: p.name.isNotEmpty ? p.name : f.name, game: d.name);
+      final r = p == null
+          ? f
+          : p.copyWith(
+              port: f.port,
+              queryPort: f.queryPort,
+              name: p.name.isNotEmpty ? p.name : f.name,
+              mode: p.mode.isNotEmpty ? p.mode : f.mode,
+              game: d.name,
+            );
       final g = '${r.host}:${r.port}';
       final o = res[g];
       if (o == null || (o.pingMs <= 0 && r.pingMs > 0)) res[g] = r;

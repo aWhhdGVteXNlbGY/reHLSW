@@ -614,6 +614,20 @@ class GoldsrcFamily extends QueryFamily {
   }
 
   @override
+  List<Uint8List> probesForAt(GameDef d, Endpoint ep, int nowMs) {
+    final cache = challengeCache;
+    if (cache == null || d.key == 'halflife_won') {
+      return probes(d);
+    }
+    final cached = cache.get(ep.host, ep.port, nowMs);
+    if (cached != null && cached.forInfo) {
+      final info = concatBytes([a2sInfoRequest, cached.token]);
+      return usesLegacyGoldSrcDetails(d) ? [a2sDetailsRequest, info] : [info];
+    }
+    return probes(d);
+  }
+
+  @override
   List<Uint8List> lastProbes(GameDef d) {
     if (d.key == 'halflife_won') return [a2sInfoRequest];
     if (!usesLegacyGoldSrcDetails(d) && _supportsGoldSrcDetailsFallback(d)) return [a2sDetailsRequest];
@@ -626,6 +640,18 @@ class GoldsrcFamily extends QueryFamily {
   @override
   Uint8List? challengeFor(Uint8List a) =>
       _ff(a) && a.length >= 9 && a[4] == 0x41 ? concatBytes([a2sInfoRequest, a.sublist(5, 9)]) : null;
+
+  @override
+  Uint8List? challengeForEndpoint(Uint8List answer, Endpoint ep, int nowMs) {
+    if (!_ff(answer) || answer.length < 9 || answer[4] != 0x41) return null;
+    final tok = challengeCache?.onPacket(ep.host, ep.port, answer, nowMs, forInfo: true) ?? answer.sublist(5, 9);
+    return concatBytes([a2sInfoRequest, tok]);
+  }
+
+  @override
+  void onEndpointSilent(Endpoint ep) {
+    challengeCache?.invalidate(ep.host, ep.port);
+  }
 
   @override
   bool isFallbackAnswer(GameDef d, ServerRecord f) =>

@@ -1120,3 +1120,4 @@ Live ping, players, cvars, and add-ons require the [[desktop app]]. => Пинг 
 Web Lite: snapshot data. Live queries need the [[desktop app]]. => Web Lite: подаци из снимка. Упити уживо захтевају [[апликацију за рачунар]].
 Web Lite only shows servers from the public snapshot. Direct IP:port queries require the [[desktop app]]. => Web Lite приказује само сервере из јавног снимка. Директни IP:порт упити захтевају [[апликацију за рачунар]].
 Live ping requires the desktop app. => Пинг уживо захтева апликацију за рачунар.
+Auto-refresh visible servers => Аутоматско освежавање видљивих сервера

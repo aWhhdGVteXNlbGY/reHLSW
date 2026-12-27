@@ -29,6 +29,7 @@ const List<KeyDef> keyTable = [
   KeyDef('ui.toolbar.icons', KeyKind.choice, 'text', values: ['text', 'icons']),
   KeyDef('geo.enabled', KeyKind.boolean, '1'),
   KeyDef('servers.refreshSeconds', KeyKind.integer, '180', min: 30, max: 3600),
+  KeyDef('srv.autoRefreshSeconds', KeyKind.choice, '0', values: ['0', '15', '30', '60', '120']),
   KeyDef('srv.hideDead', KeyKind.boolean, '0'),
   KeyDef('srv.hideFake', KeyKind.boolean, '1'),
   KeyDef('srv.tab', KeyKind.integer, '-1', min: -1, max: 1000),

@@ -43,7 +43,24 @@ abstract class ServerNet {
   }) async => null;
 
   /// The listed servers again, without the masters (L26).
-  Future<List<ServerRecord>> requery(GameDef d, List<Endpoint> eps, {ProbeProgress? progress, bool Function()? cancelled});
+  Future<List<ServerRecord>> requery(
+    GameDef d,
+    List<Endpoint> eps, {
+    ProbeProgress? progress,
+    RowSink? found,
+    bool Function()? cancelled,
+  });
+
+  /// Rate-limit-safe viewport refresh for visible desktop UDP servers.
+  Future<List<ServerRecord>> viewportRequery(
+    GameDef d,
+    List<Endpoint> eps, {
+    RowSink? found,
+    bool Function()? cancelled,
+  }) => requery(d, eps, found: found, cancelled: cancelled);
+
+  /// Attaches a shared A2S challenge cache for bulk and viewport requeries (no-op when unused).
+  void attachChallengeCache(A2sChallengeCache cache) {}
 
   /// One server, identified by its answer when the game is not known.
   Future<ServerRecord?> probe(GameDef? d, String host, int port, int qport);

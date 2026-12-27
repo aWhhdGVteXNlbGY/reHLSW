@@ -62,7 +62,23 @@ class PerfNet implements ServerNet {
   }
 
   @override
-  Future<List<ServerRecord>> requery(GameDef d, List<Endpoint> eps, {ProbeProgress? progress, bool Function()? cancelled}) async => const [];
+  Future<List<ServerRecord>> requery(
+    GameDef d,
+    List<Endpoint> eps, {
+    ProbeProgress? progress,
+    RowSink? found,
+    bool Function()? cancelled,
+  }) async => const [];
+
+  @override
+  Future<List<ServerRecord>> viewportRequery(
+    GameDef d,
+    List<Endpoint> eps, {
+    RowSink? found,
+    bool Function()? cancelled,
+  }) async => const [];
+  @override
+  void attachChallengeCache(A2sChallengeCache cache) {}
   @override
   Future<ServerRecord?> probe(GameDef? d, String host, int port, int qport) async => null;
   @override

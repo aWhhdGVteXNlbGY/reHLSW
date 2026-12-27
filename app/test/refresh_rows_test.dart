@@ -28,6 +28,7 @@ class _HeldRequeryNet extends FakeNet {
     GameDef d,
     List<Endpoint> eps, {
     ProbeProgress? progress,
+    RowSink? found,
     bool Function()? cancelled,
   }) async {
     requeries++;
@@ -40,7 +41,15 @@ class _HeldRequeryNet extends FakeNet {
     if (h != null) {
       return h.future;
     }
-    return [for (final e in eps) ?answers['${e.host}:${e.port}']];
+    final out = <ServerRecord>[];
+    for (final e in eps) {
+      final f = answers['${e.host}:${e.port}'];
+      if (f != null) {
+        out.add(f);
+        found?.call(f);
+      }
+    }
+    return out;
   }
 }
 

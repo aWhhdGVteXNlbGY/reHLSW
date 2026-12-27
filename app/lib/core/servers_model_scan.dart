@@ -177,6 +177,9 @@ mixin _ServersModelScan on _ServersModelBase {
     if (g.scanning) {
       return;
     }
+    _viewportGen++;
+    _scrollViewportTimer?.cancel();
+    _scrollViewportTimer = null;
     final gen = ++g.scanGen;
     bool cancelled() => _disposed || g.scanGen != gen;
     // Purge the previous ephemeral master list immediately so the user sees a clean fresh scan.
@@ -908,6 +911,42 @@ mixin _ServersModelScan on _ServersModelBase {
     _ => canRefreshAll,
   };
 
+  @override
+  bool _hasUdpCarrier(GameDef d) => d.family.isNotEmpty || askedAs(catalog, d).any((c) => c.family.isNotEmpty);
+
+  /// True when [d] is eligible for rate-limit-safe desktop UDP viewport refresh.
+  @override
+  bool supportsViewportRefresh(GameDef? d) {
+    if (!hostHasQueries || d == null || !net.canAsk(d) || net.desktopOnly(d)) {
+      return false;
+    }
+    if (d.family.isNotEmpty) {
+      final fam = _families.of(d);
+      return fam != null && fam.usesUdp && fam.probes(d).isNotEmpty && quickFamily(fam.name);
+    }
+    return askedAs(catalog, d).any((c) {
+      final fam = _families.of(c);
+      return fam != null && fam.usesUdp && fam.probes(c).isNotEmpty && quickFamily(fam.name);
+    });
+  }
+
+  /// Builds a static-only filter for manual Quick refresh scoping.
+  /// Excludes volatile live-state filters (Has players, Not full, Max latency, Hide unresponsive, Mode, Map, Not passworded, No bots).
+  ServerFilter _staticQuickRefreshFilter(ServerFilter active) => ServerFilter()
+    ..game = active.game
+    ..mod = active.mod
+    ..wardogsTier = active.wardogsTier
+    ..wardogsRegion = active.wardogsRegion
+    ..name = active.name
+    ..version = active.version
+    ..geoRegion = active.geoRegion
+    ..geoCountry = active.geoCountry
+    ..l4d2OfficialOnly = active.l4d2OfficialOnly
+    ..valveClusterIps = active.valveClusterIps;
+
+  static const Duration _quickRefreshFlushEvery = Duration(milliseconds: 150);
+  static const Duration _viewportFlushEvery = Duration(milliseconds: 130);
+
   /// Quick refresh (L26): the listed servers again, at most 5000; on Lists and History every entry.
   @override
   Future<void> quickRefresh({bool auto = false}) async {
@@ -931,7 +970,15 @@ mixin _ServersModelScan on _ServersModelBase {
           if (cancelled()) {
             return;
           }
-          await Future.wait(rows.skip(i).take(lanRepingParallel).map((r) => _askEntry(r, cancelled: cancelled)));
+          final chunk = rows.skip(i).take(lanRepingParallel).toList();
+          await Future.wait(chunk.map((r) => _askEntry(r, cancelled: cancelled)));
+          if (cancelled()) {
+            return;
+          }
+          for (final r in chunk) {
+            _syncRowVisibleStats(r);
+          }
+          rowsTick.value++;
         }
         if (!cancelled()) {
           lan.at = now();
@@ -960,12 +1007,12 @@ mixin _ServersModelScan on _ServersModelBase {
       }
       return refreshAll(purge: false);
     }
-    final filteredView = view;
-    final activeFilter = filter;
-    final scoped = !auto &&
-        (activeFilter.narrowing || hideDead || activeFilter.mod.isNotEmpty) &&
-        filteredView.isNotEmpty &&
-        filteredView.length < g.rows.length;
+    _viewportGen++;
+    _scrollViewportTimer?.cancel();
+    _scrollViewportTimer = null;
+
+    final filteredView = List<ListRow>.of(view);
+    final staticFilter = _staticQuickRefreshFilter(filter);
     final bans = net.bans;
     bool isConfirmedBan(ListRow r) {
       if (bans == null) return false;
@@ -974,38 +1021,78 @@ mixin _ServersModelScan on _ServersModelBase {
       return bans.why(rec.host, rec.port, game: d.key, gamedir: rec.folder, appId: rec.appId) != null;
     }
 
+    List<ListRow>? staticMatched;
+    if (!auto && staticFilter.active) {
+      final matched = <ListRow>[
+        for (var i = 0; i < g.rows.length; i++)
+          if (staticFilter.match(g.rows[i].row, catalog, pending: g.rows[i].pending)) g.rows[i],
+      ];
+      if (matched.isNotEmpty && matched.length < g.rows.length) {
+        staticMatched = matched;
+      }
+    }
+    final scoped = staticMatched != null;
+
     final candidates = <ListRow>[];
-    if (scoped) {
-      for (final r in filteredView) {
-        if (!hideFake || !isConfirmedBan(r)) {
-          candidates.add(r);
-        }
+    final seen = Set<ListRow>.identity();
+    void addCandidate(ListRow r, {bool skipFake = false}) {
+      if (hideFake && isConfirmedBan(r)) return;
+      if (skipFake && r.fake != null) return;
+      if (seen.add(r)) {
+        candidates.add(r);
       }
-    } else if (hideFake) {
-      final seen = Set<ListRow>.identity();
-      for (final r in filteredView) {
-        if (r.fake == null && !isConfirmedBan(r) && seen.add(r)) {
-          candidates.add(r);
-        }
+    }
+
+    // Wave 0: currently visible viewport + small buffer (-10 above / +15 below) in display order.
+    final vLen = filteredView.length;
+    if (vLen > 0) {
+      final visStart = _viewportFirst.clamp(0, vLen);
+      final visEnd = (visStart + _viewportVisible).clamp(0, vLen);
+      final bufStart = (visStart - 10).clamp(0, vLen);
+      final bufEnd = (visEnd + 15).clamp(0, vLen);
+      for (var i = visStart; i < visEnd; i++) {
+        addCandidate(filteredView[i], skipFake: hideFake);
       }
-      for (final r in g.rows) {
-        if (r.fake == null && !isConfirmedBan(r) && seen.add(r)) {
-          candidates.add(r);
-        }
+      for (var i = visEnd; i < bufEnd; i++) {
+        addCandidate(filteredView[i], skipFake: hideFake);
       }
-      for (final r in g.rows) {
-        if (r.fake != null && !isConfirmedBan(r) && seen.add(r)) {
-          candidates.add(r);
-        }
+      for (var i = bufStart; i < visStart; i++) {
+        addCandidate(filteredView[i], skipFake: hideFake);
+      }
+      // Wave 1 (display order): remaining rows in view top-to-bottom.
+      for (var i = 0; i < bufStart; i++) {
+        addCandidate(filteredView[i], skipFake: hideFake);
+      }
+      for (var i = bufEnd; i < vLen; i++) {
+        addCandidate(filteredView[i], skipFake: hideFake);
+      }
+    }
+
+    // Wave 1 (static pool / full list): rows hidden by volatile filters (e.g. full/empty/unresponsive) still refresh.
+    final pool = scoped ? staticMatched : g.rows;
+    if (hideFake) {
+      for (final r in pool) {
+        addCandidate(r, skipFake: true);
+      }
+      for (final r in pool) {
+        addCandidate(r);
       }
     } else {
-      candidates.addAll(g.rows);
+      for (final r in pool) {
+        addCandidate(r);
+      }
     }
+
     final byQuery = <Endpoint, List<ListRow>>{};
+    final byGameRow = <String, List<ListRow>>{};
     var queued = 0;
     for (final r in candidates) {
       if (queued >= quickRefreshMax) {
         break;
+      }
+      // Skip invite-only or hostless rows (e.g. OpenTTD invite rows) so UDP requery never marks them silent.
+      if (r.rec.invite.isNotEmpty || r.rec.host.isEmpty || r.rec.port <= 0) {
+        continue;
       }
       final group = byQuery[r.query];
       if (group != null) {
@@ -1014,6 +1101,7 @@ mixin _ServersModelScan on _ServersModelBase {
         byQuery[r.query] = <ListRow>[r];
         queued++;
       }
+      (byGameRow[r.key] ??= <ListRow>[]).add(r);
     }
     if (byQuery.isEmpty) {
       return;
@@ -1025,22 +1113,86 @@ mixin _ServersModelScan on _ServersModelBase {
       ..status = auto ? 'Updating servers ...' : 'Asking ${counted(byQuery.length, 'server')}'
       ..asked = 0
       ..answered = 0;
-    _changed();
-    try {
-      final got = await net.requery(d, byQuery.keys.toList(), progress: _progress(g, cancelled), cancelled: cancelled);
-      if (cancelled()) {
+    _changed(view: false);
+
+    final answeredRows = Set<ListRow>.identity();
+    Timer? flushTimer;
+    var flushDirty = false;
+
+    void flushNow() {
+      flushTimer?.cancel();
+      flushTimer = null;
+      if (!flushDirty || cancelled()) {
+        flushDirty = false;
         return;
       }
-      final byGame = <String, ServerRecord>{for (final f in got) rowKey(f.host, f.port): f};
-      final byQ = <Endpoint, ServerRecord>{for (final f in got) Endpoint(f.host, f.queryPort > 0 ? f.queryPort : f.port): f};
+      flushDirty = false;
+      rowsTick.value++;
+    }
+
+    void scheduleFlush() {
+      flushDirty = true;
+      flushTimer ??= Timer(_quickRefreshFlushEvery, flushNow);
+    }
+
+    void applyAnswer(ServerRecord f, DateTime at, Duration monoAt, int mirrorNow) {
+      final shaped = f.game == d.name ? f : f.copyWith(game: d.name);
+      final ep = Endpoint(f.host, f.queryPort > 0 ? f.queryPort : f.port);
+      final k = rowKey(f.host, f.port);
+      final exact = byGameRow[k];
+      final matched = exact != null && exact.isNotEmpty ? exact : byQuery[ep];
+      if (matched == null || matched.isEmpty) {
+        return;
+      }
+      for (final r in matched) {
+        r.answer(shaped, at: at, mono: monoAt);
+        answeredRows.add(r);
+        _syncRowVisibleStats(r);
+        if (r.rec.invite.isEmpty) {
+          mirrors.noteKey(r.key, r.rec.name, r.rec.map, mirrorNow);
+        } else {
+          mirrors.note(r.rec.host, r.rec.port, r.rec.name, r.rec.map);
+        }
+      }
+      scheduleFlush();
+    }
+
+    try {
+      final got = await net.requery(
+        d,
+        byQuery.keys.toList(),
+        progress: _progress(g, cancelled),
+        found: (f) {
+          if (cancelled()) {
+            return;
+          }
+          applyAnswer(f, now(), _mono(), mirrors.clock.nowMs());
+        },
+        cancelled: cancelled,
+      );
+      flushTimer?.cancel();
+      flushTimer = null;
+      if (cancelled()) {
+        if (flushDirty && !_disposed) {
+          rowsTick.value++;
+        }
+        return;
+      }
       final at = now();
       final monoAt = _mono();
       final mirrorNow = mirrors.clock.nowMs();
+      final byGame = <String, ServerRecord>{for (final f in got) rowKey(f.host, f.port): f};
+      final byQ = <Endpoint, ServerRecord>{for (final f in got) Endpoint(f.host, f.queryPort > 0 ? f.queryPort : f.port): f};
       for (final group in byQuery.values) {
         for (final r in group) {
+          if (answeredRows.contains(r)) {
+            continue;
+          }
           final f = byGame[r.key] ?? byQ[r.query];
           if (f != null) {
-            r.answer(f.copyWith(game: d.name), at: at, mono: monoAt);
+            r.answer(f.game == d.name ? f : f.copyWith(game: d.name), at: at, mono: monoAt);
+            answeredRows.add(r);
+            _syncRowVisibleStats(r);
             if (r.rec.invite.isEmpty) {
               mirrors.noteKey(r.key, r.rec.name, r.rec.map, mirrorNow);
             } else {
@@ -1048,6 +1200,7 @@ mixin _ServersModelScan on _ServersModelBase {
             }
           } else {
             r.silent(at: at, mono: monoAt);
+            _syncRowVisibleStats(r);
           }
         }
       }
@@ -1056,6 +1209,8 @@ mixin _ServersModelScan on _ServersModelBase {
       g.at = now();
       saveCache();
     } on Object catch (e) {
+      flushTimer?.cancel();
+      flushTimer = null;
       if (cancelled()) {
         return;
       }
@@ -1065,12 +1220,246 @@ mixin _ServersModelScan on _ServersModelBase {
         // log failure never hides the recovery
       }
     } finally {
+      flushTimer?.cancel();
+      flushTimer = null;
       if (!_disposed && g.scanGen == gen) {
         g
           ..scanning = false
           ..status = '';
         _changed();
       }
+    }
+  }
+
+  /// Event-driven stale-viewport refresh: queries visible + buffer rows older than 60 s on desktop UDP games.
+  @override
+  Future<void> refreshViewportIfStale() => refreshViewport(periodic: false);
+
+  /// Dedicated rate-limit-safe viewport refresh for visible desktop UDP servers.
+  /// Updates rows in place without setting scanning state, hijacking toolbar buttons, or re-sorting mid-reading.
+  @override
+  Future<void> refreshViewport({bool periodic = false}) async {
+    if (_disposed || !hostHasQueries || tab != ServersTab.internet || isViewportRefreshPaused) {
+      return;
+    }
+    if (_viewportRefreshing) {
+      return;
+    }
+    final g = internetList;
+    final d = g == null ? null : catalog.byName(g.game);
+    if (g == null || d == null || g.scanning || g.rows.isEmpty || !supportsViewportRefresh(d)) {
+      return;
+    }
+    final currentView = view;
+    if (currentView.isEmpty) {
+      return;
+    }
+    final vLen = currentView.length;
+    final first = _viewportFirst.clamp(0, vLen);
+    final visCount = _viewportVisible.clamp(1, vLen);
+    final visEnd = (first + visCount).clamp(0, vLen);
+    final belowEnd = (visEnd + 15).clamp(0, vLen);
+    final aboveStart = (first - 5).clamp(0, vLen);
+    final hardCap = _viewportVisible > 60 ? 80 : 60;
+
+    final intervalSecs = autoRefreshSeconds;
+    final baseCooldown = periodic
+        ? Duration(seconds: math.max(10, (intervalSecs * 0.8).round()))
+        : _ServersModelBase.viewportStaleAge;
+    final nowWall = now();
+    final nowMono = _mono();
+    final gate = net.queryEnv?.gate;
+
+    Duration rowAge(ListRow r) {
+      final asked = r.askedMono;
+      final answered = r.answeredMono;
+      final lastMono = asked != null && answered != null
+          ? (asked > answered ? asked : answered)
+          : (asked ?? answered);
+      if (lastMono != null) {
+        final diff = nowMono - lastMono;
+        return diff < Duration.zero ? const Duration(days: 1) : diff;
+      }
+      final ref = r.askedAt ?? r.answeredAt ?? g.at;
+      if (ref != null) {
+        return Duration(seconds: _age(ref, at: nowWall));
+      }
+      return const Duration(days: 1);
+    }
+
+    // Priority order: visible rows top-to-bottom first, then below buffer (+15), then above buffer (-5).
+    final windowRows = <ListRow>[];
+    final seenEps = <Endpoint>{};
+    void consider(ListRow r) {
+      if (r.pending) return;
+      if (r.rec.invite.isNotEmpty || r.rec.host.isEmpty || r.rec.port <= 0) return;
+      if ((_rowRefreshInFlight[r.key] ?? 0) > 0) return;
+      if (gate != null && gate.tracked(r.query.host, r.query.port)) return;
+      final need = r.consecutiveSilent >= 2 && _ServersModelBase.viewportDeadBackoff > baseCooldown
+          ? _ServersModelBase.viewportDeadBackoff
+          : baseCooldown;
+      if (rowAge(r) < need) return;
+      if (seenEps.add(r.query)) {
+        windowRows.add(r);
+      }
+    }
+
+    for (var i = first; i < visEnd; i++) {
+      consider(currentView[i]);
+    }
+    for (var i = visEnd; i < belowEnd; i++) {
+      consider(currentView[i]);
+    }
+    for (var i = aboveStart; i < first; i++) {
+      consider(currentView[i]);
+    }
+    if (windowRows.isEmpty) {
+      return;
+    }
+
+    // Enforce max 16 ports per IP per tick with rotating offset so multi-port Valve hosts trickle cleanly.
+    final indicesByIp = <String, List<int>>{};
+    for (var i = 0; i < windowRows.length; i++) {
+      (indicesByIp[windowRows[i].query.host] ??= <int>[]).add(i);
+    }
+    final allowedIndices = <int>{};
+    indicesByIp.forEach((ip, idxs) {
+      if (idxs.length <= _ServersModelBase.viewportPerIpMax) {
+        allowedIndices.addAll(idxs);
+      } else {
+        if (_viewportIpOffset.length >= 512 && !_viewportIpOffset.containsKey(ip)) {
+          _viewportIpOffset.remove(_viewportIpOffset.keys.first);
+        }
+        final off = (_viewportIpOffset[ip] ?? 0) % idxs.length;
+        for (var k = 0; k < _ServersModelBase.viewportPerIpMax; k++) {
+          allowedIndices.add(idxs[(off + k) % idxs.length]);
+        }
+        _viewportIpOffset[ip] = (off + _ServersModelBase.viewportPerIpMax) % idxs.length;
+      }
+    });
+
+    final selected = <ListRow>[];
+    for (var i = 0; i < windowRows.length && selected.length < hardCap; i++) {
+      if (allowedIndices.contains(i)) {
+        selected.add(windowRows[i]);
+      }
+    }
+    if (selected.isEmpty) {
+      return;
+    }
+
+    final byQuery = <Endpoint, ListRow>{for (final r in selected) r.query: r};
+    final byGameRow = <String, ListRow>{for (final r in selected) r.key: r};
+    final gen = ++_viewportGen;
+    final scanGenAtStart = g.scanGen;
+    bool cancelled() =>
+        _disposed ||
+        _viewportGen != gen ||
+        g.scanning ||
+        g.scanGen != scanGenAtStart ||
+        tab != ServersTab.internet ||
+        !identical(internetList, g) ||
+        isViewportRefreshPaused;
+
+    _viewportRefreshing = true;
+    final answeredRows = Set<ListRow>.identity();
+    Timer? flushTimer;
+    var flushDirty = false;
+    var anyUpdated = false;
+
+    void flushNow() {
+      flushTimer?.cancel();
+      flushTimer = null;
+      if (!flushDirty || cancelled()) {
+        flushDirty = false;
+        return;
+      }
+      flushDirty = false;
+      rowsTick.value++;
+    }
+
+    void scheduleFlush() {
+      flushDirty = true;
+      flushTimer ??= Timer(_viewportFlushEvery, flushNow);
+    }
+
+    void applyAnswer(ServerRecord f, DateTime at, Duration monoAt, int mirrorNow) {
+      final ep = Endpoint(f.host, f.queryPort > 0 ? f.queryPort : f.port);
+      final r = byGameRow[rowKey(f.host, f.port)] ?? byQuery[ep];
+      if (r == null) {
+        return;
+      }
+      r.answer(f.game == d.name ? f : f.copyWith(game: d.name), at: at, mono: monoAt);
+      answeredRows.add(r);
+      _syncRowVisibleStats(r);
+      if (r.rec.invite.isEmpty) {
+        mirrors.noteKey(r.key, r.rec.name, r.rec.map, mirrorNow);
+      } else {
+        mirrors.note(r.rec.host, r.rec.port, r.rec.name, r.rec.map);
+      }
+      anyUpdated = true;
+      scheduleFlush();
+    }
+
+    try {
+      final got = await net.viewportRequery(
+        d,
+        byQuery.keys.toList(),
+        found: (f) {
+          if (cancelled()) {
+            return;
+          }
+          applyAnswer(f, now(), _mono(), mirrors.clock.nowMs());
+        },
+        cancelled: cancelled,
+      );
+      flushTimer?.cancel();
+      flushTimer = null;
+      if (cancelled()) {
+        if (flushDirty && !_disposed) {
+          rowsTick.value++;
+        }
+        return;
+      }
+      final at = now();
+      final monoAt = _mono();
+      final mirrorNow = mirrors.clock.nowMs();
+      for (final f in got) {
+        final ep = Endpoint(f.host, f.queryPort > 0 ? f.queryPort : f.port);
+        final r = byGameRow[rowKey(f.host, f.port)] ?? byQuery[ep];
+        if (r != null && !answeredRows.contains(r)) {
+          r.answer(f.game == d.name ? f : f.copyWith(game: d.name), at: at, mono: monoAt);
+          answeredRows.add(r);
+          _syncRowVisibleStats(r);
+          if (r.rec.invite.isEmpty) {
+            mirrors.noteKey(r.key, r.rec.name, r.rec.map, mirrorNow);
+          } else {
+            mirrors.note(r.rec.host, r.rec.port, r.rec.name, r.rec.map);
+          }
+          anyUpdated = true;
+          flushDirty = true;
+        }
+      }
+      for (final r in selected) {
+        if (!answeredRows.contains(r)) {
+          r.silent(at: at, mono: monoAt);
+          _syncRowVisibleStats(r);
+          anyUpdated = true;
+          flushDirty = true;
+        }
+      }
+      if (flushDirty && !_disposed) {
+        rowsTick.value++;
+      }
+      if (anyUpdated && !_disposed) {
+        _markViewportCacheDirty();
+      }
+    } on Object {
+      // Background viewport refresh failures never disturb the list or show intrusive errors.
+    } finally {
+      flushTimer?.cancel();
+      flushTimer = null;
+      _viewportRefreshing = false;
     }
   }
 
@@ -1085,7 +1474,7 @@ mixin _ServersModelScan on _ServersModelBase {
       return;
     }
     final d = catalog.byName(r.rec.game);
-    if (d == null || d.family.isEmpty || !net.canAsk(d)) {
+    if (d == null || !_hasUdpCarrier(d) || !net.canAsk(d)) {
       return;
     }
     final key = r.key;
@@ -1483,8 +1872,12 @@ mixin _ServersModelScan on _ServersModelBase {
   }
 
   void stopAutoRefresh() {
+    _autoRefreshActive = false;
     _auto?.cancel();
     _auto = null;
+    _cancelViewportRefresh();
+    _unfocusPauseTimer?.cancel();
+    _unfocusPauseTimer = null;
   }
 
   /// Starts the 10 s check of Lists and History (L26).
@@ -1496,6 +1889,12 @@ mixin _ServersModelScan on _ServersModelBase {
       _changed();
       return;
     }
+    if (tab == ServersTab.internet) {
+      if (game.isNotEmpty && internetList != null) {
+        unawaited(refreshViewportIfStale());
+      }
+      return;
+    }
     if (tab != ServersTab.lan || lan.scanning) {
       return;
     }
@@ -1504,7 +1903,9 @@ mixin _ServersModelScan on _ServersModelBase {
   }
 
   void startAutoRefresh() {
+    _autoRefreshActive = true;
     _auto ??= Timer.periodic(const Duration(seconds: refreshCheckSeconds), (_) => unawaited(refreshEntries()));
+    _syncPeriodicViewportTimer();
   }
 
 }

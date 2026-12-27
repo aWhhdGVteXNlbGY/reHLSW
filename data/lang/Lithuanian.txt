@@ -1120,3 +1120,4 @@ Live ping, players, cvars, and add-ons require the [[desktop app]]. => Tiesiogin
 Web Lite: snapshot data. Live queries need the [[desktop app]]. => Web Lite: momentinės kopijos duomenys. Tiesioginėms užklausoms reikia [[kompiuterio programos]].
 Web Lite only shows servers from the public snapshot. Direct IP:port queries require the [[desktop app]]. => Web Lite rodo tik viešosios momentinės kopijos serverius. Tiesioginėms IP:prievado užklausoms reikia [[kompiuterio programos]].
 Live ping requires the desktop app. => Tiesioginiam pingui reikia kompiuterio programos.
+Auto-refresh visible servers => Automatiškai atnaujinti matomus serverius

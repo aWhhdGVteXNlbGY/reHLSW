@@ -1120,3 +1120,4 @@ Live ping, players, cvars, and add-ons require the [[desktop app]]. => Pingul î
 Web Lite: snapshot data. Live queries need the [[desktop app]]. => Web Lite: date de instantaneu. Interogările în direct necesită [[aplicația desktop]].
 Web Lite only shows servers from the public snapshot. Direct IP:port queries require the [[desktop app]]. => Web Lite afișează doar serverele din instantaneul public. Interogările directe IP:port necesită [[aplicația desktop]].
 Live ping requires the desktop app. => Pingul în direct necesită aplicația desktop.
+Auto-refresh visible servers => Reîmprospătare automată a serverelor vizibile

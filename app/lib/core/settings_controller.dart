@@ -460,6 +460,45 @@ class SettingsController extends ChangeNotifier {
     notifyListeners();
   }
 
+  static const List<String> autoRefreshChoices = <String>['0', '15', '30', '60', '120'];
+
+  static String autoRefreshLabel(String value) => switch (value) {
+    '15' => '15 s',
+    '30' => '30 s',
+    '60' => '60 s',
+    '120' => '120 s',
+    _ => 'Off',
+  };
+
+  /// Periodic visible-server auto-refresh interval (`srv.autoRefreshSeconds`, Off by default).
+  String get autoRefreshSeconds {
+    final raw = settings.get('srv.autoRefreshSeconds', '0').trim();
+    return autoRefreshChoices.contains(raw) ? raw : '0';
+  }
+
+  String _lastNonZeroAutoRefresh = '30';
+
+  void setAutoRefreshSeconds(String value) {
+    final next = autoRefreshChoices.contains(value) ? value : '0';
+    if (next != '0') {
+      _lastNonZeroAutoRefresh = next;
+    }
+    if (autoRefreshSeconds == next && settings.ini.containsKey('srv.autoRefreshSeconds')) {
+      return;
+    }
+    final secs = int.tryParse(next) ?? 0;
+    if (servers != null) {
+      servers!.setAutoRefreshSeconds(secs);
+    } else {
+      settings.set('srv.autoRefreshSeconds', next);
+    }
+    saveNow?.call();
+    notifyListeners();
+  }
+
+  void setAutoRefreshEnabled(bool enabled) =>
+      setAutoRefreshSeconds(enabled ? _lastNonZeroAutoRefresh : '0');
+
   void setStartWindow(String v) {
     final next = startWindowChoices.contains(v) ? v : 'Servers';
     if (startWindow == next && settings.get('app.startWindow') == next) {

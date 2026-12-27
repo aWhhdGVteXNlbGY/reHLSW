@@ -77,7 +77,8 @@ class FakeNet implements ServerNet {
 
   /// "host:port" to the answer of a single query.
   final Map<String, ServerRecord> answers;
-  int scans = 0, requeries = 0, cleared = 0;
+  int scans = 0, requeries = 0, viewportRequeries = 0, cleared = 0;
+  List<Endpoint> lastViewportEndpoints = const <Endpoint>[];
 
   /// The per source report of every scan (03 rule 65), and what the last scan was given.
   List<SourceSeen> sources = const [];
@@ -224,9 +225,46 @@ class FakeNet implements ServerNet {
   }
 
   @override
-  Future<List<ServerRecord>> requery(GameDef d, List<Endpoint> eps, {ProbeProgress? progress, bool Function()? cancelled}) async {
+  void attachChallengeCache(A2sChallengeCache cache) {}
+
+  @override
+  Future<List<ServerRecord>> requery(
+    GameDef d,
+    List<Endpoint> eps, {
+    ProbeProgress? progress,
+    RowSink? found,
+    bool Function()? cancelled,
+  }) async {
     requeries++;
-    return [for (final e in eps) ?answers['${e.host}:${e.port}']];
+    final out = <ServerRecord>[];
+    for (final e in eps) {
+      final f = answers['${e.host}:${e.port}'];
+      if (f != null) {
+        out.add(f);
+        found?.call(f);
+      }
+    }
+    return out;
+  }
+
+  @override
+  Future<List<ServerRecord>> viewportRequery(
+    GameDef d,
+    List<Endpoint> eps, {
+    RowSink? found,
+    bool Function()? cancelled,
+  }) async {
+    viewportRequeries++;
+    lastViewportEndpoints = List<Endpoint>.of(eps);
+    final out = <ServerRecord>[];
+    for (final e in eps) {
+      final f = answers['${e.host}:${e.port}'];
+      if (f != null) {
+        out.add(f);
+        found?.call(f);
+      }
+    }
+    return out;
   }
 
   @override

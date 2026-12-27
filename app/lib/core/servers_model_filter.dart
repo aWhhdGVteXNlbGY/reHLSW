@@ -232,6 +232,7 @@ mixin _ServersModelFilter on _ServersModelBase {
       _narrowOnly = false;
       final old = _view;
       final next = <ListRow>[];
+      final epoch = _bumpViewEpoch();
       var live = 0;
       var players = 0;
       var queued = 0;
@@ -242,6 +243,7 @@ mixin _ServersModelFilter on _ServersModelBase {
           if (!r.pending) live++;
           players += r.rec.players;
           if (r.rec.queue > 0) queued++;
+          _stampRowStats(r, epoch);
         }
       }
       _view = next;
@@ -312,6 +314,7 @@ mixin _ServersModelFilter on _ServersModelBase {
     final fastHideDead = hideDead;
     final rows = <ListRow>[];
     final fakeRows = countFakes ? Set<ListRow>.identity() : null;
+    final epoch = _bumpViewEpoch();
     var live = 0;
     var players = 0;
     var queued = 0;
@@ -338,6 +341,7 @@ mixin _ServersModelFilter on _ServersModelBase {
         if (!r.pending) live++;
         players += r.rec.players;
         if (r.rec.queue > 0) queued++;
+        _stampRowStats(r, epoch);
       }
     }
     ServersModel.viewWork += source.length + rows.length;
@@ -388,6 +392,7 @@ mixin _ServersModelFilter on _ServersModelBase {
         return old;
       }
       if (keptLen == 0) {
+        _bumpViewEpoch();
         _visibleLiveCount = 0;
         _visiblePlayerCount = 0;
         _visibleQueueCount = 0;
@@ -395,6 +400,7 @@ mixin _ServersModelFilter on _ServersModelBase {
         return const <ListRow>[];
       }
       final out = List<ListRow>.filled(keptLen, old[0]);
+      final epoch = _bumpViewEpoch();
       var pos = 0;
       var live = 0;
       var players = 0;
@@ -406,6 +412,7 @@ mixin _ServersModelFilter on _ServersModelBase {
           if (!r.pending) live++;
           players += r.rec.players;
           if (r.rec.queue > 0) queued++;
+          _stampRowStats(r, epoch);
         }
       }
       _visibleLiveCount = live;
@@ -457,6 +464,7 @@ mixin _ServersModelFilter on _ServersModelBase {
     }
     ServersModel.viewWork += add.length;
     if (keptLen == 0) {
+      final epoch = _bumpViewEpoch();
       var live = 0;
       var players = 0;
       var queued = 0;
@@ -465,6 +473,7 @@ mixin _ServersModelFilter on _ServersModelBase {
         if (!r.pending) live++;
         players += r.rec.players;
         if (r.rec.queue > 0) queued++;
+        _stampRowStats(r, epoch);
       }
       _visibleLiveCount = live;
       _visiblePlayerCount = players;
@@ -476,6 +485,7 @@ mixin _ServersModelFilter on _ServersModelBase {
     var outPos = 0;
     var from = 0;
     if (removed == 0) {
+      final curEpoch = _viewEpoch;
       var addLive = 0;
       var addPlayers = 0;
       var addQueued = 0;
@@ -499,6 +509,9 @@ mixin _ServersModelFilter on _ServersModelBase {
         if (!r.pending) addLive++;
         addPlayers += r.rec.players;
         if (r.rec.queue > 0) addQueued++;
+        if (!_visibleStatsDirty) {
+          _stampRowStats(r, curEpoch);
+        }
         from = lo;
       }
       final tail = oldLen - from;
@@ -512,6 +525,7 @@ mixin _ServersModelFilter on _ServersModelBase {
       }
       return out;
     }
+    final epoch = _bumpViewEpoch();
     var live = 0;
     var players = 0;
     var queued = 0;
@@ -540,12 +554,14 @@ mixin _ServersModelFilter on _ServersModelBase {
           if (!o.pending) live++;
           players += o.rec.players;
           if (o.rec.queue > 0) queued++;
+          _stampRowStats(o, epoch);
         }
       }
       out[outPos++] = r;
       if (!r.pending) live++;
       players += r.rec.players;
       if (r.rec.queue > 0) queued++;
+      _stampRowStats(r, epoch);
       from = lo;
     }
     for (var k = from; k < oldLen; k++) {
@@ -555,6 +571,7 @@ mixin _ServersModelFilter on _ServersModelBase {
         if (!o.pending) live++;
         players += o.rec.players;
         if (o.rec.queue > 0) queued++;
+        _stampRowStats(o, epoch);
       }
     }
     _visibleLiveCount = live;

@@ -1,0 +1,563 @@
+import 'dart:async';
+import 'dart:typed_data';
+
+import 'package:flutter/widgets.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:rehlsw/core/net.dart';
+import 'package:rehlsw/core/settings_controller.dart';
+import 'package:rehlsw/core/ui_settings.dart';
+import 'package:rehlsw/ui/settings/settings_window.dart';
+import 'package:rehlsw_core/rehlsw_core.dart';
+import 'package:rehlsw_platform/rehlsw_platform.dart' as plat;
+
+import 'model_test.dart' show q3;
+import 'support.dart';
+
+class _StreamingTestNet extends FakeNet {
+  _StreamingTestNet({super.internet, super.answers});
+
+  Completer<void>? requeryHold;
+  RowSink? activeFound;
+  List<Endpoint> lastRequeryEps = const <Endpoint>[];
+  bool emitFoundImmediately = true;
+
+  @override
+  Future<List<ServerRecord>> requery(
+    GameDef d,
+    List<Endpoint> eps, {
+    ProbeProgress? progress,
+    RowSink? found,
+    bool Function()? cancelled,
+  }) async {
+    requeries++;
+    lastRequeryEps = List<Endpoint>.of(eps);
+    activeFound = found;
+    if (requeryHold != null) {
+      await requeryHold!.future;
+      if (cancelled?.call() ?? false) {
+        return const <ServerRecord>[];
+      }
+    }
+    final out = <ServerRecord>[];
+    for (final e in eps) {
+      final f = answers['${e.host}:${e.port}'];
+      if (f != null) {
+        out.add(f);
+        if (emitFoundImmediately) {
+          found?.call(f);
+        }
+      }
+    }
+    return out;
+  }
+}
+
+class _CountingWriteFs extends plat.MemFs {
+  int cacheWrites = 0;
+
+  @override
+  void writeAtomic(String path, List<int> bytes, {int? mode}) {
+    if (path.endsWith('servers.cache.json')) {
+      cacheWrites++;
+    }
+    super.writeAtomic(path, bytes, mode: mode);
+  }
+}
+
+class _DoomBulkUdp implements BulkUdp {
+  _DoomBulkUdp(this.onSend);
+  final List<Uint8List> Function(Endpoint ep, Uint8List payload) onSend;
+  final List<(Uint8List, Endpoint)> _rx = <(Uint8List, Endpoint)>[];
+  bool _closed = false;
+
+  @override
+  Future<void> send(List<int> b, Endpoint to) async {
+    if (_closed) return;
+    for (final r in onSend(to, Uint8List.fromList(b))) {
+      _rx.add((r, to));
+    }
+  }
+
+  @override
+  Future<(Uint8List, Endpoint)?> receive(int timeoutMs) async {
+    if (_closed || _rx.isEmpty) {
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+      if (_closed || _rx.isEmpty) return null;
+    }
+    return _rx.removeAt(0);
+  }
+
+  @override
+  void close() {
+    _closed = true;
+    _rx.clear();
+  }
+}
+
+class _DoomUdpLink implements UdpLink {
+  _DoomUdpLink(this.ep, this.onSend);
+  final Endpoint ep;
+  final List<Uint8List> Function(Endpoint ep, Uint8List payload) onSend;
+  final List<Uint8List> _rx = <Uint8List>[];
+
+  @override
+  Future<void> send(List<int> b) async {
+    _rx.addAll(onSend(ep, Uint8List.fromList(b)));
+  }
+
+  @override
+  Future<Uint8List?> receive(int timeoutMs) async {
+    if (_rx.isEmpty) return null;
+    return _rx.removeAt(0);
+  }
+
+  @override
+  void close() => _rx.clear();
+}
+
+class _DoomClock implements Clock {
+  int _ms = 10000;
+  @override
+  int nowMs() => _ms;
+  @override
+  Future<void> delay(int ms) async {
+    _ms += ms > 0 ? ms : 1;
+    await Future<void>.delayed(Duration.zero);
+  }
+}
+
+class _DoomCarrierNet implements Network {
+  _DoomCarrierNet(this.onSend);
+  final List<Uint8List> Function(Endpoint ep, Uint8List payload) onSend;
+
+  @override
+  Future<BulkUdp?> bulkUdp() async => _DoomBulkUdp(onSend);
+
+  @override
+  Future<UdpLink?> udp(String host, int port) async => _DoomUdpLink(Endpoint(host, port), onSend);
+
+  @override
+  Future<TcpLink?> tcp(String host, int port, int timeoutMs) async => null;
+
+  @override
+  Future<String?> resolve(String host, int timeoutMs) async => host;
+
+  @override
+  Future<HttpAnswer?> getUrl(
+    String url, {
+    required int maxBytes,
+    required int timeoutMs,
+    Map<String, String>? headers,
+  }) async => null;
+
+  @override
+  Future<HttpAnswer?> httpGet(
+    String host,
+    int port,
+    String path, {
+    required int maxBytes,
+    required int timeoutMs,
+  }) async => null;
+}
+
+Uint8List _zandronumReply({required String name, required String map, required String iwad, int players = 2, int max = 8}) {
+  // Uncompressed Zandronum SQF reply: 0xFF (not Huffman-coded), response 5660023 (le i32), timestamp (le i32),
+  // version cstr, flags (le u32): NAME(0x1) | MAP(0x8) | MAXCLIENTS(0x10) | MAXPLAYERS(0x20) | IWAD(0x200) | NUMPLAYERS(0x80000).
+  const flags = 0x00000001 | 0x00000008 | 0x00000010 | 0x00000020 | 0x00000200 | 0x00080000;
+  final b = BytesBuilder()..addByte(0xFF);
+  void i32(int v) => b.add([v & 0xFF, (v >> 8) & 0xFF, (v >> 16) & 0xFF, (v >> 24) & 0xFF]);
+  i32(5660023);
+  i32(12345);
+  b
+    ..add('3.1'.codeUnits)
+    ..addByte(0);
+  i32(flags);
+  b
+    ..add(name.codeUnits)
+    ..addByte(0)
+    ..add(map.codeUnits)
+    ..addByte(0)
+    ..addByte(max)
+    ..addByte(max)
+    ..add(iwad.codeUnits)
+    ..addByte(0)
+    ..addByte(players);
+  return b.takeBytes();
+}
+
+void main() {
+  group('Static-only Quick refresh scoping', () {
+    test('volatile filters alone (Not full, Has players, Max latency, Mode, Map, Hide unresponsive) do NOT skip rows', () async {
+      final initial = <ServerRecord>[
+        rec('Alpha Full', '198.51.100.1', 27960, map: 'q3dm6', players: 16, max: 16, ping: 20, mode: 'FFA'),
+        rec('Beta Open', '198.51.100.2', 27960, map: 'q3dm6', players: 4, max: 16, ping: 30, mode: 'FFA'),
+        rec('Gamma Empty', '198.51.100.3', 27960, map: 'q3dm17', players: 0, max: 16, ping: 180, mode: 'CTF'),
+        rec('Delta Locked', '198.51.100.4', 27960, map: 'q3ctf4', players: 6, max: 16, ping: 40, mode: 'CTF', password: true),
+      ];
+      final answers = <String, ServerRecord>{
+        for (final r in initial) '${r.host}:${r.port}': r.copyWith(players: 5, pingMs: 25),
+      };
+      final net = _StreamingTestNet(internet: {q3: initial}, answers: answers);
+      final m = model(net: net);
+      addTearDown(m.dispose);
+      m.chooseGame(q3);
+      await pumpEventQueue();
+
+      // Apply multiple volatile filters so view has only 1 row.
+      m.setFilters(notFull: true, hasPlayers: true, latency: 50, noPassword: true, mode: 'FFA', map: 'q3dm6', dead: true);
+      expect(m.view.length, 1);
+
+      await m.quickRefresh();
+      // Volatile filters MUST NOT scope Quick refresh: all 4 rows must be refreshed.
+      expect(net.lastRequeryEps.length, 4);
+      expect(net.lastRequeryEps.first, const Endpoint('198.51.100.2', 27960), reason: 'visible view row comes first');
+    });
+
+    test('static filter (Name + volatile Not full) scopes by static filter while still refreshing full/empty static matches', () async {
+      final initial = <ServerRecord>[
+        rec('EU Official #1', '198.51.100.1', 27960, players: 16, max: 16, ping: 20),
+        rec('EU Official #2', '198.51.100.2', 27960, players: 4, max: 16, ping: 25),
+        rec('EU Official #3', '198.51.100.3', 27960, players: 0, max: 16, ping: 30),
+        rec('NA Official #1', '198.51.100.4', 27960, players: 5, max: 16, ping: 90),
+        rec('NA Official #2', '198.51.100.5', 27960, players: 2, max: 16, ping: 95),
+      ];
+      final answers = <String, ServerRecord>{
+        for (final r in initial) '${r.host}:${r.port}': r.copyWith(players: 6),
+      };
+      final net = _StreamingTestNet(internet: {q3: initial}, answers: answers);
+      final m = model(net: net);
+      addTearDown(m.dispose);
+      m.chooseGame(q3);
+      await pumpEventQueue();
+
+      // Static Name='EU' + volatile Not full + Has players: view shows only 1 row (EU #2),
+      // yet Quick refresh must refresh ALL 3 EU rows (including full EU #1 and empty EU #3) while skipping NA rows!
+      m.setFilters(name: 'EU', notFull: true, hasPlayers: true);
+      expect(m.view.map((r) => r.rec.name).toList(), <String>['EU Official #2']);
+
+      await m.quickRefresh();
+      expect(
+        net.lastRequeryEps.toSet(),
+        <Endpoint>{
+          const Endpoint('198.51.100.1', 27960),
+          const Endpoint('198.51.100.2', 27960),
+          const Endpoint('198.51.100.3', 27960),
+        },
+      );
+      expect(net.lastRequeryEps.first, const Endpoint('198.51.100.2', 27960), reason: 'visible row queried first');
+    });
+  });
+
+  group('Top-to-bottom streaming Quick refresh and O(1) visible stats', () {
+    test('orders Wave 0 (viewport + buffer) before Wave 1, streams rows before pass ends without re-sorting, and updates stats', () async {
+      final initial = <ServerRecord>[
+        for (var i = 0; i < 60; i++)
+          rec('Srv ${i.toString().padLeft(2, '0')}', '198.51.100.${i + 1}', 27960, players: 2, max: 16, ping: 10 + i),
+      ];
+      final answers = <String, ServerRecord>{
+        for (final r in initial) '${r.host}:${r.port}': r.copyWith(players: 9, pingMs: 5),
+      };
+      // Leave index 30 unanswered so it gets marked silent at pass end.
+      answers.remove('198.51.100.31:27960');
+
+      final net = _StreamingTestNet(internet: {q3: initial}, answers: answers)
+        ..emitFoundImmediately = false;
+      final m = model(net: net);
+      addTearDown(m.dispose);
+      m.chooseGame(q3);
+      await pumpEventQueue();
+
+      // Sort by latency ascending: rows 0..59 in order. Position viewport at row 25..34 (10 visible).
+      m.setViewport(25, 10);
+      final beforeView = m.view;
+      expect(m.visiblePlayerCount, 120);
+      expect(m.visibleLiveCount, 60);
+
+      var ticksDuringPass = 0;
+      void onTick() => ticksDuringPass++;
+      m.rowsTick.addListener(onTick);
+
+      net.requeryHold = Completer<void>();
+      final run = m.quickRefresh();
+      await pumpEventQueue();
+
+      // Verify Wave 0 priority: visible 25..34 come first in lastRequeryEps.
+      expect(net.lastRequeryEps.length, 60);
+      expect(net.lastRequeryEps[0], const Endpoint('198.51.100.26', 27960));
+      expect(net.lastRequeryEps[9], const Endpoint('198.51.100.35', 27960));
+
+      // Stream one answer mid-pass with a faster ping (1 ms) and more players (12).
+      net.activeFound!(initial[25].copyWith(players: 12, pingMs: 1));
+      await Future<void>.delayed(const Duration(milliseconds: 180));
+
+      // Row updated in place, rowsTick fired BEFORE pass ended, visible stats updated by delta (+10),
+      // and _view identity/order stayed FROZEN (no cursor jump or teleport).
+      expect(beforeView[25].rec.players, 12);
+      expect(beforeView[25].rec.pingMs, 1);
+      expect(ticksDuringPass, greaterThanOrEqualTo(1));
+      expect(identical(m.view, beforeView), isTrue, reason: 'view order must stay frozen mid-pass');
+      expect(m.visiblePlayerCount, 130, reason: 'incremental O(1) player count delta');
+
+      // Finish pass.
+      net.requeryHold!.complete();
+      await run;
+      m.rowsTick.removeListener(onTick);
+
+      // Unanswered row 30 marked silent at pass end.
+      final row30 = m.internetList!.rows.firstWhere((r) => r.rec.host == '198.51.100.31');
+      expect(row30.online, isFalse);
+    });
+  });
+
+  group('Doom carrier probing and OpenTTD invite rows in Quick refresh', () {
+    test('CoreNet.requery probes Doom via Zandronum carrier instead of returning empty and wiping rows', () async {
+      const doomEp = Endpoint('198.51.100.70', 10666);
+      final net = _DoomCarrierNet((ep, payload) {
+        if (ep == doomEp && payload.length == 13 && payload[0] == 0xFF && payload[1] == 199) {
+          return [_zandronumReply(name: 'Doom Classic E1M1', map: 'E1M1', iwad: 'doom.wad', players: 4, max: 16)];
+        }
+        return const [];
+      });
+      final env = QueryEnv(catalog: catalog, net: net, clock: _DoomClock());
+      final coreNet = CoreNet(env);
+      final doomDef = catalog.byKey('doom')!;
+      expect(doomDef.family, isEmpty);
+
+      final streamed = <ServerRecord>[];
+      final res = await coreNet.requery(doomDef, [doomEp], found: streamed.add);
+      expect(res.length, 1);
+      expect(streamed.length, 1);
+      expect(res.first.game, doomDef.name);
+      expect(res.first.name, 'Doom Classic E1M1');
+      expect(coreNet.carrierOf(doomEp.host, doomEp.port), 'zandronum');
+    });
+
+    test('OpenTTD invite-only rows are skipped during UDP Quick refresh and never marked silent', () async {
+      final ottdDef = catalog.byKey('openttd')!;
+      final udpRow = ServerRecord(
+        name: 'OpenTTD Direct',
+        game: ottdDef.name,
+        players: 3,
+        max: 16,
+        map: 'Temperate',
+        pingMs: 35,
+        host: '198.51.100.11',
+        port: 3979,
+      );
+      final inviteRow = ServerRecord(
+        name: 'OpenTTD Invite',
+        game: ottdDef.name,
+        players: 5,
+        max: 16,
+        map: 'Arctic',
+        pingMs: 0,
+        host: '',
+        port: 0,
+        invite: '+ABC1234',
+      );
+      final net = _StreamingTestNet(
+        internet: {ottdDef.name: [udpRow, inviteRow]},
+        answers: {'198.51.100.11:3979': udpRow.copyWith(players: 7)},
+      );
+      final m = model(net: net);
+      addTearDown(m.dispose);
+      m.chooseGame(ottdDef.name);
+      await pumpEventQueue();
+
+      await m.quickRefresh();
+      expect(net.lastRequeryEps, const <Endpoint>[Endpoint('198.51.100.11', 3979)]);
+      final byKey = {for (final r in m.internetList!.rows) r.key: r};
+      expect(byKey['198.51.100.11:3979']!.rec.players, 7);
+      expect(byKey['+ABC1234']!.online, isTrue, reason: 'invite-only OpenTTD row must not be marked silent');
+    });
+  });
+
+  group('Viewport refresh (+5/+15 buffer, per-IP rotating cap, cooldowns, non-UDP exclusion, debounced cache)', () {
+    test('selects visible top-to-bottom, +15 below, +5 above, caps at 60 (80 if visible > 60), never sets scanning or re-sorts', () async {
+      var clock = DateTime(2026, 12, 27, 12, 0, 0);
+      final initial = <ServerRecord>[
+        for (var i = 0; i < 120; i++)
+          rec('Srv ${i.toString().padLeft(3, '0')}', '198.51.${i ~/ 250}.${(i % 250) + 1}', 27960, players: 2, max: 16, ping: 10 + i),
+      ];
+      final answers = <String, ServerRecord>{
+        for (final r in initial) '${r.host}:${r.port}': r.copyWith(players: 10, pingMs: 1),
+      };
+      final fs = _CountingWriteFs();
+      final net = FakeNet(internet: {q3: initial}, answers: answers);
+      final m = model(net: net, fs: fs, now: () => clock);
+      addTearDown(m.dispose);
+      m.chooseGame(q3);
+      await pumpEventQueue();
+      final writesAfterScan = fs.cacheWrites;
+
+      // Immediately after scan (< 60 s), stale viewport refresh skips everything.
+      m.setViewport(20, 10);
+      await m.refreshViewportIfStale();
+      expect(net.viewportRequeries, 0);
+
+      // Advance 65 s -> stale viewport refresh runs: visible 20..29, below 30..44 (+15), above 15..19 (+5) = 30 rows.
+      clock = clock.add(const Duration(seconds: 65));
+      final beforeView = m.view;
+      var scanningSeen = false;
+      m.addListener(() {
+        if (m.internetList?.scanning == true) scanningSeen = true;
+      });
+      await m.refreshViewportIfStale();
+
+      expect(scanningSeen, isFalse, reason: 'viewport refresh must never set g.scanning = true');
+      expect(identical(m.view, beforeView), isTrue, reason: 'viewport refresh must never re-sort mid-reading');
+      expect(net.viewportRequeries, 1);
+      expect(net.lastViewportEndpoints.length, 30);
+      // Priority: visible 20..29 first, then below 30..44, then above 15..19.
+      expect(net.lastViewportEndpoints[0], const Endpoint('198.51.0.21', 27960));
+      expect(net.lastViewportEndpoints[9], const Endpoint('198.51.0.30', 27960));
+      expect(net.lastViewportEndpoints[10], const Endpoint('198.51.0.31', 27960));
+      expect(net.lastViewportEndpoints[24], const Endpoint('198.51.0.45', 27960));
+      expect(net.lastViewportEndpoints[25], const Endpoint('198.51.0.16', 27960));
+      expect(net.lastViewportEndpoints[29], const Endpoint('198.51.0.20', 27960));
+
+      // Cache save must be debounced (no immediate disk write after 65 s).
+      expect(fs.cacheWrites, writesAfterScan, reason: 'viewport refresh must debounce saveCache for 5 min');
+
+      // Advance 5 min -> cache save flushes on next viewport update, and flushCache() also flushes dirty cache.
+      clock = clock.add(const Duration(minutes: 5, seconds: 10));
+      await m.refreshViewportIfStale();
+      expect(fs.cacheWrites, greaterThan(writesAfterScan));
+    });
+
+    test('enforces per-IP max 16 ports per tick with rotating offset and dead-row 120s backoff', () async {
+      var clock = DateTime(2026, 12, 27, 12, 0, 0);
+      final initial = <ServerRecord>[
+        for (var i = 0; i < 24; i++)
+          rec('Valve $i', '198.51.100.88', 27015 + i, players: 2, max: 8, ping: 20 + i),
+      ];
+      final answers = <String, ServerRecord>{
+        for (var i = 0; i < 24; i++)
+          if (i != 0) '198.51.100.88:${27015 + i}': initial[i].copyWith(players: 4),
+      };
+      final net = FakeNet(internet: {q3: initial}, answers: answers);
+      final m = model(net: net, now: () => clock);
+      addTearDown(m.dispose);
+      m.chooseGame(q3);
+      await pumpEventQueue();
+      m.setViewport(0, 24);
+      m.setAutoRefreshSeconds(15); // periodic cooldown = max(10s, 15 * 0.8) = 12s
+
+      // Tick 1 at +15s: max 16 ports of the 24 on same IP (ports 27015..27030).
+      clock = clock.add(const Duration(seconds: 15));
+      await m.refreshViewport(periodic: true);
+      expect(net.lastViewportEndpoints.length, 16);
+      expect(net.lastViewportEndpoints.first.port, 27015);
+      expect(net.lastViewportEndpoints.last.port, 27030);
+
+      // Tick 2 at +15s: rotating offset picks the remaining 8 ports (27031..27038) plus wraps to 27015..27022.
+      clock = clock.add(const Duration(seconds: 15));
+      await m.refreshViewport(periodic: true);
+      expect(net.lastViewportEndpoints.length, 16);
+      expect(net.lastViewportEndpoints.map((e) => e.port).toSet(), containsAll([27031, 27038]));
+
+      // Port 27015 was silent twice in a row (consecutiveSilent == 2) -> dead-row backoff >= 120s!
+      final deadRow = m.internetList!.rows.firstWhere((r) => r.rec.port == 27015);
+      expect(deadRow.consecutiveSilent, 2);
+
+      // At +30s (< 120s): port 27015 must be skipped by backoff.
+      clock = clock.add(const Duration(seconds: 30));
+      m.setViewport(0, 5);
+      await m.refreshViewport(periodic: true);
+      expect(net.lastViewportEndpoints.where((e) => e.port == 27015), isEmpty, reason: 'dead-row 120s backoff');
+
+      // At +95s (total 125s >= 120s): port 27015 becomes eligible again.
+      clock = clock.add(const Duration(seconds: 95));
+      await m.refreshViewport(periodic: true);
+      expect(net.lastViewportEndpoints.where((e) => e.port == 27015), isNotEmpty);
+    });
+
+    test('excludes non-UDP games (WARDOGS, Minecraft, OpenTTD, FiveM) from viewport refresh', () {
+      final m = model(net: FakeNet());
+      addTearDown(m.dispose);
+      expect(m.supportsViewportRefresh(catalog.byKey('quake3')), isTrue);
+      expect(m.supportsViewportRefresh(catalog.byKey('left4dead2')), isTrue);
+      expect(m.supportsViewportRefresh(catalog.byKey('doom')), isTrue);
+      expect(m.supportsViewportRefresh(catalog.byKey('wardogs')), isFalse);
+      expect(m.supportsViewportRefresh(catalog.byKey('openttd')), isFalse);
+      expect(m.supportsViewportRefresh(catalog.byKey('minecraft')), isFalse);
+      expect(m.supportsViewportRefresh(catalog.byKey('fivem')), isFalse);
+      expect(m.supportsViewportRefresh(catalog.byKey('ss14')), isFalse);
+      expect(m.supportsViewportRefresh(catalog.byKey('luanti')), isFalse);
+    });
+
+    test('OS minimize pauses traffic and viewport refresh, and resume triggers stale viewport refresh', () async {
+      var clock = DateTime(2026, 12, 27, 12, 0, 0);
+      final initial = <ServerRecord>[rec('Alpha', '198.51.100.1', 27960, players: 2, ping: 30)];
+      final net = FakeNet(
+        internet: {q3: initial},
+        answers: {'198.51.100.1:27960': initial.first.copyWith(players: 8)},
+      );
+      final m = model(net: net, now: () => clock);
+      addTearDown(m.dispose);
+      m.chooseGame(q3);
+      await pumpEventQueue();
+
+      clock = clock.add(const Duration(seconds: 70));
+      m.setAppLifecycle(hidden: true, inactive: false);
+      expect(m.isTrafficPaused, isTrue);
+      expect(m.isViewportRefreshPaused, isTrue);
+
+      await m.refreshViewportIfStale();
+      expect(net.viewportRequeries, 0, reason: 'paused while OS minimized');
+
+      // Resuming unpauses and triggers stale-viewport refresh automatically.
+      m.setAppLifecycle(hidden: false, inactive: false);
+      await pumpEventQueue();
+      expect(m.isTrafficPaused, isFalse);
+      expect(net.viewportRequeries, 1);
+      expect(m.internetList!.rows.first.rec.players, 8);
+    });
+  });
+
+  group('srv.autoRefreshSeconds setting and Settings UI', () {
+    for (final skin in const <String>['reHLSW', '2003']) {
+      testWidgets('Auto-refresh visible servers toggle and dropdown persist srv.autoRefreshSeconds ($skin)', (t) async {
+        final s = plat.Settings();
+        final ui = UiSettings(s)..setSkin(skin);
+        final m = model(net: FakeNet(), settings: s);
+        addTearDown(m.dispose);
+        final ctl = SettingsController(
+          ui: ui,
+          catalog: catalog,
+          fs: plat.MemFs(),
+          userDir: '/user',
+          servers: m,
+        );
+        addTearDown(ctl.dispose);
+        final size = skin == '2003' ? SettingsWindow.size2003 : SettingsWindow.defaultSize;
+        await t.pumpWidget(
+          RehlswHost(
+            colors: ui.colors,
+            child: SizedBox(
+              width: size.width,
+              height: size.height,
+              child: SettingsWindow(ctl: ctl, iconOf: (_) => 'quake3', onClose: () {}),
+            ),
+          ),
+        );
+        await t.pumpAndSettle();
+
+        expect(ctl.autoRefreshSeconds, '0');
+        expect(m.autoRefreshSeconds, 0);
+        expect(find.byKey(const ValueKey<String>('settings:auto-refresh-toggle')), findsOneWidget);
+        expect(find.byKey(const ValueKey<String>('settings:auto-refresh-seconds')), findsOneWidget);
+
+        await t.tap(find.byKey(const ValueKey<String>('settings:auto-refresh-toggle')));
+        await t.pumpAndSettle();
+        expect(s.get('srv.autoRefreshSeconds'), '30');
+        expect(m.autoRefreshSeconds, 30);
+
+        await t.tap(find.byKey(const ValueKey<String>('settings:auto-refresh-toggle')));
+        await t.pumpAndSettle();
+        expect(s.get('srv.autoRefreshSeconds'), '0');
+        expect(m.autoRefreshSeconds, 0);
+      });
+    }
+  });
+}

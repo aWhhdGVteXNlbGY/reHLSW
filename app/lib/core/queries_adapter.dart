@@ -427,7 +427,12 @@ class ChallengeReusingServerNet implements ServerNet {
     this.inner, {
     GoldsrcQueryAdapter? adapter,
     this.isTrafficPaused,
-  }) : adapter = adapter ?? GoldsrcQueryAdapter();
+  }) : adapter = adapter ?? GoldsrcQueryAdapter() {
+    inner.attachChallengeCache(this.adapter.challengeCache);
+  }
+
+  @override
+  void attachChallengeCache(A2sChallengeCache cache) => inner.attachChallengeCache(cache);
 
   final ServerNet inner;
   final GoldsrcQueryAdapter adapter;
@@ -529,8 +534,17 @@ class ChallengeReusingServerNet implements ServerNet {
     GameDef d,
     List<Endpoint> eps, {
     ProbeProgress? progress,
+    RowSink? found,
     bool Function()? cancelled,
-  }) => inner.requery(d, eps, progress: progress, cancelled: cancelled);
+  }) => inner.requery(d, eps, progress: progress, found: found, cancelled: cancelled);
+
+  @override
+  Future<List<ServerRecord>> viewportRequery(
+    GameDef d,
+    List<Endpoint> eps, {
+    RowSink? found,
+    bool Function()? cancelled,
+  }) => inner.viewportRequery(d, eps, found: found, cancelled: cancelled);
 
   @override
   Future<InternetResult> scan(
