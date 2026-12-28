@@ -455,16 +455,26 @@ jobs:
             "- Fedora / RHEL: [rehlsw-$v-1.x86_64.rpm]($base/rehlsw-$v-1.x86_64.rpm) ([ARM64]($base/rehlsw-$v-1.aarch64.rpm))",
             "- Linux (Portable): [rehlsw-$v-linux-x64.tar.gz]($base/rehlsw-$v-linux-x64.tar.gz) ([ARM64]($base/rehlsw-$v-linux-arm64.tar.gz))"
           ) -join "`n"
-          $sums = ([IO.File]::ReadAllText((Join-Path (Get-Location) 'dist/release/SHA256SUMS.txt')) -replace "`r`n", "`n").Trim()
+          $sumsRaw = ([IO.File]::ReadAllText((Join-Path (Get-Location) 'dist/release/SHA256SUMS.txt')) -replace "`r`n", "`n").Trim()
+          $sumsDisplay = ($sumsRaw -split "`n" | ForEach-Object {
+            if ($_ -match '^([0-9a-fA-F]{64})\s+(.+)$') {
+              "$($Matches[2]): $($Matches[1])"
+            } else {
+              $_
+            }
+          }) -join "`n"
           $bodyPath = "$env:RUNNER_TEMP\gh_release_body.md"
           $body = @(
-            $sectionText,
-            "",
             $downloads,
             "",
-            "### SHA-256 Checksums",
+            "### Changelog",
             '```text',
-            $sums,
+            $sectionText,
+            '```',
+            "",
+            "### Checksums",
+            '```text',
+            $sumsDisplay,
             '```'
           ) -join "`n"
           [IO.File]::WriteAllText($bodyPath, $body + "`n", [Text.UTF8Encoding]::new($false))
