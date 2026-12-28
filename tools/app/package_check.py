@@ -122,6 +122,7 @@ def main():
             'README.txt',
             'LICENSE.txt',
             'LICENSES/THIRD-PARTY-NOTICES.md',
+            'LICENSES/GPL-2.0.txt',
             'LICENSES/GPL-3.0.txt',
             'LICENSES/LGPL-2.1.txt',
             'LICENSES/LGPL-3.0.txt',

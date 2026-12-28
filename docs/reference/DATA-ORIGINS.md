@@ -51,7 +51,7 @@ Taken from each game's own files, using the 16x16 frame where available or scali
 
 ## Repository assets and tables
 - Packet layouts of the All-Seeing Eye and native query families: GameStat (2004, MIT) and archived `int64.org` protocol documentation. MIT notice in `LICENSES/THIRD-PARTY-NOTICES.md`.
-- `data/gamespy-names.json` (GameSpy game name to game title, about 3000 entries): derived from Luigi Auriemma's `gslist` (`aluigi.org`, GPL-2.0-or-later, full text in `LICENSES/GPL-3.0.txt`).
+- `data/gamespy-names.json` (GameSpy game name to game title, about 3000 entries): derived from Luigi Auriemma's `gslist` (`aluigi.org`, GPL-2.0-or-later, full texts in `LICENSES/GPL-2.0.txt` and `LICENSES/GPL-3.0.txt`).
 - `data/port-hints.json` (port to probe order): generated from historical probe data.
 - Join templates, RCON command tables, mod names, and match rules in `data/games/_*.yml`: maintained as plain YAML definitions in this repository.
 - Pixel fonts (`app/fonts/px-tahoma-{10,11,13}{,-bold}.ttf`, built by `tools/fonts/atlas2ttf.py` from `tools/fonts/tahoma-atlas.json`): FreeType rasters of Wine Tahoma (Copyright (c) 2004 Larry Snyder, GNU LGPL-2.1-or-later, based on Bitstream Vera Sans, Copyright (c) 2003 Bitstream, Inc.), with synthetic 1 px horizontal doubling for bold. Full license texts ship in `LICENSES/LGPL-2.1.txt`, `LICENSES/LGPL-3.0.txt`, and `LICENSES/Bitstream-Vera.txt`.

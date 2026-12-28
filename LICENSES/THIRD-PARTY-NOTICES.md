@@ -23,8 +23,8 @@ Third-party game and mod icons are excluded from the GNU AGPL-3.0 license grant:
 | Part | License | Copyright | Source |
 |---|---|---|---|
 | Zandronum Huffman tree and protocol constants (`packages/rehlsw_core/lib/src/query/zandronum.dart`) | MIT | Copyright 2009 Timothy Landers | Zandronum source (`huffman.cpp`, `huffcodec.cpp`) |
-| GameSpy enctypeX list decoder (ported to Dart in `packages/rehlsw_core/lib/src/masters/gamespy2_masters.dart`) | GPL-2.0-or-later (`LICENSES/GPL-3.0.txt`) | Copyright 2008-2012 Luigi Auriemma | GS enctypeX servers list decoder 0.1.3b, aluigi.org |
-| GameSpy game name table (`data/gamespy-names.json`) | GPL-2.0-or-later (`LICENSES/GPL-3.0.txt`) | Luigi Auriemma | `gslist`, aluigi.org |
+| GameSpy enctypeX list decoder (ported to Dart in `packages/rehlsw_core/lib/src/masters/gamespy2_masters.dart`) | GPL-2.0-or-later (`LICENSES/GPL-2.0.txt`, `LICENSES/GPL-3.0.txt`) | Copyright 2008-2012 Luigi Auriemma | GS enctypeX servers list decoder 0.1.3b, aluigi.org |
+| GameSpy game name table (`data/gamespy-names.json`) | GPL-2.0-or-later (`LICENSES/GPL-2.0.txt`, `LICENSES/GPL-3.0.txt`) | Luigi Auriemma | `gslist`, aluigi.org |
 | All-Seeing Eye and native query protocol layout references | MIT (reference documentation) | GameStat (2004) | GameStat and archived int64.org protocol documentation (no source copied) |
 | Character frequency ranks of GB 2312, KS X 1001, JIS, and Big5 (`packages/rehlsw_core/lib/src/common/legacy_tables.g.dart`) | LGPL-2.1-or-later (`LICENSES/LGPL-2.1.txt`, `LICENSES/LGPL-3.0.txt`) | chardet contributors, Mozilla universal charset detector | chardet 5.1.0 (https://github.com/chardet/chardet) |
 
@@ -38,10 +38,10 @@ Third-party game and mod icons are excluded from the GNU AGPL-3.0 license grant:
 ## Pictures and icons
 | Part | License | Source |
 |---|---|---|
-| Open-source game icons: OpenRA, OpenRA Combined Arms, OpenHV (GPL-3.0), OpenTTD (GPL-2.0), OpenRCT2 (GPL-3.0), Space Station 14 (MIT), Luanti (LGPL-2.1-or-later / CC-BY-SA-3.0), Sauerbraten (zlib), OpenArena, Smokin' Guns, Q3Rally (GPL-2.0), Unvanquished (Daemon engine, BSD-3-Clause), Teeworlds (zlib), AssaultCube, Red Eclipse (`assets/icons/games/`, shipped in `data/shipped/icons/games/`) | Respective project licenses as recorded in `docs/reference/DATA-ORIGINS.md` | Official releases and repositories |
+| Open-source game icons: OpenRA, OpenRA Combined Arms, OpenHV (GPL-3.0, `LICENSES/GPL-3.0.txt`), OpenTTD (GPL-2.0, `LICENSES/GPL-2.0.txt`), OpenRCT2 (GPL-3.0, `LICENSES/GPL-3.0.txt`), Space Station 14 (MIT), Luanti (LGPL-2.1-or-later / CC-BY-SA-3.0, `LICENSES/LGPL-2.1.txt`), Sauerbraten (zlib), OpenArena, Smokin' Guns, Q3Rally (GPL-2.0, `LICENSES/GPL-2.0.txt`), Unvanquished (Daemon engine, BSD-3-Clause), Teeworlds (zlib), AssaultCube, Red Eclipse (`assets/icons/games/`, shipped in `data/shipped/icons/games/`) | Respective project licenses as recorded in `docs/reference/DATA-ORIGINS.md` | Official releases and repositories |
 | Other third-party game and mod icons (`assets/icons/games/`, shipped in `data/shipped/icons/games/`) | Excluded from AGPL-3.0, property of respective owners (see below) | Game files and public game listings |
 | Country flags (`assets/icons/flags_atlas.png`, `assets/icons/flags_atlas.json`): 3:2 flag atlas built from Country Flags | Public Domain | https://github.com/hampusborgos/country-flags |
-| App icon and logo mark | Own (AGPL-3.0-or-later) | This repository (`assets/icons/`, `app/pixel/`) |
+| reHLSW app icon and logo mark | Official reHLSW branding and logo assets are reserved under `TRADEMARKS.md` (AGPL-3.0 Section 7(e)). Previously released `v1.0.0` and `v1.1.0` versions remain under their published terms, while modified forks and third-party builds must replace official branding per `TRADEMARKS.md` | This repository (`assets/icons/`, `app/pixel/`) |
 
 ## Data and server lists
 | Part | License | Copyright / Authors | Source |
@@ -50,9 +50,7 @@ Third-party game and mod icons are excluded from the GNU AGPL-3.0 license grant:
 | WARDOGS Server List: Steam lobby join links of WARDOGS servers, read at run time, not bundled | CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/) | `@inch` | https://wardogserverlist.com |
 
 ## Third-party game icons (AGPL-3.0 exception)
-reHLSW is a strictly non-commercial, free open-source project.
-
-Except for the open-source icons with their own licenses listed above, the 16x16 game and mod icons in `assets/icons/games/` (shipped in `data/shipped/icons/games/`) belong to their respective publishers, studios, and mod authors. They are used solely to identify supported games and servers, are excluded from the GNU AGPL-3.0-or-later license grant, and reHLSW grants no rights to them.
+Except for the open-source icons with their own licenses listed above, the 16x16 game and mod icons in `assets/icons/games/` (shipped in `data/shipped/icons/games/`) are the property of their respective trademark and copyright holders (publishers, studios, and mod authors). They are used solely to identify supported games and servers in the server browser, are excluded from the GNU AGPL-3.0-or-later license grant, and reHLSW grants no rights to them.
 
 If you are a rights holder and want an icon removed, email `rehlsw@proton.me` or open an issue at https://github.com/triple030/reHLSW/issues naming the game or icon file path, and the icon will be removed from the repository and the next release.
 
@@ -60,4 +58,4 @@ If you are a rights holder and want an icon removed, email `rehlsw@proton.me` or
 reHLSW is an independent open-source project and is not affiliated with, endorsed by, or sponsored by Valve Corporation, Microsoft Corporation, id Software / ZeniMax Media, Epic Games, Electronic Arts, Activision, Ubisoft, or any other game publisher or developer. All game titles, logos, icons, and trademarks belong to their respective owners.
 
 ## License texts
-- Full texts of GNU GPL-3.0, GNU LGPL-2.1, GNU LGPL-3.0, the Bitstream Vera Fonts License, and the Apache License 2.0 ship in `LICENSES/` (`LICENSES/GPL-3.0.txt`, `LICENSES/LGPL-2.1.txt`, `LICENSES/LGPL-3.0.txt`, `LICENSES/Bitstream-Vera.txt`, `LICENSES/Apache-2.0.txt`) alongside `LICENSE.txt` (GNU AGPL-3.0) and `data/flutter_assets/NOTICES.Z`.
+- Full texts of GNU GPL-2.0, GNU GPL-3.0, GNU LGPL-2.1, GNU LGPL-3.0, the Bitstream Vera Fonts License, and the Apache License 2.0 ship in `LICENSES/` (`LICENSES/GPL-2.0.txt`, `LICENSES/GPL-3.0.txt`, `LICENSES/LGPL-2.1.txt`, `LICENSES/LGPL-3.0.txt`, `LICENSES/Bitstream-Vera.txt`, `LICENSES/Apache-2.0.txt`) alongside `LICENSE.txt` (GNU AGPL-3.0) and `data/flutter_assets/NOTICES.Z`.

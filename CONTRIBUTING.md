@@ -35,9 +35,23 @@ On Windows, run the final check with `py -3 -I tools/qa/lang_check.py .`.
 - Update `data/lang/_template.txt` and run `tools/qa/lang_check.py` if you add or change translation keys.
 - Do not commit secrets, API keys, local user profiles, or third-party proprietary game files.
 
-## License
+## Contribution licensing
 
-reHLSW is licensed under the GNU Affero General Public License v3.0 or later (`AGPL-3.0-or-later`, see [LICENSE.txt](LICENSE.txt)). By submitting a contribution, you agree to license your changes under the same license.
+reHLSW is distributed under the GNU Affero General Public License v3.0 or later (`AGPL-3.0-or-later`, see [LICENSE.txt](LICENSE.txt)). Trademark and branding terms are set out in [TRADEMARKS.md](TRADEMARKS.md).
+
+### Code, scripts, tools, and tests
+
+You retain copyright in your contributions. This is a non-exclusive license grant, not a copyright assignment.
+
+By submitting a pull request, patch, or other contribution to source code, build scripts, tools, or tests, you license your contribution to the project and its users under `AGPL-3.0-or-later`, and you grant the project maintainer (`triple030`) a perpetual, worldwide, non-exclusive, irrevocable, royalty-free, transferable, and sublicensable license to use, reproduce, modify, distribute, and relicense your contribution under alternative open-source or commercial licenses.
+
+### Game catalog data and translations
+
+Contributions to `data/games/`, `data/gamedownloader/`, and `data/lang/` are dedicated to the public domain under `CC0-1.0` (Creative Commons Zero 1.0 Universal, https://creativecommons.org/publicdomain/zero/1.0/) to the extent permitted by applicable law. Where a full waiver is not permitted by law, you grant a perpetual, worldwide, non-exclusive, irrevocable, royalty-free, sublicensable license to use, modify, and redistribute those contributions under any license.
+
+### Representations
+
+By submitting a contribution, you confirm that it is your original work (or properly attributed work under a compatible license that permits the grants above), that you have the legal right and any required employer authorization to grant these licenses, and that your contribution does not knowingly infringe third-party rights.
 
 ## Contact
 

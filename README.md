@@ -75,7 +75,7 @@ cd app && flutter build linux --release --no-pub --dart-define-from-file=release
 
 Thanks to Timo Stripf for the original HLSW. Public community master servers and APIs are listed in [docs/reference/DATA-ORIGINS.md](docs/reference/DATA-ORIGINS.md). Offline country flags use [DB-IP Country Lite](https://db-ip.com) (CC BY 4.0) and [Country Flags](https://github.com/hampusborgos/country-flags) (Public Domain).
 
-Licensed under `AGPL-3.0-or-later` ([LICENSE.txt](LICENSE.txt), [LICENSES/THIRD-PARTY-NOTICES.md](LICENSES/THIRD-PARTY-NOTICES.md)).
+Licensed under `AGPL-3.0-or-later` ([LICENSE.txt](LICENSE.txt), [LICENSES/THIRD-PARTY-NOTICES.md](LICENSES/THIRD-PARTY-NOTICES.md)). Branding and trademark terms are in [TRADEMARKS.md](TRADEMARKS.md).
 
 See [PRIVACY.md](PRIVACY.md) for network and storage details and [SECURITY.md](SECURITY.md) for security reporting and release verification.
 
