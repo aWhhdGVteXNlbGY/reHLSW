@@ -156,7 +156,6 @@ void main() {
       'quake2',
       'crysis',
       'openttd',
-      'smokinguns',
       'redeclipse',
       'samp',
       'doom',

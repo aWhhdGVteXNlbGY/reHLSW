@@ -26,7 +26,6 @@ void main() {
     ('teeworlds', 'DDNet 20.3'),
     ('tremulous', 'GrangerHub Tremulous'),
     ('q3rally', 'Q3Rally 0.9.1'),
-    ('smokinguns', "Smokin' Guns 1.1"),
     ('openarena', 'OpenArena 0.8.8'),
     ('unvanquished', 'Unvanquished 0.56.2'),
     ('nexuiz', 'Nexuiz 2.5.2'),

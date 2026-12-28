@@ -393,12 +393,10 @@ items:
         }
       }
 
-      final sgManifest = parseManifests(
-        File('$root/data/gamedownloader/smokinguns.yml').readAsStringSync(),
-        'smokinguns.yml',
-        'windows',
-      ).single;
-      expect(sgManifest.client!.page, 'https://github.com/smokin-guns/SmokinGuns');
+      expect(
+        File('$root/data/gamedownloader/smokinguns.yml').existsSync(),
+        isFalse,
+      );
       expect(
         File('$root/data/games/smokinguns.yml').readAsStringSync(),
         contains('download: https://github.com/smokin-guns/SmokinGuns'),

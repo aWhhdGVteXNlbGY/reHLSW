@@ -329,17 +329,6 @@
   ]
  },
  {
-  "file": "smokinguns.yml",
-  "client": "Smokin' Guns 1.1",
-  "os": "windows",
-  "archive": "Smokin_Guns_1.1.zip",
-  "entries": 38,
-  "programs": [
-   "Smokin' Guns 1.1/smokinguns.exe",
-   "Smokin' Guns 1.1/smokinguns_dedicated.exe"
-  ]
- },
- {
   "file": "teeworlds.yml",
   "client": "DDNet 20.3",
   "os": "windows",

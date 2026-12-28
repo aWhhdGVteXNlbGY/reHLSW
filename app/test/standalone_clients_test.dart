@@ -112,7 +112,7 @@ void main() {
     final lib = library();
     Future<ReleaseAsset> resolve(String s) async => ReleaseAsset(url: 'https://x.test/a', size: 1, sha256: 'b' * 64, release: 'new', name: 'a.zip');
     // every new client: as shipped, nothing is offered
-    for (final key in ['q3rally', 'smokinguns', 'unvanquished', 'teeworlds', 'redeclipse', 'assaultcube', 'sauerbraten', 'urbanterror']) {
+    for (final key in ['q3rally', 'unvanquished', 'teeworlds', 'redeclipse', 'assaultcube', 'sauerbraten', 'urbanterror']) {
       for (final m in lib.clientsOf(key).where((m) => m.steamApp == 0)) {
         expect(await clientOfferFor(m.source, '', '', lib.shippedSpecs(key), resolve), isNull, reason: m.name);
       }

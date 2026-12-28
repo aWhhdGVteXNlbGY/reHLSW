@@ -12,7 +12,7 @@ const List<String> directHosts = [
   'www.etlegacy.com', 'mirror.etlegacy.com', 'archive.org', 'files.ioquake3.org', 'download.tuxfamily.org', 'warsow.net', 'cdn.openttd.org', 'deponie.yamagi.org', 'dl.xonotic.org',
   'zandronum.com', // the Zandronum client, pinned SHA-256
   // the official downloads of free standalone games, each pinned
-  'www.smokin-guns.org', 'ddnet.org', 'mirror2.urbanterror.info', 'downloads.sourceforge.net',
+  'ddnet.org', 'mirror2.urbanterror.info', 'downloads.sourceforge.net',
   'playmorepromode.com', // CNQ3 and CPMA of the CPMA team, each pinned
   'q3defrag.org', // DeFRaG of its makers, pinned
   'raw.githubusercontent.com', // pinned OldUnreal Linux installer scripts (SHA-256 required)

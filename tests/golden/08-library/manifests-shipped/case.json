@@ -38,7 +38,6 @@
       "samp.yml",
       "sauerbraten.yml",
       "serioussam.yml",
-      "smokinguns.yml",
       "soldat.yml",
       "ss14.yml",
       "teeworlds.yml",
@@ -1699,40 +1698,6 @@
             "steamApp": 0,
             "client": "github:SamClassicPatch/SuperProject/TFE1.05_2026_10_25.zip@1.10#70296c1fd64706f803c85fc7c3460e05cb292a0b6a67eaf9de3465b35235f2ca",
             "extras": 4
-          }
-        ]
-      },
-      {
-        "file": "smokinguns.yml",
-        "check": null,
-        "windows": [
-          {
-            "name": "Smokin' Guns 1.1",
-            "games": [
-              "smokinguns"
-            ],
-            "supported": true,
-            "exe": "smokinguns.exe",
-            "connect": "+connect <ADDRPORT>",
-            "servers": true,
-            "steamApp": 0,
-            "client": "url:https://www.smokin-guns.org/download/Smokin_Guns_1.1.zip#575b26742c27fb7edcf6a7e6f9ac14bbed5f8c7e9cf214cdd86659cd3fac6004",
-            "extras": 0
-          }
-        ],
-        "linux": [
-          {
-            "name": "Smokin' Guns 1.1",
-            "games": [
-              "smokinguns"
-            ],
-            "supported": true,
-            "exe": "smokinguns.exe",
-            "connect": "+connect <ADDRPORT>",
-            "servers": true,
-            "steamApp": 0,
-            "client": "url:https://www.smokin-guns.org/download/Smokin_Guns_1.1.zip#575b26742c27fb7edcf6a7e6f9ac14bbed5f8c7e9cf214cdd86659cd3fac6004",
-            "extras": 0
           }
         ]
       },
