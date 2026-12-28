@@ -19,7 +19,7 @@
     "host": "203.0.113.10",
     "map": "DM-Deck16][",
     "max": 16,
-    "mode": "DeathMatchPlus",
+    "mode": "Deathmatch",
     "name": "UT99 Siege",
     "noExtra": false,
     "password": false,

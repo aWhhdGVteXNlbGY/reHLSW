@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:rehlsw_core/io.dart' show IoLanSearchNet, IoNetwork;
 import 'package:rehlsw_core/rehlsw_core.dart';
 
@@ -140,17 +142,35 @@ class CoreNet implements ServerNet {
             feed: staticFeed,
             feedGames: feed == _feedIndexUrl ? _feedGames : const <String>{},
           );
-    return lists.list(
+    void recordCarrier(ServerRecord f) {
+      if (doomCarriers.contains(f.gameKey)) {
+        _carrier(f.host, f.port, f.gameKey);
+        if (f.queryPort > 0 && f.queryPort != f.port) {
+          _carrier(f.host, f.queryPort, f.gameKey);
+        }
+      }
+    }
+
+    final res = await lists.list(
       d,
       status: status,
       progress: progress,
       off: off,
       listed: listed,
-      found: found,
+      found: found == null
+          ? recordCarrier
+          : (f) {
+              recordCarrier(f);
+              found(f);
+            },
       sources: sources,
       probeHost: probeHost,
       cancelled: cancelled,
     );
+    for (final f in res.rows) {
+      recordCarrier(f);
+    }
+    return res;
   }
 
   @override
@@ -496,15 +516,41 @@ class CoreNet implements ServerNet {
     if (as.length == 1) {
       return queries.probeServer(as.first, host, port, queryPort: qport);
     }
-    // not known yet which carrier this Doom server speaks: both are asked, the one that answers is kept
-    final got = await Future.wait([for (final c in as) queries.probeServer(c, host, port, queryPort: qport)]);
-    for (var i = 0; i < got.length; i++) {
-      if (got[i] != null) {
-        _carrier(host, port, as[i].key);
-        return got[i];
-      }
+    // Not known yet which carrier this Doom server speaks: probe each candidate in parallel without
+    // QueryGate.share collapsing the second carrier into the first, returning as soon as one answers.
+    final ip = await env.net.resolve(host, 4000);
+    if (ip == null) {
+      return null;
     }
-    return null;
+    final qp = qport > 0 ? qport : port;
+    final ep = Endpoint(ip, qp);
+    await env.gate.enter(ep.host, ep.port);
+    final done = Completer<ServerRecord?>();
+    var remaining = as.length;
+    for (final c in as) {
+      unawaited(() async {
+        ServerRecord? got;
+        try {
+          final fam = queries.families.of(c);
+          if (fam != null) {
+            final f = await fam.probe(env, c, ep);
+            got = f?.copyWith(port: port, queryPort: qp, gameKey: c.key);
+          }
+        } on Object {
+          got = null;
+        }
+        if (got != null && !done.isCompleted) {
+          _carrier(host, port, c.key);
+          if (qport > 0 && qport != port) {
+            _carrier(host, qport, c.key);
+          }
+          done.complete(got);
+        } else if (--remaining == 0 && !done.isCompleted) {
+          done.complete(null);
+        }
+      }());
+    }
+    return done.future;
   }
 
   // Doom and Doom II are asked through Odamex or Zandronum (03 rule 20a): the carrier that answered an address
@@ -522,17 +568,24 @@ class CoreNet implements ServerNet {
   }
 
   /// The games to ask a server of [d] as: the carrier known for the address alone, else every candidate.
-  List<GameDef> _askedAs(GameDef d, String host, int port) {
+  List<GameDef> _askedAs(GameDef d, String host, int port, {String carrierHint = ''}) {
     final as = askedAs(env.catalog, d);
     if (as.length < 2) {
+      if (doomCarriers.contains(d.key)) {
+        _carrier(host, port, d.key);
+      }
       return as;
+    }
+    final hint = carrierHint.trim().toLowerCase();
+    if (doomCarriers.contains(hint)) {
+      _carrier(host, port, hint);
     }
     final known = _carrierOf['${host.toLowerCase()}:$port'];
     final one = as.where((g) => g.key == known).firstOrNull;
     return one == null ? as : [one];
   }
 
-  /// The one game to ask a server of [d] as; a Doom server not asked before is probed once to learn its carrier.
+  /// The one game to ask a server of [d] as: a Doom server not asked before is probed once to learn its carrier.
   Future<GameDef> _askedAsOne(GameDef d, String host, int port, int qport) async {
     var as = _askedAs(d, host, port);
     if (as.length > 1) {
@@ -546,8 +599,21 @@ class CoreNet implements ServerNet {
   Future<LiveResult> live(GameDef d, String host, int port, int qport) async => queries.live(await _askedAsOne(d, host, port, qport), host, port, queryPort: qport);
 
   @override
-  ServerTracker? tracker(GameDef d, String host, int port, int qport, {void Function(LiveResult partial)? onPartial}) =>
-      ServerTracker(queries, _askedAs(d, host, port).first, host, port, queryPort: qport, onPartial: onPartial);
+  ServerTracker? tracker(
+    GameDef d,
+    String host,
+    int port,
+    int qport, {
+    void Function(LiveResult partial)? onPartial,
+    String carrierHint = '',
+  }) => ServerTracker(
+    queries,
+    _askedAs(d, host, port, carrierHint: carrierHint).first,
+    host,
+    port,
+    queryPort: qport,
+    onPartial: onPartial,
+  );
 
   @override
   void clearMasters() => internet.clearMasters();

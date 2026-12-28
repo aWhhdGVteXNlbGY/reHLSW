@@ -54,14 +54,14 @@ class _NoUi implements JoinUi {
 void main() {
   final text = File('${repoRoot().path}/data/gamedownloader/counterstrike16.yml').readAsStringSync();
 
-  group('counterstrike16.yml CS16Client (Xash3D) manifest', () {
+  group('counterstrike16.yml Xash3D FWGS manifest', () {
     test('passes checkManifest and serves counterstrike16 on Windows and Linux', () {
       expect(checkManifest(text, 'counterstrike16.yml'), isNull);
       for (final os in const ['windows', 'linux']) {
         final list = parseManifests(text, 'counterstrike16.yml', os);
         expect(list.length, 1, reason: os);
         final m = list.single;
-        expect(m.name, 'CS16Client (Xash3D)', reason: os);
+        expect(m.name, 'Xash3D FWGS', reason: os);
         expect(m.title, 'Counter-Strike 1.6', reason: os);
         expect(m.games, ['counterstrike16'], reason: os);
         expect(m.order, 1, reason: os);

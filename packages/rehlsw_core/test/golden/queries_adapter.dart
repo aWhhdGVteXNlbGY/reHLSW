@@ -108,14 +108,14 @@ class QueriesAdapter extends AreaAdapter {
         m(e)['version'] = '1.36 (P${m(e)['version'].toString().substring(1)})';
         m(e)['folder'] = 'baseq3';
         if (c.id == 'q3-status') m(e)['rosterHash'] = 'b094b3aa38d8051c';
-      case 'auto-won-details': // 0x6D details now preserves desc and vac
+      case 'auto-won-details': // 0x6D details now preserves desc, secure, and vac
         m(m(e)['found'])['desc'] = 'Half-Life';
-        m(m(e)['found'])['raw'] = {'vac': '1'};
+        m(m(e)['found'])['raw'] = {'secure': '1', 'vac': '1'};
       case 'goldsrc-details-steam' || 'goldsrc-details-won':
         m(m(e)['parsed'])['desc'] = 'Half-Life';
-        m(m(e)['parsed'])['raw'] = {'vac': '1'};
+        m(m(e)['parsed'])['raw'] = {'secure': '1', 'vac': '1'};
         m(m(e)['quickFinish'])['desc'] = 'Half-Life';
-        m(m(e)['quickFinish'])['raw'] = {'vac': '1'};
+        m(m(e)['quickFinish'])['raw'] = {'secure': '1', 'vac': '1'};
       case 'live-a2s-challenge' || 'live-a2s-split-rules':
         // sequential A2S live sends A2S_INFO first, then retries with challenge, then A2S_PLAYER + A2S_RULES (no 0 ms parallel 0x55 -1 burst)
         m(e)['requests'] = [
@@ -143,14 +143,14 @@ class QueriesAdapter extends AreaAdapter {
           for (final r in m(e)['requests']! as List)
             if (r != 'ffffffff64657461696c7300') r,
         ];
-      case 'live-won-old-queries': // fix rule 28: table version in the detail too, 0x6D preserves desc and vac
+      case 'live-won-old-queries': // fix rule 28: table version in the detail too, 0x6D preserves desc, secure, and vac
         m(m(m(e)['result'])['info'])['version'] = '1.1.1.0 (P46)';
         m(m(m(e)['result'])['info'])['desc'] = 'Half-Life';
-        m(m(m(e)['result'])['info'])['raw'] = {'vac': '1'};
+        m(m(m(e)['result'])['info'])['raw'] = {'secure': '1', 'vac': '1'};
       case 'real-won-bots':
         m(m(m(e)['result'])['info'])['desc'] = "Severian's Mod+";
         m(m(m(e)['result'])['info'])['mode'] = "Severian's Mod+";
-        m(m(m(e)['result'])['info'])['raw'] = {'vac': '0'};
+        m(m(m(e)['result'])['info'])['raw'] = {'secure': '0', 'vac': '0'};
       case 'live-q3-status': // Q3 live now populates version, folder, and >= 2-player rosterHash like parse()
         m(m(m(e)['result'])['info'])['version'] = '1.36 (P68)';
         m(m(m(e)['result'])['info'])['rosterHash'] = '277944c704634bd3';
@@ -209,12 +209,18 @@ class QueriesAdapter extends AreaAdapter {
         f['gameKey'] = 'ut';
         f['password'] = true;
         f['folder'] = 'BunnyTrack';
-      case 'odamex-info' || 'zan-info-huffman' || 'zan-info-plain': // rule 20d: the record keeps the IWAD as fact iwad
+      case 'odamex-info': // rule 20d: the record keeps the IWAD and carrier gameKey
         m(e)['raw'] = {'iwad': 'doom2.wad'};
+        m(e)['gameKey'] = 'odamex';
+      case 'zan-info-huffman' || 'zan-info-plain': // rule 20d: the record keeps the IWAD and carrier gameKey
+        m(e)['raw'] = {'iwad': 'doom2.wad'};
+        m(e)['gameKey'] = 'zandronum';
       case 'real-zandronum': // rule 20d
         m(m(e)['result'])['raw'] = {'iwad': 'doom2.wad'};
+        m(m(e)['result'])['gameKey'] = 'zandronum';
       case 'live-odamex': // rule 20d
         m(m(m(e)['result'])['info'])['raw'] = {'iwad': 'freedoom2.wad'};
+        m(m(m(e)['result'])['info'])['gameKey'] = 'odamex';
       case 'auto-order-silent': // gs3 step also sends gs3Challenge fallback for UT3/BF2 challenge-requiring servers
         final gp = (m(e)['gamePort']! as List).toList();
         final idx = gp.indexOf('fefd0000000000ff000000');

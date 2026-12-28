@@ -13,6 +13,7 @@ import '../common/http_pin_io.dart' show connectPinned, connectRawPinned, stripH
 import '../common/ip.dart' show isOwnNetwork;
 import '../common/proxy_io.dart';
 import '../common/sha256.dart';
+import 'bulk.dart' show BulkUdpRebinds;
 import 'record.dart';
 import 'transport.dart';
 
@@ -681,7 +682,7 @@ class _IoUdp implements UdpLink, LocalPortUdp, TimedUdpLink, ReusableUdpLink {
 /// send stayed busy for the sender's whole wait, that raised an error event or was closed is bound again and the packet
 /// sent once more. The old socket is still read (answers to its packets come there) until [keepOld] newer ones exist or
 /// the pass ends; at most [maxFruitless] binds in a row without a packet taken.
-class _IoBulk implements BulkUdp, TimedBulkUdp, ClosableBulkUdp {
+class _IoBulk implements BulkUdp, TimedBulkUdp, ClosableBulkUdp, BulkUdpRebinds {
   _IoBulk(RawDatagramSocket s, this._clock, this._net, {this.broadcast = false})
       : _q = ItemQueue<(Uint8List, Endpoint, int)>(_clock, max: 65536) {
     _use(s);
@@ -698,8 +699,11 @@ class _IoBulk implements BulkUdp, TimedBulkUdp, ClosableBulkUdp {
   final ItemQueue<(Uint8List, Endpoint, int)> _q;
   StreamSubscription<RawSocketEvent>? _sub;
   final List<(RawDatagramSocket, StreamSubscription<RawSocketEvent>?)> _old = [];
-  bool _broken = false, _closed = false;
-  int rebinds = 0, _fruitless = 0;
+  bool _broken = false, _closed = false, _reboundPending = false;
+  String _brokenReason = '';
+  @override
+  int rebinds = 0;
+  int _fruitless = 0;
   Future<void>? _rebinding;
 
   @override
@@ -708,10 +712,19 @@ class _IoBulk implements BulkUdp, TimedBulkUdp, ClosableBulkUdp {
   /// Sockets of this pass still open (checks).
   int get openSockets => _closed ? 0 : 1 + _old.length;
 
+  /// Non-fatal Windows ICMP errors on an unconnected bulk UDP socket:
+  /// 10054 (WSAECONNRESET) and 1232 (ERROR_NETWORK_UNREACHABLE).
+  static bool _isNonFatalUdpError(Object err) {
+    if (err is! SocketException) return false;
+    final code = err.osError?.errorCode;
+    return code == 10054 || code == 1232;
+  }
+
   void _use(RawDatagramSocket s) {
     _s = s;
     _tx = DatagramSender(s);
     _broken = false;
+    _brokenReason = '';
     _sub = s.listen((ev) {
       if (ev != RawSocketEvent.read) return;
       final rxAt = _clock.nowMs();
@@ -720,10 +733,18 @@ class _IoBulk implements BulkUdp, TimedBulkUdp, ClosableBulkUdp {
         if (d == null) break;
         _q.add((d.data, Endpoint(d.address.address, d.port), rxAt));
       }
-    }, onError: (Object _) {
-      if (identical(s, _s)) _broken = true;
+    }, onError: (Object err) {
+      if (_isNonFatalUdpError(err)) return;
+      if (identical(s, _s)) {
+        _broken = true;
+        final code = err is SocketException ? err.osError?.errorCode : null;
+        _brokenReason = code != null ? 'err=$code' : 'err=${DebugLog.safeVal('err', '$err', maxLen: 48)}';
+      }
     }, onDone: () {
-      if (identical(s, _s)) _broken = true;
+      if (identical(s, _s)) {
+        _broken = true;
+        if (_brokenReason.isEmpty) _brokenReason = 'done';
+      }
     });
   }
 
@@ -736,10 +757,9 @@ class _IoBulk implements BulkUdp, TimedBulkUdp, ClosableBulkUdp {
     }
   }
 
-  Future<void> _rebind() async {
+  Future<void> _rebind(String reason) async {
     if (_closed || _net._closed) return;
     final old = _s, sub = _sub;
-    _fruitless++;
     try {
       final s = await _net._bind();
       // the flag of the old socket is not read: a broken socket throws on it
@@ -752,16 +772,15 @@ class _IoBulk implements BulkUdp, TimedBulkUdp, ClosableBulkUdp {
       _use(s);
       rebinds++;
       _net.rebinds++;
+      _reboundPending = true;
+    } on SocketException catch (e) {
+      _fruitless++;
+      // keep the old socket: sends fail one by one
       if (DebugLog.enabled) {
         DebugLog.log(
           'net',
-          'udp_rebind rebinds=$rebinds totalRebinds=${_net.rebinds} fruitless=$_fruitless openSockets=$openSockets broadcast=$broadcast',
+          'udp_rebind failed reason=$reason fruitless=$_fruitless err=${DebugLog.safeVal('err', '$e', maxLen: 96)}',
         );
-      }
-    } on SocketException catch (e) {
-      // keep the old socket: sends fail one by one
-      if (DebugLog.enabled) {
-        DebugLog.log('net', 'udp_rebind failed fruitless=$_fruitless err=${DebugLog.safeVal('err', '$e', maxLen: 96)}');
       }
       return;
     }
@@ -769,6 +788,12 @@ class _IoBulk implements BulkUdp, TimedBulkUdp, ClosableBulkUdp {
     while (_old.length > keepOld) {
       final (o, os) = _old.removeAt(0);
       _shut(o, os);
+    }
+    if (DebugLog.enabled) {
+      DebugLog.log(
+        'net',
+        'udp_rebind reason=$reason rebinds=$rebinds totalRebinds=${_net.rebinds} fruitless=$_fruitless openSockets=$openSockets broadcast=$broadcast',
+      );
     }
   }
 
@@ -795,17 +820,30 @@ class _IoBulk implements BulkUdp, TimedBulkUdp, ClosableBulkUdp {
     for (var attempt = 0; attempt < 2; attempt++) {
       if (_closed) return;
       if ((_broken || _tx.stuck) && !_closed && _fruitless < maxFruitless) {
-        await (_rebinding ??= _rebind().whenComplete(() => _rebinding = null));
+        final reason = _broken
+            ? (_brokenReason.isNotEmpty ? _brokenReason : 'broken')
+            : (_tx.stuck ? 'stuck' : 'failed');
+        await (_rebinding ??= _rebind(reason).whenComplete(() => _rebinding = null));
       }
       if (_closed) return;
       final tx = _tx;
       if (await tx.send(b, ip, to.port)) {
-        if (identical(tx, _tx)) _fruitless = 0;
+        if (identical(tx, _tx)) {
+          _fruitless = 0;
+          _reboundPending = false;
+        }
         return;
+      }
+      if (identical(tx, _tx) && _reboundPending) {
+        _reboundPending = false;
+        _fruitless++;
       }
       // a socket that stayed busy or was closed is bound again and the packet sent once more
       if (!tx.stuck && !_broken && !tx.failed) break;
-      if (tx.failed && !tx.stuck) _broken = true;
+      if (tx.failed && !tx.stuck) {
+        _broken = true;
+        if (_brokenReason.isEmpty) _brokenReason = 'send_failed';
+      }
       if (_closed || _fruitless >= maxFruitless) break;
     }
     if (!_closed) _net.unsent++;

@@ -5,7 +5,6 @@ title: Counter-Strike 1.6
 available: no
 notes:
   - Open-source engine only, needs valve/ and cstrike/ from your Steam or retail copy
-  - Rolling GitHub builds verified by GitHub Releases API SHA-256 digest
 game-data:
   label: Counter-Strike 1.6 / Half-Life
   games: [counterstrike16, halflife_steam, halflife_won]
@@ -13,7 +12,7 @@ game-data:
   copy: [valve/, cstrike/]
   skip: [cstrike/cl_dlls/*, cstrike/dlls/*, valve/cl_dlls/*, valve/dlls/*, cstrike/extras.pk3]
 clients:
-  - name: CS16Client (Xash3D)
+  - name: Xash3D FWGS
     game: counterstrike16
     order: 1
     servers: yes

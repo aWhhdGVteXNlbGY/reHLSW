@@ -36,6 +36,7 @@
         "gameport": "27015",
         "name": "Classic CS 1.6 | de_dust2",
         "proto": "48",
+        "secure": "1",
         "vac": "1",
         "version": "1.1.2.7/Stdio"
       },
@@ -66,6 +67,7 @@
         "gameport": "27015",
         "name": "Classic CS 1.6 | de_dust2",
         "proto": "48",
+        "secure": "1",
         "vac": "1",
         "version": "1.1.2.7/Stdio"
       },

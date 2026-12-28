@@ -37,6 +37,7 @@
         "gameport": "41441",
         "name": "Probe CS2",
         "proto": "17",
+        "secure": "1",
         "vac": "1",
         "version": "1.40.4.2"
       },

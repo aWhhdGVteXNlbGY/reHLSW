@@ -38,6 +38,7 @@ Future<T?> showWindowDialog<T>(
   bool fixed = false,
   double? minHeight,
   Size? minSize,
+  bool allowMaximize = true,
   bool inDialogWindow = false,
 }) {
   // 2003 Original (08 GD14): the old window, 2 px shorter than the design
@@ -65,6 +66,7 @@ Future<T?> showWindowDialog<T>(
           fixed: fixed,
           minHeight: minHeight,
           minSize: minSize,
+          allowMaximize: allowMaximize,
           inDialogWindow: true,
         );
       },
@@ -221,7 +223,11 @@ Future<T?> showWindowDialog<T>(
                               math.min(m.px(minSize.width), boxW),
                               math.min(m.px(minSize.height), boxH),
                             ),
-                            builder: (_, sz, toggleMaximize) => buildDialogBox(boxW: sz.width, boxH: sz.height, onMaximize: toggleMaximize),
+                            builder: (_, sz, toggleMaximize) => buildDialogBox(
+                              boxW: sz.width,
+                              boxH: sz.height,
+                              onMaximize: allowMaximize ? toggleMaximize : null,
+                            ),
                           ),
                         )
                       else
@@ -229,7 +235,9 @@ Future<T?> showWindowDialog<T>(
                           child: buildDialogBox(
                             boxW: hosted ? null : boxW,
                             boxH: hosted ? null : boxH,
-                            onMaximize: hosted && minSize != null ? () => unawaited(NativeWindow.of(ctx).toggleMaximize()) : null,
+                            onMaximize: allowMaximize && hosted && minSize != null
+                                ? () => unawaited(NativeWindow.of(ctx).toggleMaximize())
+                                : null,
                           ),
                         ),
                     ],

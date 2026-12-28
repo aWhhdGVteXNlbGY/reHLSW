@@ -2,7 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/widgets.dart';
 import 'package:rehlsw_core/rehlsw_core.dart'
-    show GameDef, LiveResult, PlayerInfo, connectingText, cvarRows, detailLines, detailMapName, rankingOf;
+    show GameDef, LiveResult, PlayerInfo, connectingText, cvarRows, detailLines, detailMapName, rankingOf, usesCaretColorCodes;
 
 import '../../core/band_data.dart';
 import '../../core/geo_service.dart';
@@ -17,7 +17,7 @@ import '../widgets/menus.dart';
 import '../widgets/paint.dart';
 import 'bottom_parts.dart' show footerTr;
 import 'country_flag.dart';
-import 'details_band.dart' show DetailsController, bandGameText;
+import 'details_band.dart' show DetailsController, bandGameText, rosterOnlyPlayers;
 import 'mobile_game_picker.dart' show MobileDragHandle, MobileSheetCloseButton, MobileSheetFrame, compactMutedInk;
 import 'server_list.dart' show ServerName;
 
@@ -180,6 +180,9 @@ class _MobileDetailsSheetState extends State<MobileDetailsSheet> {
     final cells = playerCells(family, players, times: ctl.times);
     final connecting = players.isEmpty ? '' : connectingText(f.players, f.bots, cells.length);
     final cvars = cvarRows(family, live?.rules ?? const <(String, String)>[]);
+    final caretCodes = usesCaretColorCodes(d);
+    final cvarColorCodes = family == 'q3' || family == 'd3' || family == 'qw';
+    final withScore = !rosterOnlyPlayers(d);
     final playersTabLabel = cells.isNotEmpty
         ? '${tr('Players')} (${cells.length})'
         : (r.asked && (r.online || !ctl.queries)
@@ -224,6 +227,7 @@ class _MobileDetailsSheetState extends State<MobileDetailsSheet> {
                             color: c.text,
                             red: c.q3red,
                             wrap: true,
+                            caretCodes: caretCodes,
                           ),
                           const SizedBox(height: 4),
                           Wrap(
@@ -384,8 +388,29 @@ class _MobileDetailsSheetState extends State<MobileDetailsSheet> {
             color: c.list,
             child: switch (_tab) {
               0 => _buildInfoTab(c, t, r, gameText, detail, d, live, ctl.queries, wardogs),
-              1 => _buildPlayersTab(c, t, family, players, cells, connecting, ctl.playersHint(f.players), ctl.queries, wardogs),
-              _ => _buildCvarsTab(c, t, cvars, ctl.cvarsHint(), ctl.queries, wardogs),
+              1 => _buildPlayersTab(
+                c,
+                t,
+                family,
+                players,
+                cells,
+                connecting,
+                ctl.playersHint(f.players),
+                ctl.queries,
+                wardogs,
+                withScore: withScore,
+                caretCodes: caretCodes,
+              ),
+              _ => _buildCvarsTab(
+                c,
+                t,
+                cvars,
+                ctl.cvarsHint(),
+                ctl.queries,
+                wardogs,
+                cvarColorCodes: cvarColorCodes,
+                caretCodes: caretCodes,
+              ),
             },
           ),
         ),
@@ -476,8 +501,10 @@ class _MobileDetailsSheetState extends State<MobileDetailsSheet> {
     String connecting,
     String? hint,
     bool queries,
-    bool wardogs,
-  ) {
+    bool wardogs, {
+    required bool withScore,
+    required bool caretCodes,
+  }) {
     if (cells.isEmpty) {
       if (!queries && !wardogs || hint == needsDesktopQueriesNote) {
         return _buildEmptyHint(const DesktopQueryHint());
@@ -503,7 +530,7 @@ class _MobileDetailsSheetState extends State<MobileDetailsSheet> {
         final p = cells[i];
         final meta = <String>[
           if (withTeam && p.team.isNotEmpty) p.team,
-          if (p.score.isNotEmpty) p.score,
+          if (withScore && p.score.isNotEmpty) p.score,
           if (withDeaths && p.deaths.isNotEmpty) p.deaths,
           if (ownPlayTime(family) && p.time.isNotEmpty) p.time,
           if (withPing && p.ping.isNotEmpty) '${p.ping} ms',
@@ -516,7 +543,7 @@ class _MobileDetailsSheetState extends State<MobileDetailsSheet> {
               Expanded(
                 child: p.unnamed
                     ? Label(p.name, style: t.body, color: compactMutedInk(c), raw: true, ellipsis: true)
-                    : ServerName(p.name, style: t.body, color: c.text, red: c.q3red, tidy: true, ellipsis: true),
+                    : ServerName(p.name, style: t.body, color: c.text, red: c.q3red, tidy: true, ellipsis: true, caretCodes: caretCodes),
               ),
               if (meta.isNotEmpty) ...<Widget>[
                 const SizedBox(width: 8),
@@ -535,8 +562,10 @@ class _MobileDetailsSheetState extends State<MobileDetailsSheet> {
     List<List<String>> cvars,
     String? hint,
     bool queries,
-    bool wardogs,
-  ) {
+    bool wardogs, {
+    required bool cvarColorCodes,
+    required bool caretCodes,
+  }) {
     if (cvars.isEmpty) {
       if (!queries && !wardogs || hint == needsDesktopQueriesNote) {
         return _buildEmptyHint(const DesktopQueryHint());
@@ -550,6 +579,7 @@ class _MobileDetailsSheetState extends State<MobileDetailsSheet> {
       itemCount: cvars.length,
       itemBuilder: (context, i) {
         final cv = cvars[i];
+        final colorValue = cvarColorCodes || (caretCodes && cv[1].toLowerCase().endsWith('hostname'));
         return Container(
           padding: const EdgeInsets.symmetric(vertical: 7),
           decoration: BoxDecoration(border: Border(bottom: BorderSide(color: c.separator))),
@@ -558,7 +588,11 @@ class _MobileDetailsSheetState extends State<MobileDetailsSheet> {
             children: <Widget>[
               SizedBox(width: 132, child: Label(cv[1], style: t.body, color: c.textSecondary, ellipsis: true, raw: true)),
               const SizedBox(width: 8),
-              Expanded(child: PText(cv[2], raw: true, style: t.body.copyWith(color: c.text), softWrap: true)),
+              Expanded(
+                child: colorValue
+                    ? ServerName(cv[2], style: t.body, color: c.text, red: c.q3red, wrap: true, caretCodes: true)
+                    : PText(cv[2], raw: true, style: t.body.copyWith(color: c.text), softWrap: true),
+              ),
             ],
           ),
         );

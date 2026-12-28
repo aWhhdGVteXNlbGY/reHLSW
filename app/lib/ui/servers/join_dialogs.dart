@@ -320,61 +320,139 @@ Future<bool?> showTrayNotice(BuildContext context) async {
   return out;
 }
 
-/// The picture of the tray notice: a fixed illustration, not theme colours.
+/// The picture of the tray notice: olive 2003 illustration in 2003 Original, theme-matched monochrome in modern skins.
 class TrayPicture extends StatelessWidget {
   const TrayPicture({super.key});
 
   // a picture of whole pixels: on whole device pixels wherever the dialog centres it (13 S22c)
   @override
-  Widget build(BuildContext context) => PixelSnap(
-    loose: false,
-    child: SizedBox(
-      width: 222,
-      height: 104,
-      child: Stack(
-        children: <Widget>[
-          const Positioned.fill(child: CustomPaint(painter: _TrayPainter())),
-          Positioned(left: 124, top: 83, width: 16, height: 16, child: Image.asset('pixel/logo-mark-16.png', filterQuality: FilterQuality.none)),
-          const Positioned(
-            left: 152,
-            top: 85,
-            child: Text('10:41 AM', style: TextStyle(fontFamily: 'Tahoma', fontSize: 11, color: Color(0xFF000000), height: 1)),
-          ),
-        ],
+  Widget build(BuildContext context) {
+    final classic = oldLook(context) != null;
+    final c = RehlswTheme.of(context);
+    final t = RehlswTheme.textOf(context);
+    return PixelSnap(
+      loose: false,
+      child: SizedBox(
+        width: 222,
+        height: 104,
+        child: Stack(
+          children: <Widget>[
+            Positioned.fill(
+              child: CustomPaint(
+                painter: _TrayPainter(
+                  classic: classic,
+                  desktop: c.frame,
+                  taskbar: c.sidebar,
+                  border: c.separator,
+                  arrow: c.textSecondary,
+                  glyph: c.textMuted,
+                ),
+              ),
+            ),
+            if (classic) ...<Widget>[
+              Positioned(left: 124, top: 83, width: 16, height: 16, child: Image.asset('pixel/logo-mark-16.png', filterQuality: FilterQuality.none)),
+              const Positioned(
+                left: 152,
+                top: 85,
+                child: Text('10:41 AM', style: TextStyle(fontFamily: 'Tahoma', fontSize: 11, color: Color(0xFF000000), height: 1)),
+              ),
+            ] else ...<Widget>[
+              Positioned(
+                left: 124,
+                top: 83,
+                width: 16,
+                height: 16,
+                child: LogoMark(head: c.text, nine: c.textSecondary),
+              ),
+              Positioned(
+                left: 152,
+                top: 85,
+                child: Text(
+                  '10:41 AM',
+                  style: TextStyle(fontFamily: t.secondary.fontFamily, fontSize: 11, color: c.text, height: 1),
+                ),
+              ),
+            ],
+          ],
+        ),
       ),
-    ),
-  );
+    );
+  }
 }
 
 class _TrayPainter extends CustomPainter {
-  const _TrayPainter();
+  const _TrayPainter({
+    required this.classic,
+    required this.desktop,
+    required this.taskbar,
+    required this.border,
+    required this.arrow,
+    required this.glyph,
+  });
+
+  final bool classic;
+  final Color desktop;
+  final Color taskbar;
+  final Color border;
+  final Color arrow;
+  final Color glyph;
 
   @override
   void paint(Canvas canvas, Size size) {
-    void fill(double x, double y, double w, double h, int argb) => canvas.drawRect(Rect.fromLTWH(x, y, w, h), Paint()..color = Color(argb));
-    // gradient from dark to light, left to right
-    for (var x = 0; x < 222; x++) {
-      final t = x / 221.0;
-      final r = (0x4C + (0x84 - 0x4C) * t).floor(), g = (0x58 + (0x90 - 0x58) * t).floor(), b = (0x44 + (0x7E - 0x44) * t).floor();
-      fill(x.toDouble(), 0, 1, 78, 0xFF000000 | r << 16 | g << 8 | b);
+    void fillColor(double x, double y, double w, double h, Color col) =>
+        canvas.drawRect(Rect.fromLTWH(x, y, w, h), Paint()..color = col);
+    if (classic) {
+      void fill(double x, double y, double w, double h, int argb) => fillColor(x, y, w, h, Color(argb));
+      // gradient from dark to light, left to right
+      for (var x = 0; x < 222; x++) {
+        final t = x / 221.0;
+        final r = (0x4C + (0x84 - 0x4C) * t).floor(), g = (0x58 + (0x90 - 0x58) * t).floor(), b = (0x44 + (0x7E - 0x44) * t).floor();
+        fill(x.toDouble(), 0, 1, 78, 0xFF000000 | r << 16 | g << 8 | b);
+      }
+      // arrow down
+      fill(132, 18, 4, 28, 0xFFA0AA95);
+      for (var i = 0; i < 12; i++) {
+        fill(125.0 + i, 38.0 + i, 18.0 - 2 * i, 1, 0xFFA0AA95);
+      }
+      // task bar, raised
+      fill(100, 78, 122, 26, 0xFFD4D0C8);
+      fill(100, 78, 122, 1, 0xFFFFFFFF);
+      fill(100, 78, 1, 26, 0xFFFFFFFF);
+      fill(100, 103, 122, 1, 0xFF404040);
+      fill(221, 78, 1, 26, 0xFF404040);
+      fill(108, 85, 10, 12, 0xFFFFD800);
+      fill(108, 88, 4, 6, 0xFF282E22);
+      return;
     }
-    // arrow down
-    fill(132, 18, 4, 28, 0xFFA0AA95);
-    for (var i = 0; i < 12; i++) {
-      fill(125.0 + i, 38.0 + i, 18.0 - 2 * i, 1, 0xFFA0AA95);
+    // Modern neutral desktop and taskbar
+    fillColor(0, 0, size.width, size.height, desktop);
+    fillColor(0, 0, size.width, 1, border);
+    fillColor(0, 0, 1, size.height, border);
+    fillColor(0, size.height - 1, size.width, 1, border);
+    fillColor(size.width - 1, 0, 1, size.height, border);
+    // Arrow pointing down to the tray icon
+    fillColor(130, 18, 4, 28, arrow);
+    for (var i = 0; i < 10; i++) {
+      fillColor(123.0 + i, 42.0 + i, 18.0 - 2 * i, 1, arrow);
     }
-    // task bar, raised
-    fill(100, 78, 122, 26, 0xFFD4D0C8);
-    fill(100, 78, 122, 1, 0xFFFFFFFF);
-    fill(100, 78, 1, 26, 0xFFFFFFFF);
-    fill(100, 103, 122, 1, 0xFF404040);
-    fill(221, 78, 1, 26, 0xFF404040);
-    fill(108, 85, 10, 12, 0xFFFFD800);
-    fill(108, 88, 4, 6, 0xFF282E22);
+    // Taskbar strip at bottom right
+    fillColor(100, 78, 121, 25, taskbar);
+    fillColor(100, 78, 121, 1, border);
+    fillColor(100, 78, 1, 25, border);
+    // Subtle neutral chevron / neighbor tray glyph
+    fillColor(109, 89, 7, 1, glyph);
+    fillColor(110, 91, 5, 1, glyph);
+    fillColor(111, 93, 3, 1, glyph);
   }
 
   @override
-  bool shouldRepaint(_TrayPainter old) => false;
+  bool shouldRepaint(_TrayPainter old) =>
+      old.classic != classic ||
+      old.desktop != desktop ||
+      old.taskbar != taskbar ||
+      old.border != border ||
+      old.arrow != arrow ||
+      old.glyph != glyph;
 }
 
 /// Default GitHub releases page opened when manual download is required (Linux and Windows Portable).

@@ -36,6 +36,7 @@
         "gameport": "27015",
         "name": "Xash FWGS",
         "proto": "49",
+        "secure": "0",
         "vac": "0",
         "version": "0.21"
       },
@@ -66,6 +67,7 @@
         "gameport": "27015",
         "name": "Xash FWGS",
         "proto": "49",
+        "secure": "0",
         "vac": "0",
         "version": "0.21"
       },

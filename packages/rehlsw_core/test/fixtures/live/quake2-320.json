@@ -144,7 +144,7 @@
    "players": 0,
    "max": 7,
    "password": true,
-   "mode": "baseq2",
+   "mode": "",
    "version": "3.20 i386 Oct 14 1998 Linux",
    "proto": 34
   },

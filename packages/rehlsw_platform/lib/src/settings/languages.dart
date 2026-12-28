@@ -153,6 +153,7 @@ class Languages {
   }
 
   /// At start: shipped files copied into data/lang when missing, or when the shipped @version is higher (the old copy as `.old`, S64).
+  /// `_template.txt` also refreshes when its shipped bytes change at the same @version.
   /// Returns per key: copied, kept, replaced.
   Map<String, String> ensureUserFiles() {
     final res = <String, String>{};
@@ -163,7 +164,10 @@ class Languages {
       final dest = joinPath(userDir, '$k.txt');
       final have = fs.read(dest, max: maxFileBytes);
       if (fs.exists(dest)) {
-        if (have != null && versionOf(text) <= versionOf(utf8.decode(have, allowMalformed: true))) {
+        final haveText = have == null ? null : utf8.decode(have, allowMalformed: true);
+        final shipVer = versionOf(text);
+        final haveVer = haveText == null ? -1 : versionOf(haveText);
+        if (haveText != null && (shipVer < haveVer || (shipVer == haveVer && (k != '_template' || haveText == text)))) {
           res[k] = 'kept';
           continue;
         }

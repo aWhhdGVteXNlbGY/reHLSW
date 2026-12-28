@@ -601,5 +601,42 @@ void main() {
         expect(at(panel.right - 7, y), isNot(dark), reason: 'width $width: and ends there');
       }
     });
+
+    testWidgets('duplicate Quake 3 ioquake3 rows disambiguate cleanly and Steam CS 1.6 enables Install Client...', (t) async {
+      final q3a = LibraryEntry(id: '11111111-0000-4000-8000-0000000000a1')
+        ..title = 'Quake 3 Arena'
+        ..gameKey = 'quake3'
+        ..path = r'C:\Games\Quake3Arena'
+        ..exePath = r'C:\Games\Quake3Arena\ioquake3\ioquake3.x86_64.exe'
+        ..clientName = 'ioquake3';
+      final q3b = LibraryEntry(id: '11111111-0000-4000-8000-0000000000a2')
+        ..title = 'Quake 3 Arena'
+        ..gameKey = 'quake3'
+        ..path = r'C:\Games\Quake-3'
+        ..exePath = r'C:\Games\Quake-3\ioquake3.x86_64.exe'
+        ..clientName = 'ioquake3';
+      final csSteam = LibraryEntry(id: '11111111-0000-4000-8000-0000000000a3')
+        ..title = 'Counter-Strike 1.6 (Steam)'
+        ..gameKey = 'halflife_steam'
+        ..launchOptions = '-game cstrike'
+        ..exePath = r'C:\Steam\steamapps\common\Half-Life\hl.exe';
+      final hlSteam = LibraryEntry(id: '11111111-0000-4000-8000-0000000000a4')
+        ..title = 'Half-Life (Steam)'
+        ..gameKey = 'halflife_steam'
+        ..exePath = r'C:\Steam\steamapps\common\Half-Life\hl.exe';
+
+      final (lib, _) = await pumpList(t, <LibraryEntry>[q3a, q3b, csSteam, hlSteam]);
+      expect(t.takeException(), isNull);
+      expect(find.byKey(const ValueKey<String>('game-item:11111111-0000-4000-8000-0000000000a1')), findsOneWidget);
+      expect(find.byKey(const ValueKey<String>('game-item:11111111-0000-4000-8000-0000000000a2')), findsOneWidget);
+      expect(find.text('ioquake3 (Quake3Arena)'), findsOneWidget);
+      expect(find.text('ioquake3 (Quake-3)'), findsOneWidget);
+
+      final rows = gameRows(lib).mine;
+      final csRow = rows.firstWhere((r) => r.id == csSteam.id);
+      final hlRow = rows.firstWhere((r) => r.id == hlSteam.id);
+      expect(clientGameKeyFor(lib, csRow), 'counterstrike16');
+      expect(clientGameKeyFor(lib, hlRow), 'halflife_xash3d');
+    });
   });
 }

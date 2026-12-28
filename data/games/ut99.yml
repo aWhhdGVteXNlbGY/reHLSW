@@ -12,6 +12,20 @@ games:
         ut: Z5Nfb0
     join:
       args: <ADDRPORT>
+    modes:
+      CTFGame: Capture The Flag
+      DeathMatchPlus: Deathmatch
+      TeamGamePlus: Team Deathmatch
+      Assault: Assault
+      Domination: Domination
+      LastManStanding: Last Man Standing
+      MonsterHunt: Monster Hunt
+      BunnyTrackGame: Bunny Track
+      SmartCTFGame: SmartCTF
+      SiegeGI: Siege
+      s_SWATGame: SWAT
+      TO340: Tactical Ops
+      TO350: Tactical Ops
 
 join-templates:
   games:

@@ -13,3 +13,14 @@ games:
         unreal: DAncRK
     join:
       args: <ADDRPORT>
+    modes:
+      DeathMatchGame: Deathmatch
+      TeamGame: Team Deathmatch
+      CoopGame: Co-op
+      KingOfTheHill: King of the Hill
+      DarkMatch: DarkMatch
+      CTFGame: Capture the Flag
+      Domination: Domination
+      Assault: Assault
+      LastManStanding: Last Man Standing
+      MonsterHunt: Monster Hunt

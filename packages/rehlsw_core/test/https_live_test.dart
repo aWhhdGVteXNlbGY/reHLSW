@@ -122,8 +122,9 @@ void main() {
     final mr = await plutoniumMaster(env, bo2, 'plutonium:t6mp');
     expect(mr.rows.length, 1);
     expect(mr.rows.first.name, 'Tony Pack');
-    expect(mr.rows.first.players, 1);
+    expect(mr.rows.first.players, 3);
     expect(mr.rows.first.bots, 2);
+    expect(mr.rows.first.botsByServer, isTrue);
     expect(mr.rows.first.version, 'r5354');
 
     final live = await Queries(env).live(bo2, '135.148.43.187', 21890);
@@ -649,13 +650,15 @@ void main() {
     expect(mr.rows[0].name, 'Your Land');
     expect(mr.rows[0].players, 2);
     expect(mr.rows[0].max, 52);
-    expect(mr.rows[0].mode, 'minetest');
+    expect(mr.rows[0].mode, isEmpty);
     expect(mr.rows[0].map, 'valleys');
     expect(mr.rows[0].password, isTrue);
     expect(mr.rows[1].host, '51.195.90.45');
+    expect(mr.rows[1].mode, 'jma-capturetheflag');
 
     final live = await Queries(env).live(lt, 'your-land.de', 30000);
     expect(live.info?.name, 'Your Land');
+    expect(live.info?.mode, isEmpty);
     expect(live.players.map((p) => p.name).toList(), ['Alice', 'Bob']);
     expect(live.rule('gameid'), 'minetest');
     expect(live.rule('continent'), 'EU');
@@ -669,6 +672,83 @@ void main() {
       joinArgsFor(tpls, lt, 'your-land.de', 30000, password: 'secret'),
       ['--password', 'secret', '--address', 'your-land.de', '--port', '30000', '--go'],
     );
+  });
+
+  test('parseOpenMp strips SA-MP color tags and recovers CP1251-in-Latin1, parseSoldat populates anticheat, parseCrymp populates mode, parseDdnet blanks digit modes', () {
+    final omp = parseOpenMp(
+      jsonEncode([
+        {
+          'core': {
+            'ip': '51.75.44.10:7777',
+            'hn': '{d6410f}Lumo {faf4f2}\u00D1\u00E5\u00F0\u00E2\u00E5\u00F0 01',
+            'gm': '{FF0000}Roleplay',
+            'la': 'Russian',
+            'pc': 12,
+            'pm': 100,
+            'pa': false,
+            'vn': 'open.mp 1.4',
+          },
+        },
+      ]),
+      'SA-MP',
+    );
+    expect(omp, hasLength(1));
+    expect(omp.single.name, 'Lumo \u0421\u0435\u0440\u0432\u0435\u0440 01');
+    expect(omp.single.mode, 'Roleplay');
+
+    final soldatRows = parseSoldat(
+      jsonEncode({
+        'Servers': [
+          {
+            'IP': '51.75.44.12',
+            'Port': 23073,
+            'Name': 'Soldat AC',
+            'NumPlayers': 4,
+            'MaxPlayers': 12,
+            'NumBots': 0,
+            'CurrentMap': 'ctf_Ash',
+            'GameStyle': 'CTF',
+            'Private': false,
+            'Version': '1.7.1',
+            'AC': true,
+          },
+        ],
+      }),
+      'Soldat',
+    );
+    expect(soldatRows, hasLength(1));
+    expect(soldatRows.single.raw?['anticheat'], 'true');
+    expect(antiCheatOf(catalog.byKey('soldat'), info: soldatRows.single), 'Yes');
+
+    final cryRows = parseCrymp(
+      jsonEncode([
+        {
+          'ip': '193.165.100.242',
+          'port': 11511,
+          'name': 'CryMP Mesa',
+          'mapnm': 'Mesa',
+          'rules': 'PowerStruggle',
+          'numpl': 1,
+          'maxpl': 64,
+          'ver': 6156,
+        },
+      ]),
+      'Crysis',
+    );
+    expect(cryRows.single.mode, 'PowerStruggle');
+
+    final ddRows = parseDdnet(
+      jsonEncode({
+        'servers': [
+          {
+            'addresses': ['tw-0.6+udp://51.75.44.20:8303'],
+            'info': {'name': 'DD', 'game_type': '2026', 'max_clients': 64, 'clients': <Object?>[]},
+          },
+        ],
+      }),
+      'Teeworlds',
+    );
+    expect(ddRows.single.row.mode, isEmpty);
   });
 
   test('OpenRCT2 HTTPS master parser, format stripping, live detail, and join arguments', () async {

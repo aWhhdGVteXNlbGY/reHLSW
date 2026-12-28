@@ -357,3 +357,77 @@ String stripSwat4Tags(String s) {
   if (!s.contains('[')) return s;
   return s.replaceAll(_swat4TagRx, '');
 }
+
+const Set<String> _unityRichTextKeys = {
+  'unturned',
+  'valheim',
+  'rust',
+  '7daystodie',
+  'vrising',
+  'barotrauma',
+  'theforest',
+};
+
+const Set<int> _unityRichTextApps = {
+  304930, // Unturned
+  892970, // Valheim
+  252490, // Rust
+  251570, // 7 Days to Die
+  1604030, // V Rising
+  602960, // Barotrauma
+  242760, // The Forest
+};
+
+/// True when [gameKey] or Steam [appId] uses Unity/TMP rich-text markup in server fields.
+bool isUnityRichTextGame(String gameKey, {int appId = 0}) =>
+    _unityRichTextApps.contains(appId) || _unityRichTextKeys.contains(gameKey.trim().toLowerCase());
+
+final RegExp _hexColorTagRx = RegExp(r'<#[0-9A-Fa-f]{6}(?:[0-9A-Fa-f]{2})?>');
+final RegExp _unityAttrTagRx = RegExp(
+  r'(?:<(?:color|mark|size|alpha|cspace|font|material|sprite|voffset|align|indent|line-height|margin|mspace|pos|rotate|scale|space|width)=[^>\r\n]{1,32}>'
+  r'|</(?:color|mark|size|alpha|cspace|font|material|sprite|voffset|align|indent|line-height|margin|mspace|pos|rotate|scale|space|width)>)',
+  caseSensitive: false,
+);
+final RegExp _unityBareTagRx = RegExp(
+  r'</?(?:b|i|u|s|sup|sub|noparse|nobr|lowercase|uppercase|smallcaps)>',
+  caseSensitive: false,
+);
+final RegExp _unityBareCloseRx = RegExp(
+  r'</(b|i|u|s|sup|sub|noparse|nobr|lowercase|uppercase|smallcaps)>',
+  caseSensitive: false,
+);
+final RegExp _unityBareNamedRx = RegExp(
+  r'</?(b|i|u|s|sup|sub|noparse|nobr|lowercase|uppercase|smallcaps)>',
+  caseSensitive: false,
+);
+
+/// Strips allowlisted TF2/Unity rich-text tags (`<#RRGGBB>`, `<color=...>`, `<mark=...>`, etc.) while keeping clan tags.
+String stripRichTextTags(String s, {bool unityBare = false}) {
+  if (!s.contains('<')) return s;
+  var out = s.replaceAll(_hexColorTagRx, '');
+  final hadHex = out != s;
+  final beforeAttr = out;
+  out = out.replaceAll(_unityAttrTagRx, '');
+  final hadAttr = out != beforeAttr;
+  if (unityBare || hadHex || hadAttr) {
+    out = out.replaceAll(_unityBareTagRx, '');
+  } else if (out.contains('</')) {
+    final closes = _unityBareCloseRx.allMatches(out);
+    if (closes.isNotEmpty) {
+      final paired = <String>{for (final m in closes) m.group(1)!.toLowerCase()};
+      out = out.replaceAllMapped(
+        _unityBareNamedRx,
+        (m) => paired.contains(m.group(1)!.toLowerCase()) ? '' : m.group(0)!,
+      );
+    }
+  }
+  return out;
+}
+
+final RegExp _sampColorTagRx = RegExp(r'\{[0-9A-Fa-f]{6}\}');
+
+/// Strips SA-MP / open.mp inline `{RRGGBB}` hex color tags while leaving non-hex braces untouched.
+String stripSampColorTags(String s) {
+  if (!s.contains('{')) return s;
+  return s.replaceAll(_sampColorTagRx, '');
+}

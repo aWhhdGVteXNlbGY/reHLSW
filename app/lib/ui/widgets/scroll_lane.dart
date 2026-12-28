@@ -315,13 +315,16 @@ class _LaneBarState extends State<LaneBar> {
 }
 
 /// A scrolling view with its bar in its own lane (05 L34): the content ends before the lane while there is something to
-/// scroll; with nothing to scroll the lane is not reserved. [builder] gets the controller for its scrollable.
+/// scroll, and with nothing to scroll the lane is not reserved. [builder] gets the controller for its scrollable.
+/// When [overlay] is true, the bar draws over the right edge without shrinking the child width, which avoids
+/// width-to-height feedback loops on wrapping content.
 class ScrollLane extends StatefulWidget {
-  const ScrollLane({super.key, required this.builder, this.controller, this.barKey});
+  const ScrollLane({super.key, required this.builder, this.controller, this.barKey, this.overlay = false});
 
   final Widget Function(BuildContext context, ScrollController controller) builder;
   final ScrollController? controller;
   final Key? barKey;
+  final bool overlay;
 
   @override
   State<ScrollLane> createState() => _ScrollLaneState();
@@ -331,6 +334,7 @@ class _ScrollLaneState extends State<ScrollLane> {
   ScrollController? _own;
   bool _need = false;
   bool _checkedInitial = false;
+  bool _pendingCheck = false;
 
   ScrollController get _ctl => widget.controller ?? (_own ??= ScrollController());
 
@@ -340,15 +344,32 @@ class _ScrollLaneState extends State<ScrollLane> {
     super.dispose();
   }
 
+  void _scheduleCheck() {
+    if (_pendingCheck) {
+      return;
+    }
+    _pendingCheck = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _pendingCheck = false;
+      if (!mounted) {
+        return;
+      }
+      final ctl = _ctl;
+      if (!ctl.hasClients || ctl.positions.length != 1 || !ctl.position.hasContentDimensions) {
+        return;
+      }
+      final need = ctl.position.maxScrollExtent > 0;
+      if (need != _need) {
+        setState(() => _need = need);
+      }
+    });
+  }
+
   bool _metrics(ScrollMetricsNotification n) {
     if (n.metrics.axis == Axis.vertical && n.depth == 0) {
       final need = n.metrics.maxScrollExtent > 0;
       if (need != _need) {
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (mounted && need != _need) {
-            setState(() => _need = need);
-          }
-        });
+        _scheduleCheck();
       }
     }
     return false;
@@ -361,21 +382,15 @@ class _ScrollLaneState extends State<ScrollLane> {
     // the first layout sends no metrics notice: look once it is done
     if (!_checkedInitial) {
       _checkedInitial = true;
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted && ctl.hasClients && ctl.positions.length == 1 && ctl.position.hasContentDimensions) {
-          final need = ctl.position.maxScrollExtent > 0;
-          if (need != _need) {
-            setState(() => _need = need);
-          }
-        }
-      });
+      _scheduleCheck();
     }
-    // the content sizes the view (a shrink wrapped list stays small); the bar lies in the lane beside it
+    final padRight = (_need && !widget.overlay) ? lane : 0.0;
+    // the content sizes the view (a shrink wrapped list stays small), and the bar lies in the lane beside it
     return Stack(
       fit: StackFit.passthrough,
       children: <Widget>[
         Padding(
-          padding: EdgeInsets.only(right: _need ? lane : 0),
+          padding: EdgeInsets.only(right: padRight),
           child: NotificationListener<ScrollMetricsNotification>(
             onNotification: _metrics,
             child: ScrollConfiguration(

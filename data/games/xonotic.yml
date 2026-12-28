@@ -32,3 +32,5 @@ games:
       nb: Nexball
       inv: Invasion
       duel: Duel
+      coop: Co-op
+      br: Battle Royale

@@ -22,7 +22,7 @@
       "host": "127.0.0.1",
       "map": "DM-Deck16][",
       "max": 8,
-      "mode": "DeathMatchPlus",
+      "mode": "Deathmatch",
       "name": "Locked UT",
       "noExtra": false,
       "password": false,

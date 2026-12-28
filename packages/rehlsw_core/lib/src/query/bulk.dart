@@ -5,13 +5,260 @@ import 'dart:async';
 import 'dart:collection';
 import 'dart:typed_data';
 
+import '../catalog/catalog.dart';
 import '../catalog/game_def.dart';
 import '../common/debug_log.dart';
+import '../filter/fake_rules.dart' show MirrorNotes;
 import 'family.dart';
+import 'gate.dart';
+import 'gs1.dart' show Gamespy1Family, gs1BasicName, gs1BasicVersion;
 import 'list_filter.dart';
 import 'queries.dart';
 import 'record.dart';
-import 'transport.dart' show TimedBulkUdp, UdpHealthMetrics, isBulkClosed;
+import 'transport.dart';
+import 'ut2004.dart' show utRulesRequest;
+
+/// Optional [BulkUdp] capability exposing per-socket rebind counts so concurrent passes never double-count.
+abstract class BulkUdpRebinds {
+  int get rebinds;
+}
+
+class _BulkGateProxy implements BulkUdp, TimedBulkUdp, ClosableBulkUdp, BulkUdpRebinds {
+  _BulkGateProxy(this._inner, this._wire, this._traffic);
+  final BulkUdp _inner;
+  final WireGate _wire;
+  final Traffic _traffic;
+  bool _closed = false;
+
+  @override
+  bool get isClosed => _closed || isBulkClosed(_inner);
+
+  @override
+  int get rebinds => _inner is BulkUdpRebinds ? (_inner as BulkUdpRebinds).rebinds : 0;
+
+  @override
+  Future<void> send(List<int> b, Endpoint to) async {
+    await _wire.take(to.host, to.port);
+    _traffic.sent(b.length);
+    return _inner.send(b, to);
+  }
+
+  @override
+  Future<(Uint8List, Endpoint)?> receive(int timeoutMs) async {
+    final m = await _inner.receive(timeoutMs);
+    if (m != null) _traffic.received(m.$1.length);
+    return m;
+  }
+
+  @override
+  Future<(Uint8List, Endpoint, int)?> receiveTimed(int timeoutMs) async {
+    final inner = _inner;
+    if (inner is TimedBulkUdp) {
+      final m = await (inner as TimedBulkUdp).receiveTimed(timeoutMs);
+      if (m != null) _traffic.received(m.$1.length);
+      return m;
+    }
+    final m = await _inner.receive(timeoutMs);
+    if (m == null) return null;
+    _traffic.received(m.$1.length);
+    return (m.$1, m.$2, _wire.clock.nowMs());
+  }
+
+  @override
+  void close() {
+    _closed = true;
+    _inner.close();
+  }
+}
+
+Future<(BulkUdp?, BulkUdpRebinds?)> _openBulk(QueryEnv env) async {
+  if (env.net is GatedNetwork) {
+    final rawUdp = await env.raw.bulkUdp();
+    if (rawUdp == null) return (null, null);
+    final rebindSource = rawUdp is BulkUdpRebinds ? rawUdp as BulkUdpRebinds : null;
+    return (_BulkGateProxy(rawUdp, env.wire, env.traffic), rebindSource);
+  }
+  final udp = await env.net.bulkUdp();
+  if (udp == null) return (null, null);
+  return (udp, udp is BulkUdpRebinds ? udp as BulkUdpRebinds : null);
+}
+
+class _CancelQueryEnv implements QueryEnv {
+  _CancelQueryEnv(this._base, CancelToken cancel) {
+    net = _CancelNetwork(_base.net, _base.clock, cancel);
+    masters = _base.masters;
+  }
+  final QueryEnv _base;
+
+  @override
+  Catalog get catalog => _base.catalog;
+  @override
+  Network get raw => _base.raw;
+  @override
+  late final Network net;
+  @override
+  Clock get clock => _base.clock;
+  @override
+  QueryGate get gate => _base.gate;
+  @override
+  WireGate get wire => _base.wire;
+  @override
+  late final MasterGate masters;
+  @override
+  List<String> Function(String host) get trustedPins => _base.trustedPins;
+  @override
+  MirrorNotes get mirrors => _base.mirrors;
+  @override
+  Traffic get traffic => _base.traffic;
+}
+
+class _CancelNetwork implements Network {
+  _CancelNetwork(this._inner, this._clock, this._cancel);
+  final Network _inner;
+  final Clock _clock;
+  final CancelToken _cancel;
+
+  @override
+  Future<String?> resolve(String host, int timeoutMs) async {
+    if (_cancel.isCancelled) return null;
+    return _inner.resolve(host, timeoutMs);
+  }
+
+  @override
+  Future<UdpLink?> udp(String host, int port) async {
+    if (_cancel.isCancelled) return null;
+    final link = await _inner.udp(host, port);
+    if (link == null) return null;
+    if (_cancel.isCancelled) {
+      link.close();
+      return null;
+    }
+    return _CancelUdp(link, _clock, _cancel);
+  }
+
+  @override
+  Future<BulkUdp?> bulkUdp() async {
+    if (_cancel.isCancelled) return null;
+    return _inner.bulkUdp();
+  }
+
+  @override
+  Future<TcpLink?> tcp(String host, int port, int timeoutMs) async {
+    if (_cancel.isCancelled) return null;
+    final link = await _inner.tcp(host, port, timeoutMs);
+    if (link == null) return null;
+    if (_cancel.isCancelled) {
+      link.close();
+      return null;
+    }
+    return _CancelTcp(link, _cancel);
+  }
+
+  @override
+  Future<HttpAnswer?> getUrl(String url, {required int maxBytes, required int timeoutMs, Map<String, String>? headers}) async {
+    if (_cancel.isCancelled) return null;
+    return _inner.getUrl(url, maxBytes: maxBytes, timeoutMs: timeoutMs, headers: headers);
+  }
+
+  @override
+  Future<HttpAnswer?> httpGet(String host, int port, String path, {required int maxBytes, required int timeoutMs}) async {
+    if (_cancel.isCancelled) return null;
+    return _inner.httpGet(host, port, path, maxBytes: maxBytes, timeoutMs: timeoutMs);
+  }
+}
+
+class _CancelUdp implements UdpLink, TimedUdpLink, LocalPortUdp, GatedUdpMetrics, ReusableUdpLink {
+  _CancelUdp(this._inner, this._clock, this._cancel) {
+    _unreg = _cancel.onCancel(_closeNow);
+  }
+  final UdpLink _inner;
+  final Clock _clock;
+  final CancelToken _cancel;
+  void Function()? _unreg;
+  bool _closed = false;
+
+  void _closeNow() {
+    if (_closed) return;
+    _closed = true;
+    _unreg?.call();
+    _unreg = null;
+    _inner.close();
+  }
+
+  @override
+  int get localPort => _inner is LocalPortUdp ? (_inner as LocalPortUdp).localPort : 0;
+
+  @override
+  int get gateWaitMs => _inner is GatedUdpMetrics ? (_inner as GatedUdpMetrics).gateWaitMs : 0;
+
+  @override
+  bool get isAlive =>
+      !_closed && !_cancel.isCancelled && (_inner is ReusableUdpLink ? (_inner as ReusableUdpLink).isAlive : true);
+
+  @override
+  void drain() {
+    if (!_closed && _inner is ReusableUdpLink) (_inner as ReusableUdpLink).drain();
+  }
+
+  @override
+  Future<void> send(List<int> b) async {
+    if (_closed || _cancel.isCancelled) return;
+    await _inner.send(b);
+  }
+
+  @override
+  Future<Uint8List?> receive(int timeoutMs) async {
+    if (_closed || _cancel.isCancelled) return null;
+    return _inner.receive(timeoutMs);
+  }
+
+  @override
+  Future<(Uint8List, int)?> receiveTimed(int timeoutMs) async {
+    if (_closed || _cancel.isCancelled) return null;
+    final inner = _inner;
+    if (inner is TimedUdpLink) {
+      return (inner as TimedUdpLink).receiveTimed(timeoutMs);
+    }
+    final b = await inner.receive(timeoutMs);
+    return b == null ? null : (b, _clock.nowMs());
+  }
+
+  @override
+  void close() => _closeNow();
+}
+
+class _CancelTcp implements TcpLink {
+  _CancelTcp(this._inner, this._cancel) {
+    _unreg = _cancel.onCancel(_closeNow);
+  }
+  final TcpLink _inner;
+  final CancelToken _cancel;
+  void Function()? _unreg;
+  bool _closed = false;
+
+  void _closeNow() {
+    if (_closed) return;
+    _closed = true;
+    _unreg?.call();
+    _unreg = null;
+    _inner.close();
+  }
+
+  @override
+  Future<void> write(List<int> b) async {
+    if (_closed || _cancel.isCancelled) return;
+    await _inner.write(b);
+  }
+
+  @override
+  Future<Uint8List?> read(int max, int timeoutMs) async {
+    if (_closed || _cancel.isCancelled) return null;
+    return _inner.read(max, timeoutMs);
+  }
+
+  @override
+  void close() => _closeNow();
+}
 
 const int _maxProbeErrorLogs = 10;
 
@@ -26,6 +273,7 @@ const int restBudgetMs = 6000;
 /// (2.5 s for quick families on massive lists) and skips half-dead multi-port IPs with more than [restSilentIpCap]
 /// silent ports to avoid multi-minute tails. Non-quick families (e.g. gs1/UT99) keep a wider [restAliveBudgetMaxMs] cap.
 const int singleStepMs = 200,
+    singleMinProbeMs = 1200,
     restBudgetMaxMs = 10000,
     restMassiveQuickBudgetMaxMs = 2500,
     restAliveBudgetMaxMs = 60000,
@@ -163,16 +411,24 @@ Future<BulkResult> bulkProbe(
   final alive = <Endpoint>{};
   final aliveIp = <String>{};
   final quick = quickFamily(family.name);
+  final isGs1 = family.name == 'gs1';
+  final isUtEngine = isGs1 && Gamespy1Family.utEngine(d);
+  final gs1BasicMeta = <Endpoint, ({String ver, String gameKey})>{};
+  final gs1Rejected = <Endpoint>{};
+  final utRulesMeta = <Endpoint, ({String ver, bool pw})>{};
+  final utRulesSent = <Endpoint>{};
   var nIn = 0;
   var lastSend = 0;
   var stop = false;
-  final udp = await env.net.bulkUdp();
+  final (udp, rebindSource) = await _openBulk(env);
   if (udp == null) {
     if (DebugLog.enabled) {
       DebugLog.log('probe', 'socket error mode=bulk game=${d.key} detail=bulkUdp_null');
     }
     return BulkResult([], []);
   }
+  int currentRebinds() => rebindSource != null ? rebindSource.rebinds : ((health?.rebinds ?? 0) - startRebinds);
+  lastTickRebinds = 0;
   final timedUdp = udp is TimedBulkUdp ? udp as TimedBulkUdp : null;
   bool isAborted() => isCancelled() || isBulkClosed(udp);
   void logError(String msg) {
@@ -189,7 +445,7 @@ Future<BulkResult> bulkProbe(
     final rateRxPps = ((rxPkts - lastTickRx) * 1000 / dt).round();
     final inFlight = asked.length > alive.length ? asked.length - alive.length : 0;
     final curUnsent = health?.unsent ?? 0;
-    final curRebinds = health?.rebinds ?? 0;
+    final curRebinds = currentRebinds();
     final dUnsent = curUnsent - lastTickUnsent;
     final dRebinds = curRebinds - lastTickRebinds;
     lastTickAt = now;
@@ -239,7 +495,107 @@ Future<BulkResult> bulkProbe(
           aliveCountPerIp[ep.host] = (aliveCountPerIp[ep.host] ?? 0) + 1;
           final at = sentAt[ep];
           if (at != null) replyTimes.add(rxAt - at);
-          if (!quick) nIn++;
+          if (!quick && !isGs1) nIn++;
+        }
+        if (isGs1) {
+          // UT2004 native 0x80 rules packet: merge ServerVersion and GamePassword into found[ep].
+          if (isUtEngine && b.length > 7 && b[0] == 0x80 && b[4] == 1) {
+            final (ver, pw, sawPw) = Gamespy1Family.parseUtRulesMeta(b);
+            if (ver.isNotEmpty || sawPw) {
+              final prev = utRulesMeta[ep];
+              final nextVer = ver.isNotEmpty ? ver : (prev?.ver ?? '');
+              final nextPw = pw || (prev?.pw ?? false);
+              utRulesMeta[ep] = (ver: nextVer, pw: nextPw);
+              final cur = found[ep];
+              if (cur != null) {
+                final updated = cur
+                    .copyWith(
+                      version: cur.version.isNotEmpty ? cur.version : nextVer,
+                      password: cur.password || nextPw,
+                    )
+                    .cleaned();
+                if (updated.version != cur.version || updated.password != cur.password) {
+                  found[ep] = updated;
+                  onRow?.call(updated);
+                }
+              }
+            }
+            continue;
+          }
+          // Standard GS1 \basic\ reply (no \hostname\): cache gamever/gamename and merge into found[ep].
+          if (b.isNotEmpty && b[0] == 0x5C) {
+            final bName = gs1BasicName(b);
+            final bVer = gs1BasicVersion(b);
+            if (bName != null || bVer != null) {
+              final prev = gs1BasicMeta[ep];
+              final nextVer = (bVer != null && bVer.isNotEmpty) ? bVer : (prev?.ver ?? '');
+              final nextKey = (bName != null && bName.isNotEmpty) ? bName : (prev?.gameKey ?? '');
+              gs1BasicMeta[ep] = (ver: nextVer, gameKey: nextKey);
+              final cur = found[ep];
+              if (cur != null) {
+                final merged = cur
+                    .copyWith(
+                      version: cur.version.isNotEmpty ? cur.version : nextVer,
+                      gameKey: cur.gameKey.isNotEmpty ? cur.gameKey : nextKey,
+                    )
+                    .cleaned();
+                if (!listKeeps(env.catalog, d, merged)) {
+                  found.remove(ep);
+                  gs1Rejected.add(ep);
+                } else if (merged.version != cur.version || merged.gameKey != cur.gameKey) {
+                  found[ep] = merged;
+                  onRow?.call(merged);
+                }
+              }
+              continue;
+            }
+          }
+          if (found.containsKey(ep) || gs1Rejected.contains(ep)) continue;
+          final ping = rxAt - (sentAt[ep] ?? rxAt);
+          var f = parseSafe(family, d, b, ep, ping < 1 ? 1 : ping);
+          if (f == null) continue;
+          if (isUtEngine && b.isNotEmpty && b[0] == 0x80) {
+            final um = utRulesMeta[ep];
+            if (um != null) {
+              f = f.copyWith(
+                version: f.version.isNotEmpty ? f.version : um.ver,
+                password: f.password || um.pw,
+              );
+            }
+          } else {
+            final bm = gs1BasicMeta[ep];
+            if (bm != null) {
+              f = f.copyWith(
+                version: f.version.isNotEmpty ? f.version : bm.ver,
+                gameKey: f.gameKey.isNotEmpty ? f.gameKey : bm.gameKey,
+              );
+            }
+          }
+          f = family.quickFinish(env, d, f.copyWith(queryPort: ep.port)).cleaned();
+          if (listKeeps(env.catalog, d, f)) {
+            found[ep] = f;
+            nIn++;
+            progress?.call(asked.length, found.length);
+            onRow?.call(f);
+            if (isUtEngine && b.isNotEmpty && b[0] == 0x80 && utRulesSent.add(ep)) {
+              if (DebugLog.enabled) env.wire.noteGame(ep.host, ep.port, d.key);
+              final beforeSend = clock.nowMs();
+              if (beforeSend > lastSend) lastSend = beforeSend;
+              unawaited(udp.send(utRulesRequest, ep).then((_) {
+                if (!stop && !isAborted()) {
+                  sentPkts++;
+                  final now = clock.nowMs();
+                  if (now > lastSend) lastSend = now;
+                }
+              }, onError: (Object e) {
+                socketErrors++;
+                logError('send error mode=bulk game=${d.key} ep=${ep.host}:${ep.port} err=$e');
+              }));
+            }
+          } else if (gs1Rejected.add(ep)) {
+            nIn++;
+          }
+          continue;
         }
         if (!quick || found.containsKey(ep)) continue;
         final ch = family.challengeForEndpoint(b, ep, rxAt);
@@ -247,6 +603,7 @@ Future<BulkResult> bulkProbe(
           final n = (challenged[ep] ?? 0) + 1;
           challenged[ep] = n;
           if (n > bulkMaxChallenges) continue;
+          if (DebugLog.enabled) env.wire.noteGame(ep.host, ep.port, d.key);
           final beforeSend = clock.nowMs();
           sentAt[ep] = beforeSend;
           if (beforeSend > lastSend) lastSend = beforeSend;
@@ -360,6 +717,9 @@ Future<BulkResult> bulkProbe(
       Future<void> sendEndpoint(Endpoint ep) async {
         if (round == 1 && !alive.contains(ep)) {
           family.onEndpointSilent(ep);
+        }
+        if (DebugLog.enabled) {
+          env.wire.noteGame(ep.host, ep.port, d.key);
         }
         final probes = round < 2 ? family.probesForAt(d, ep, clock.nowMs()) : last;
         for (final pr in probes) {
@@ -554,12 +914,13 @@ Future<BulkResult> bulkProbe(
     }
   }
   final totalUnsent = (health?.unsent ?? 0) - startUnsent;
-  final totalRebinds = (health?.rebinds ?? 0) - startRebinds;
+  final totalRebinds = currentRebinds();
+  final alivePart = (!quick && !isGs1) ? ' alive=${alive.length}/${eps.length}' : '';
   if (isCancelled() || closedExternally) {
     if (DebugLog.enabled) {
       DebugLog.log(
         'probe',
-        'finish mode=bulk game=${d.key} answered=${found.length}/${eps.length} rounds=$roundsRun socketErrors=$socketErrors unsent=$totalUnsent rebinds=$totalRebinds elapsed=${clock.nowMs() - startMs}ms cancelled=true',
+        'finish mode=bulk game=${d.key} answered=${found.length}/${eps.length}$alivePart rounds=$roundsRun socketErrors=$socketErrors unsent=$totalUnsent rebinds=$totalRebinds elapsed=${clock.nowMs() - startMs}ms cancelled=true',
       );
     }
     return BulkResult(found.values.toList(), const []);
@@ -598,13 +959,15 @@ Future<BulkResult> bulkProbe(
       for (final e in silent)
         if ((silentPerIp[e.host] ?? 0) <= restSilentIpCap) e,
     ];
+  } else if (isGs1) {
+    rest = eps.where((e) => alive.contains(e) && !found.containsKey(e) && !gs1Rejected.contains(e)).toList();
   } else {
-    rest = eps.where((e) => alive.contains(e) || aliveIp.contains(e.host)).toList();
+    rest = eps.where((e) => alive.contains(e)).toList();
   }
   if (DebugLog.enabled) {
     DebugLog.log(
       'probe',
-      'finish mode=bulk game=${d.key} answered=${found.length}/${eps.length} rounds=$roundsRun socketErrors=$socketErrors unsent=$totalUnsent rebinds=$totalRebinds elapsed=${clock.nowMs() - startMs}ms rest=${rest.length}',
+      'finish mode=bulk game=${d.key} answered=${found.length}/${eps.length}$alivePart rounds=$roundsRun socketErrors=$socketErrors unsent=$totalUnsent rebinds=$totalRebinds elapsed=${clock.nowMs() - startMs}ms rest=${rest.length}',
     );
   }
   return BulkResult(found.values.toList(), rest);
@@ -721,9 +1084,12 @@ Future<List<ServerRecord>> _single(Queries q, QueryFamily family, GameDef d, Lis
   var remaining = total;
   var finished = 0;
   final done = Completer<void>();
+  final masterCancel = CancelToken();
+  final watchStop = CancelToken();
+  final activeProbes = <CancelToken, int>{};
 
   void maybeSingleTick() {
-    if (!DebugLog.enabled) return;
+    if (!DebugLog.enabled || done.isCompleted || isCancelled()) return;
     final now = q.env.clock.nowMs();
     final dt = now - lastTickAt;
     if (dt < 2000) return;
@@ -749,11 +1115,13 @@ Future<List<ServerRecord>> _single(Queries q, QueryFamily family, GameDef d, Lis
 
   void pump() {
     if (isCancelled()) {
+      masterCancel.cancel();
       finish();
       return;
     }
     while (running < singleParallel && ready.isNotEmpty) {
       if (isCancelled()) {
+        masterCancel.cancel();
         finish();
         return;
       }
@@ -789,38 +1157,50 @@ Future<List<ServerRecord>> _single(Queries q, QueryFamily family, GameDef d, Lis
       final now = q.env.clock.nowMs();
       final at = (nextAt[host] ?? now) > now ? nextAt[host]! : now;
       nextAt[host] = at + singleStepMs;
+      final probeToken = CancelToken();
+      final unregMaster = masterCancel.onCancel(probeToken.cancel);
       Future<ServerRecord?> one() async {
-        if (isCancelled()) return null;
-        while (at > q.env.clock.nowMs() && !isCancelled()) {
-          final left = at - q.env.clock.nowMs();
-          await q.env.clock.delay(left < 50 ? left : 50);
+        try {
+          if (isCancelled() || probeToken.isCancelled) return null;
+          while (at > q.env.clock.nowMs() && !isCancelled() && !probeToken.isCancelled) {
+            if (until != null && q.env.clock.nowMs() >= until) return null;
+            final left = at - q.env.clock.nowMs();
+            await delayCancellable(q.env.clock, left < 50 ? left : 50, probeToken);
+          }
+          if (isCancelled() || probeToken.isCancelled) return null;
+          if (until != null && q.env.clock.nowMs() >= until) return null;
+          await q.env.gate.enter(ep.host, ep.port);
+          if (isCancelled() || probeToken.isCancelled) return null;
+          if (until != null && q.env.clock.nowMs() >= until) return null;
+          if (DebugLog.enabled) {
+            q.env.wire.noteGame(ep.host, ep.port, d.key);
+          }
+          sentCount++;
+          maybeSingleTick();
+          activeProbes[probeToken] = q.env.clock.nowMs();
+          return await family.probe(_CancelQueryEnv(q.env, probeToken), d, ep);
+        } finally {
+          activeProbes.remove(probeToken);
+          unregMaster();
         }
-        if (isCancelled()) return null;
-        await q.env.gate.enter(ep.host, ep.port);
-        if (isCancelled()) return null;
-        if (DebugLog.enabled) {
-          q.env.wire.noteGame(ep.host, ep.port, d.key);
-        }
-        sentCount++;
-        maybeSingleTick();
-        return family.probe(q.env, d, ep);
       }
 
       unawaited(one().then((f) {
-        if (f != null && !isCancelled()) {
+        if (f != null && !done.isCompleted && !isCancelled()) {
           rxCount++;
           res.add(f);
           found?.call(f);
         }
         maybeSingleTick();
       }, onError: (Object e) {
+        if (done.isCompleted || isCancelled()) return;
         socketErrors++;
         if (DebugLog.enabled && loggedErrors < _maxProbeErrorLogs) {
           loggedErrors++;
           DebugLog.log('probe', 'error mode=single game=${d.key} ep=${ep.host}:${ep.port} err=$e');
         }
       }).whenComplete(() {
-        if (!isCancelled()) {
+        if (!done.isCompleted && !isCancelled()) {
           progress?.call(finished + 1, res.length);
         }
         running--;
@@ -835,18 +1215,66 @@ Future<List<ServerRecord>> _single(Queries q, QueryFamily family, GameDef d, Lis
         if (restQ != null && restQ.isNotEmpty && left < singlePerAddress && inReady.add(host)) {
           ready.addLast(host);
         }
-        if (isCancelled() || finished >= total) {
+        if (isCancelled()) {
+          masterCancel.cancel();
+          finish();
+        } else if (finished >= total) {
           finish();
         } else {
           pump();
         }
       }));
     }
-    if ((isCancelled() || finished >= total) && !done.isCompleted) finish();
+    if ((isCancelled() || finished >= total) && !done.isCompleted) {
+      if (isCancelled()) masterCancel.cancel();
+      finish();
+    }
   }
 
-  pump();
-  await done.future;
+  Future<void> watchCancel() async {
+    while (!done.isCompleted && !watchStop.isCancelled) {
+      if (isCancelled()) {
+        masterCancel.cancel();
+        finish();
+        break;
+      }
+      if (until != null) {
+        final now = q.env.clock.nowMs();
+        if (now >= until) {
+          if (remaining > 0) {
+            finished += remaining;
+            remaining = 0;
+            ready.clear();
+            inReady.clear();
+            byHost.clear();
+          }
+          for (final entry in activeProbes.entries.toList()) {
+            if (now - entry.value >= singleMinProbeMs) {
+              entry.key.cancel();
+            }
+          }
+          if (running == 0 && !done.isCompleted) {
+            finish();
+            break;
+          }
+        }
+      }
+      await delayCancellable(q.env.clock, 50, watchStop);
+    }
+  }
+
+  Future<void>? watcher;
+  try {
+    pump();
+    if (!done.isCompleted && (cancelled != null || until != null)) {
+      watcher = watchCancel();
+    }
+    await done.future;
+  } finally {
+    watchStop.cancel();
+    masterCancel.cancel();
+    if (watcher != null) await watcher;
+  }
   if (DebugLog.enabled) {
     final totalUnsent = (health?.unsent ?? 0) - startUnsent;
     final totalRebinds = (health?.rebinds ?? 0) - startRebinds;
@@ -908,13 +1336,15 @@ Future<List<ServerRecord>> viewportProbe(
     DebugLog.log('probe', 'start mode=viewport game=${d.key} count=${targets.length} uniqueIps=${ips.length}');
   }
 
-  final udp = await env.net.bulkUdp();
+  final (udp, rebindSource) = await _openBulk(env);
   if (udp == null) {
     if (DebugLog.enabled) {
       DebugLog.log('probe', 'socket error mode=viewport game=${d.key} detail=bulkUdp_null');
     }
     return const [];
   }
+  int currentRebinds() => rebindSource != null ? rebindSource.rebinds : ((health?.rebinds ?? 0) - startRebinds);
+  lastTickRebinds = 0;
   final timedUdp = udp is TimedBulkUdp ? udp as TimedBulkUdp : null;
   bool isAborted() => isCancelled() || isBulkClosed(udp);
   void logError(String msg) {
@@ -969,7 +1399,7 @@ Future<List<ServerRecord>> viewportProbe(
       inFlight += m.length;
     }
     final curUnsent = health?.unsent ?? 0;
-    final curRebinds = health?.rebinds ?? 0;
+    final curRebinds = currentRebinds();
     final dUnsent = curUnsent - lastTickUnsent;
     final dRebinds = curRebinds - lastTickRebinds;
     lastTickAt = now;
@@ -1107,6 +1537,9 @@ Future<List<ServerRecord>> viewportProbe(
       queue.remove(picked);
       final probes = family.probesForAt(d, picked, now);
       if (probes.isEmpty) continue;
+      if (DebugLog.enabled) {
+        env.wire.noteGame(picked.host, picked.port, d.key);
+      }
       for (final pr in probes) {
         if (isAborted()) break;
         try {
@@ -1156,7 +1589,7 @@ Future<List<ServerRecord>> viewportProbe(
   }
   if (DebugLog.enabled) {
     final totalUnsent = (health?.unsent ?? 0) - startUnsent;
-    final totalRebinds = (health?.rebinds ?? 0) - startRebinds;
+    final totalRebinds = currentRebinds();
     DebugLog.log(
       'probe',
       'finish mode=viewport game=${d.key} answered=${foundMap.length}/${targets.length} rounds=1 socketErrors=$socketErrors unsent=$totalUnsent rebinds=$totalRebinds elapsed=${clock.nowMs() - startMs}ms${(isCancelled() || closedExternally) ? ' cancelled=true' : ''}',

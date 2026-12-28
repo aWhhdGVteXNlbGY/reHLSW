@@ -83,7 +83,9 @@ icons:
     samp: gtasa
     soldat: soldat
     tfc: hl_tfc
+    trackmania_eswc: trackmania_nf
     trackmania_nf: trackmania_nf
+    trackmania_uf: trackmania_nf
   games:
     AAO: aao
     ARMA2: arma2

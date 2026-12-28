@@ -3,8 +3,12 @@
 library;
 
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:rehlsw_core/rehlsw_core.dart';
+import 'package:rehlsw_core/src/query/odamex.dart';
+import 'package:rehlsw_core/src/query/zandronum.dart';
+import 'package:rehlsw_core/testing.dart';
 import 'package:test/test.dart';
 
 import 'budget_test.dart' show Rig, ff4;
@@ -257,5 +261,521 @@ void main() {
     expect(payloads.any((s) => s.contains('68')), isTrue);
     expect(payloads.any((s) => s.contains('67')), isFalse, reason: 'dead master skipped protocol 67');
     expect(payloads.any((s) => s.contains('66')), isFalse, reason: 'dead master skipped protocol 66');
+  });
+
+  test('halflife_steam rejects standalone Valve apps and keeps AppID 70 mods across feed and community masters', () async {
+    final r = Rig();
+    final hl = Rig.catalog.byKey('halflife_steam')!;
+    r.fake.names['lists.example.org'] = '93.184.216.34';
+    r.fake.names['ms.gs4u.net'] = '198.51.100.220';
+    r.fake.names['ms.cs16.net'] = '198.51.100.221';
+    final now = DateTime.utc(2026, 12, 22, 15, 0, 0);
+    final feedBody = encodeStaticFeedGzipBytes(
+      gameKey: hl.key,
+      updated: now,
+      rows: const [
+        ServerRecord(
+          name: 'HL Valve',
+          game: 'Half-Life (Steam)',
+          players: 4,
+          max: 16,
+          map: 'crossfire',
+          pingMs: 0,
+          host: '93.184.216.20',
+          port: 27015,
+          folder: 'valve',
+          proto: 48,
+          appId: 70,
+          version: '1.1.2.2',
+        ),
+        ServerRecord(
+          name: 'HL AG Mod',
+          game: 'Half-Life (Steam)',
+          players: 2,
+          max: 16,
+          map: 'boot_camp',
+          pingMs: 0,
+          host: '93.184.216.21',
+          port: 27015,
+          folder: 'ag',
+          proto: 48,
+          appId: 70,
+          version: '1.1.2.2',
+        ),
+        ServerRecord(
+          name: 'Stray CS 1.6',
+          game: 'Half-Life (Steam)',
+          players: 20,
+          max: 32,
+          map: 'de_dust2',
+          pingMs: 0,
+          host: '93.184.216.22',
+          port: 27015,
+          folder: 'cstrike',
+          proto: 48,
+          appId: 10,
+          version: '1.1.2.7',
+        ),
+      ],
+    );
+    r.fake.web['https://lists.example.org/v1/halflife_steam.json.gz'] = (_, _) => HttpAnswer(200, feedBody);
+
+    List<int> hlInfo(String name, String map, String folder, int app) => <int>[
+          ...ff4,
+          0x49,
+          48,
+          ...utf8.encode('$name\x00$map\x00$folder\x00Half-Life\x00'),
+          app & 0xFF,
+          (app >> 8) & 0xFF,
+          4,
+          16,
+          0,
+          0x64,
+          0x6C,
+          0,
+          1,
+          ...utf8.encode('1.1.2.2\x00'),
+        ];
+
+    r.fake.udpServer('93.184.216.20', 27015).on(infoReq, [hlInfo('HL Valve', 'crossfire', 'valve', 70)]);
+    r.fake.udpServer('93.184.216.21', 27015).on(infoReq, [hlInfo('HL AG Mod', 'boot_camp', 'ag', 70)]);
+    r.fake.udpServer('93.184.216.22', 27015).on(infoReq, [hlInfo('Stray CS 1.6', 'de_dust2', 'cstrike', 10)]);
+    // Community master lists one CS 1.6 server and one HL NS mod server.
+    r.fake.udpServer('198.51.100.221', 27010).onPrefix([0x31, 0xFF], [
+      _valvePage(const [Endpoint('93.184.216.23', 27015), Endpoint('93.184.216.24', 27015)]),
+    ]);
+    r.fake.udpServer('93.184.216.23', 27015).on(infoReq, [hlInfo('Comm CS 1.6', 'de_dust2', 'cstrike', 10)]);
+    r.fake.udpServer('93.184.216.24', 27015).on(infoReq, [hlInfo('Comm NS', 'ns_eclipse', 'ns', 70)]);
+
+    final listedHosts = <String>[];
+    final foundHosts = <String>[];
+    final lists = InternetLists(
+      r.env,
+      feedUrl: 'https://lists.example.org/v1',
+      feed: StaticFeed(r.env, wallNow: () => now, useIsolate: false),
+      wallNow: () => now,
+    );
+    final res = await r.clock.run(() => lists.list(
+          hl,
+          listed: (rows) => listedHosts.addAll(rows.map((x) => x.host)),
+          found: (row) => foundHosts.add(row.host),
+        ));
+    expect(listedHosts, isNot(contains('93.184.216.22')));
+    expect(foundHosts, isNot(contains('93.184.216.22')));
+    expect(foundHosts, isNot(contains('93.184.216.23')));
+    expect(res.rows.map((x) => x.host), unorderedEquals(['93.184.216.20', '93.184.216.21', '93.184.216.24']));
+  });
+
+  test('Valheim static feed and Web API drop spoofed zomboid rows via listKeeps before run.listed', () async {
+    final r = Rig();
+    final valheim = Rig.catalog.byKey('valheim')!;
+    r.fake.names['lists.example.org'] = '93.184.216.34';
+    final now = DateTime.utc(2026, 12, 22, 15, 0, 0);
+    final feedBody = encodeStaticFeedGzipBytes(
+      gameKey: valheim.key,
+      updated: now,
+      rows: const [
+        ServerRecord(
+          name: 'Real Valheim',
+          game: 'Valheim',
+          players: 3,
+          max: 10,
+          map: 'Dedicated',
+          pingMs: 0,
+          host: '93.184.216.30',
+          port: 2456,
+          queryPort: 2457,
+          folder: 'valheim',
+          appId: 892970,
+        ),
+        ServerRecord(
+          name: 'Chez Reg',
+          game: 'Valheim',
+          players: 0,
+          max: 32,
+          map: 'Muldraugh, KY',
+          pingMs: 0,
+          host: '93.184.216.31',
+          port: 16261,
+          folder: 'zomboid',
+          appId: 892970,
+        ),
+      ],
+    );
+    r.fake.web['https://lists.example.org/v1/valheim.json.gz'] = (_, _) => HttpAnswer(200, feedBody);
+
+    final feedListed = <ServerRecord>[];
+    final feedLists = InternetLists(
+      r.env,
+      feedUrl: 'https://lists.example.org/v1',
+      feed: StaticFeed(r.env, wallNow: () => now, useIsolate: false),
+      wallNow: () => now,
+    );
+    final feedRes = await r.clock.run(() => feedLists.list(valheim, listed: feedListed.addAll));
+    expect(feedListed.map((x) => x.folder), ['valheim']);
+    expect(feedRes.rows.map((x) => x.host), ['93.184.216.30']);
+
+    // Same filtering on Web API rows.
+    final r2 = Rig();
+    r2.fake.webAll = (url, _) {
+      if (!url.startsWith(steamApiUrl)) return null;
+      return HttpAnswer(
+        200,
+        Uint8List.fromList(utf8.encode(jsonEncode({
+          'response': {
+            'servers': [
+              {'addr': '93.184.216.30:2457', 'gameport': 2456, 'name': 'Real Valheim', 'map': 'Dedicated', 'gamedir': 'valheim', 'appid': 892970, 'players': 2, 'max_players': 10},
+              {'addr': '93.184.216.31:16261', 'gameport': 16261, 'name': 'Chez Reg', 'map': 'Muldraugh, KY', 'gamedir': 'zomboid', 'appid': 892970, 'players': 0, 'max_players': 32},
+            ],
+          },
+        }))),
+      );
+    };
+    final apiListed = <ServerRecord>[];
+    final apiLists = InternetLists(r2.env, steamKey: '0123456789abcdef0123456789abcdef', steam: SteamApi(r2.env), feedUrl: '');
+    final apiRes = await r2.clock.run(() => apiLists.list(valheim, listed: apiListed.addAll));
+    expect(apiListed.map((x) => x.folder), ['valheim']);
+    expect(apiRes.rows.map((x) => x.host), ['93.184.216.30']);
+  });
+
+  test('cancelled queued community masters suppress rows=0 log spam and multi-query masters log filter/proto tags', () async {
+    final logs = <String>[];
+    final prevSink = DebugLog.sink;
+    DebugLog.sink = (tag, msg) {
+      if (tag == 'master') logs.add(msg);
+    };
+    try {
+      final r = Rig();
+      final hl = Rig.catalog.byKey('halflife_steam')!.copyWith(onlineSource: 'valve:goldsrc');
+      r.fake.names['lists.example.org'] = '93.184.216.34';
+      r.fake.names['ms.gs4u.net'] = '198.51.100.230';
+      final now = DateTime.utc(2026, 12, 22, 15, 0, 0);
+      final feedBody = encodeStaticFeedGzipBytes(
+        gameKey: hl.key,
+        updated: now,
+        rows: const [
+          ServerRecord(
+            name: 'HL One',
+            game: 'Half-Life (Steam)',
+            players: 2,
+            max: 16,
+            map: 'crossfire',
+            pingMs: 0,
+            host: '93.184.216.40',
+            port: 27015,
+            folder: 'valve',
+            proto: 48,
+            appId: 70,
+          ),
+        ],
+      );
+      r.fake.web['https://lists.example.org/v1/halflife_steam.json.gz'] = (_, _) => HttpAnswer(200, feedBody);
+      r.fake.udpServer('93.184.216.40', 27015).on(infoReq, [
+        [...ff4, 0x49, 48, ...utf8.encode('HL One\x00crossfire\x00valve\x00Half-Life\x00'), 70, 0, 2, 16, 0, 0x64, 0x6C, 0, 1],
+      ]);
+      // First filter answers quickly; remaining queued filters sit behind MasterGate until commBg stops.
+      r.fake.udpServer('198.51.100.230', 27010).on(
+        [0x31, 0xFF, ...latin1.encode('0.0.0.0:0\x00\\gamedir\\valve\x00')],
+        [_valvePage(const [Endpoint('93.184.216.40', 27015)])],
+      );
+
+      final lists = InternetLists(
+        r.env,
+        feedUrl: 'https://lists.example.org/v1',
+        feed: StaticFeed(r.env, wallNow: () => now, useIsolate: false),
+        wallNow: () => now,
+      );
+      await r.clock.run(() => lists.list(hl), limitMs: 60000);
+      final commQueries = logs.where((m) => m.contains('source=ms.gs4u.net')).toList();
+      expect(commQueries.any((m) => m.contains(r'filter=\gamedir\valve') && m.contains('rows=1')), isTrue);
+      expect(commQueries.where((m) => m.contains('rows=0')), isEmpty, reason: 'cancelled queued filters must not log rows=0 spam');
+
+      // Multi-protocol dpmaster logs proto= tags.
+      logs.clear();
+      final rDp = Rig();
+      final cod4 = Rig.catalog.byKey('callofduty4')!;
+      rDp.fake.names['cod4master.activision.com'] = '198.51.100.231';
+      rDp.fake.udpServer('198.51.100.231', 20810).onPrefix(
+        [...ff4, ...latin1.encode('getservers 6 ')],
+        [
+          [...ff4, ...latin1.encode('getserversResponse'), 0x5C, 93, 184, 216, 70, 0x71, 0x20, 0x5C, 0x45, 0x4F, 0x54, 0, 0, 0],
+        ],
+      );
+      await rDp.clock.run(() => InternetLists(rDp.env).list(cod4));
+      expect(logs.any((m) => m.contains('source=cod4master.activision.com') && m.contains('proto=6')), isTrue);
+    } finally {
+      DebugLog.sink = prevSink;
+    }
+  });
+
+  test('udpMasterRead retries once after 1200ms on single dropped packet (CoD4 dpmaster recovery)', () async {
+    final r = Rig();
+    r.fake.names['cod4master.activision.com'] = '198.51.100.232';
+    final srv = r.fake.udpServer('198.51.100.232', 20810);
+    // Drop first request, reply to the 1200ms retry.
+    srv.onFrom(
+      2,
+      [...ff4, ...latin1.encode('getservers 6 empty full\n')],
+      [
+        [...ff4, ...latin1.encode('getserversResponse'), 0x5C, 93, 184, 216, 71, 0x71, 0x20, 0x5C, 0x45, 0x4F, 0x54, 0, 0, 0],
+      ],
+    );
+    final eps = await r.clock.run(() => dpmasterList(r.env, 'cod4master.activision.com:20810', '6'));
+    expect(eps, const [Endpoint('93.184.216.71', 28960)]);
+    expect(srv.got.length, 2);
+    expect(srv.times[1] - srv.times[0], 1200);
+  });
+
+  test('gs1 skips json333 when TCP master.333networks.com returns rows and falls back when TCP is silent', () async {
+    final gsCat = Catalog.build(MapCatalogFiles({
+      'games/index.yml': 'files:\n  - _masters.yml\n  - postal2.yml\n',
+      'games/_masters.yml': 'master-lists:\n  gamespy:\n    - master.333networks.com\n',
+      'games/postal2.yml': 'games:\n  postal2:\n    title: Postal 2\n    query:\n      family: gs1\n    masters: gs1:postal2:bNNs3A\n',
+    }));
+    final p2 = gsCat.byKey('postal2')!;
+
+    // Case 1: TCP master.333networks.com answers with 1 server -> JSON endpoint is never requested.
+    final clock1 = FakeClock();
+    final net1 = FakeNetwork(clock1)..names['master.333networks.com'] = '198.51.100.240';
+    net1.tcpServer(
+      '198.51.100.240',
+      28900,
+      FakeTcpServer(
+        greeting: latin1Bytes(r'\basic\\secure\ABCDEF'),
+        answer: (_) => latin1Bytes(r'\ip\93.184.216.80:7778\final\'),
+        closeAfterAnswer: true,
+      ),
+    );
+    var jsonCalls1 = 0;
+    net1.web['https://master.333networks.com/json/postal2'] = (_, _) {
+      jsonCalls1++;
+      return HttpAnswer(200, Uint8List.fromList(utf8.encode('[]')));
+    };
+    await clock1.run(() => internetList(QueryEnv(catalog: gsCat, net: net1, clock: clock1), p2));
+    expect(jsonCalls1, 0, reason: 'TCP master.333networks.com succeeded, so JSON fallback must not fire');
+
+    // Case 2: TCP master.333networks.com is silent -> JSON fallback fires and logs source=master.333networks.com(json) provider=direct.
+    final logs = <String>[];
+    final prevSink = DebugLog.sink;
+    DebugLog.sink = (tag, msg) {
+      if (tag == 'master') logs.add(msg);
+    };
+    try {
+      final clock2 = FakeClock();
+      final net2 = FakeNetwork(clock2)..names['master.333networks.com'] = '198.51.100.240';
+      var jsonCalls2 = 0;
+      net2.web['https://master.333networks.com/json/postal2'] = (_, _) {
+        jsonCalls2++;
+        return HttpAnswer(
+          200,
+          Uint8List.fromList(utf8.encode(jsonEncode([
+            [
+              {'ip': '93.184.216.81', 'hostport': 7777, 'queryport': 7778, 'hostname': 'P2 JSON', 'mapname': 'DM-Arena'},
+            ],
+            {'total': 1},
+          ]))),
+        );
+      };
+      await clock2.run(() => internetList(QueryEnv(catalog: gsCat, net: net2, clock: clock2), p2));
+      expect(jsonCalls2, 1);
+      expect(
+        logs.any((m) => m.contains('source=master.333networks.com(json)') && m.contains('provider=direct')),
+        isTrue,
+      );
+    } finally {
+      DebugLog.sink = prevSink;
+    }
+  });
+
+  test('Doom carriers set and persist gameKey and report combined scan probeTarget across odamexm and zanm', () async {
+    final odaDef = Rig.catalog.byKey('odamex')!;
+    final zanDef = Rig.catalog.byKey('zandronum')!;
+    final doomDef = Rig.catalog.byKey('doom')!;
+
+    // Build minimal Odamex answer (doom.wad -> Doom I).
+    final odaPkt = Uint8List.fromList([
+      ...le32(5560020),
+      ...le32(0),
+      ...latin1Bytes('Oda D1\x00'),
+      1, 8,
+      ...latin1Bytes('E1M1\x00'),
+      2,
+      ...latin1Bytes('odamex.wad\x00'),
+      ...latin1Bytes('doom.wad\x00'),
+    ]);
+    final odaRec = buildOdamex(odaDef, [odaPkt], const Endpoint('93.184.216.90', 10666), 25)!.info!;
+    expect(odaRec.gameKey, 'odamex');
+    expect(odaRec.toCacheJson()['gameKey'], 'odamex');
+
+    // Build minimal uncoded Zandronum answer (doom2.wad -> Doom II).
+    final zanPkt = Uint8List.fromList([
+      0xFF,
+      ...le32(5660023),
+      ...le32(0),
+      ...latin1Bytes('3.1\x00'),
+      ...le32(0x1 | 0x8 | 0x10 | 0x200 | 0x80000),
+      ...latin1Bytes('Zan D2\x00'),
+      ...latin1Bytes('MAP01\x00'),
+      16,
+      ...latin1Bytes('doom2.wad\x00'),
+      3,
+    ]);
+    final zanRec = parseZanFull(zanDef, zanPkt, const Endpoint('93.184.216.91', 10666), 30)!.$1;
+    expect(zanRec.gameKey, 'zandronum');
+    expect(zanRec.toCacheJson()['gameKey'], 'zandronum');
+
+    // Empty gameKey is omitted from toCacheJson.
+    const plain = ServerRecord(name: 'Plain', game: 'G', players: 0, max: 8, map: 'm', pingMs: 10, host: '93.184.216.92', port: 27015);
+    expect(plain.toCacheJson().containsKey('gameKey'), isFalse);
+
+    // Combined carrier target count across odamexm (1 server) + zanm (2 servers) = 3, while listed stays empty and Doom II is filtered out.
+    final r = Rig();
+    r.fake.names['master1.odamex.net'] = '198.51.100.241';
+    r.fake.names['master.zandronum.com'] = '198.51.100.242';
+    r.fake.udpServer('198.51.100.241', 15000).on(le32(777123), [
+      [...le32(777123), 1, 0, 93, 184, 216, 90, ...le16(10666)],
+    ]);
+    r.fake.udpServer('198.51.100.242', 15300).onPrefix([0xFF], [
+      [
+        0xFF,
+        ...le32(6),
+        0,
+        8,
+        1, 93, 184, 216, 91, ...le16(10666),
+        1, 93, 184, 216, 92, ...le16(10666),
+        0,
+      ],
+      [0xFF, ...le32(4)],
+    ]);
+    r.fake.udpServer('93.184.216.90', 10666).on(odamexRequest, [odaPkt]);
+    r.fake.udpServer('93.184.216.91', 10666).onPrefix([0xFF], [zanPkt]);
+    final zanD1Pkt = Uint8List.fromList([
+      0xFF,
+      ...le32(5660023),
+      ...le32(0),
+      ...latin1Bytes('3.1\x00'),
+      ...le32(0x1 | 0x8 | 0x10 | 0x200 | 0x80000),
+      ...latin1Bytes('Zan D1\x00'),
+      ...latin1Bytes('E1M2\x00'),
+      16,
+      ...latin1Bytes('doom.wad\x00'),
+      2,
+    ]);
+    r.fake.udpServer('93.184.216.92', 10666).onPrefix([0xFF], [zanD1Pkt]);
+
+    final seenTargets = <int>[];
+    final seenListed = <ServerRecord>[];
+    final res = await r.clock.run(() => InternetLists(r.env).list(
+          doomDef,
+          probeTarget: seenTargets.add,
+          listed: seenListed.addAll,
+        ));
+    expect(seenTargets, isNotEmpty);
+    expect(seenTargets.last, 3, reason: 'combined odamex (1) + zandronum (2) carrier target count');
+    expect(seenListed, isEmpty, reason: 'listed remains suppressed so Doom II rows do not appear as pending Doom I rows');
+    expect(res.rows.length, 2, reason: 'Doom I keeps Oda D1 and Zan D1, filters Zan D2');
+    expect({for (final f in res.rows) f.name: f.gameKey}, {'Oda D1': 'odamex', 'Zan D1': 'zandronum'});
+  });
+
+  test('valve_master: silentMegaIps stay unprobedKeys, proven farms skip probing with dropFakes false, and sampleFarms prefers unbanned ports', () async {
+    final r = Rig();
+    final cs2 = Rig.catalog.byKey('counterstrike2')!;
+    final now = DateTime.utc(2026, 12, 28, 3, 0, 0);
+    r.fake.names['lists.example.org'] = '93.184.216.34';
+    List<int> cs2Info(String name, int players) => [
+          ...ff4,
+          0x49,
+          17,
+          ...utf8.encode('$name\x00de_mirage\x00csgo\x00Counter-Strike 2\x00'),
+          730 & 0xFF,
+          (730 >> 8) & 0xFF,
+          players,
+          64,
+          0,
+          0x64,
+          0x6C,
+          0,
+          1,
+          ...utf8.encode('1.42.0.2\x00'),
+        ];
+
+    final feedRows = <ServerRecord>[
+      // 60 ports on silent mega IP (0/8 UDP answers): remaining 52 unprobed ports must be in unprobedKeys.
+      for (var i = 0; i < 60; i++)
+        ServerRecord(
+          name: 'Silent Mega $i',
+          game: cs2.name,
+          players: 5,
+          max: 64,
+          map: 'de_mirage',
+          pingMs: 0,
+          host: '9.9.20.1',
+          port: 27015 + i,
+          folder: 'csgo',
+          appId: 730,
+        ),
+      // 60 ports on proven farm IP (first 50 port-banned in remote banlist, port 27065 allowlisted, ports 27066..27074 unbanned).
+      for (var i = 0; i < 60; i++)
+        ServerRecord(
+          name: 'Listed $i',
+          game: cs2.name,
+          players: 0,
+          max: 64,
+          map: 'de_mirage',
+          pingMs: 0,
+          host: '9.9.20.2',
+          port: 27015 + i,
+          folder: 'csgo',
+          appId: 730,
+        ),
+    ];
+    for (var i = 0; i < 60; i++) {
+      // Unbanned ports answer with rotated empty name -> sampleFarms proves farm.
+      r.fake.udpServer('9.9.20.2', 27015 + i).onPrefix([...ff4, 0x54], [cs2Info('Other ${i * 11}', 0)]);
+    }
+
+    final store = MemoryTextStore()..files['banlist-allow.txt'] = '9.9.20.2:27065 user allowed\n';
+    final banLines = StringBuffer('$banListV3Version\n');
+    for (var i = 0; i < 50; i++) {
+      banLines.write('counterstrike2\t9.9.20.2\t${27015 + i}\t$mirrorBan\t2026-12-20T00:00:00Z\t2026-12-28T00:00:00Z\n');
+    }
+    final bans = BanList(store, now: () => now)..loadRemoteText(banLines.toString());
+
+    final feedBody = encodeStaticFeedGzipBytes(gameKey: cs2.key, updated: now, rows: feedRows);
+    r.fake.web['https://lists.example.org/v1/counterstrike2.json.gz'] = (_, _) => HttpAnswer(200, feedBody);
+
+    var farmsUpdated = 0;
+    final ctx = MasterContext(
+      r.env,
+      bans: bans,
+      dropFakes: false,
+      feed: StaticFeed(r.env, wallNow: () => now, useIsolate: false),
+      feedUrl: 'https://lists.example.org/v1',
+      slotEntries: (_, _) => const [],
+      onFarmsUpdated: () => farmsUpdated++,
+    );
+    final res = await r.clock.run(() => valveMaster(ctx, cs2, cs2.onlineSource));
+
+    // 1. onFarmsUpdated fired when sampleFarms proved 9.9.20.2.
+    expect(farmsUpdated, 1);
+    expect(ctx.farms.of('9.9.20.2', gameKey: cs2.key), 'sample: empty servers answering under other names');
+
+    // 2. silentMegaIps (9.9.20.1): only 8 ports sampled; the remaining 52 ports stay in unprobedKeys (not marked dead).
+    final silentProbed = r.wire.sent.where((p) => p.to.host == '9.9.20.1').map((p) => p.to.port).toSet();
+    expect(silentProbed.length, farmSamplePorts);
+    final silentUnprobed = res.unprobedKeys.where((k) => k.startsWith('9.9.20.1:')).length;
+    expect(silentUnprobed, 60 - farmSamplePorts);
+
+    // 3. sampleFarms preferred the 9 unbanned, non-allowlisted ports (27066..27074) on 9.9.20.2 over the 50 banned ports and allowlisted 27065.
+    final farmProbed = r.wire.sent.where((p) => p.to.host == '9.9.20.2').map((p) => p.to.port).toSet();
+    expect(farmProbed.where((p) => p < 27065), isEmpty, reason: 'banned ports skipped when enough unbanned ports exist');
+    // Allowlisted port 27065 was NOT picked by sampleFarms, but IS probed in remainingSuspectRows because it is allowlisted.
+    // Remaining unbanned port not sampled (1 of 9) was skipped from Wave 2 probing and placed in unprobedKeys.
+    expect(farmProbed.contains(27065), isTrue, reason: 'allowlisted port still probed');
+    expect(farmProbed.length, farmSamplePorts + 1, reason: '8 sampled unbanned ports + 1 allowlisted port only');
+    expect(res.rows.where((x) => x.host == '9.9.20.2').length, 60,
+        reason: 'dropFakes false keeps all rows in memory so unticking Hide fake servers displays them');
+    expect(res.unprobedKeys.where((k) => k.startsWith('9.9.20.2:')).length, 1,
+        reason: 'skipped non-allowlisted proven-farm port stays in unprobedKeys');
   });
 }

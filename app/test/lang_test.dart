@@ -72,7 +72,7 @@ void main() {
     await pumpApp(t, m);
     Lang.load(files, 'German');
     await t.pump();
-    expect(find.text('Filter ändern'), findsWidgets);
+    expect(find.text('Filter \u00e4ndern'), findsWidgets);
     expect(find.text('Change filters'), findsNothing);
     await t.tap(find.text('Server 4'), buttons: kSecondaryButton);
     await t.pumpAndSettle();
@@ -94,7 +94,7 @@ void main() {
     Lang.load(files, 'English');
     await t.pump();
     expect(find.text('Change filters'), findsWidgets);
-    expect(find.text('Filter ändern'), findsNothing);
+    expect(find.text('Filter \u00e4ndern'), findsNothing);
   });
 
   testWidgets('2003 Original: painted button texts are translated too', (t) async {
@@ -129,9 +129,9 @@ void main() {
     );
     await t.pumpAndSettle();
     expect(find.text('Einstellungen'), findsWidgets);
-    expect(find.text('Übernehmen'), findsOneWidget);
-    expect(find.text('Schließen'), findsOneWidget);
-    expect(find.text('Oberfläche'), findsWidgets);
+    expect(find.text('\u00dcbernehmen'), findsOneWidget);
+    expect(find.text('Schlie\u00dfen'), findsOneWidget);
+    expect(find.text('Oberfl\u00e4che'), findsWidgets);
     final left = <String>{
       for (final s in shown(t))
         if (s.length > 1 && RegExp('[A-Za-z]{3}').hasMatch(s) && german[s] == null && !german.containsValue(s)) s,
@@ -230,6 +230,46 @@ void main() {
       expect(infoDetailLabel('AddOns'), '${tr('AddOns')}:', reason: lang);
       expect(infoDetailLabel('Anticheat Tool'), tr('Anticheat Tool:'), reason: lang);
       expect(infoDetailLabel('Version'), tr('Version:'), reason: lang);
+    }
+  });
+
+  test('trLimits and trValue translate fixed Limits units in German and all languages without touching foreign text', () {
+    // English keeps canonical English limit strings unchanged.
+    Lang.load(files, 'English');
+    expect(trLimits('60 min (32:26 left)'), '60 min (32:26 left)');
+    expect(trLimits('30 min, 1 round, 15 frags'), '30 min, 1 round, 15 frags');
+    expect(trLimits('None'), 'None');
+
+    // German translates every fixed unit pattern while preserving numbers and clock times.
+    Lang.load(files, 'German');
+    expect(trLimits('60 min (32:26 left)'), '60 Min. (32:26 \u00fcbrig)');
+    expect(trValue('60 min (32:26 left)'), '60 Min. (32:26 \u00fcbrig)');
+    expect(trLimits('30 min, 1 round'), '30 Min., 1 Runde');
+    expect(trLimits('30 min, 15 rounds, 50 frags'), '30 Min., 15 Runden, 50 Frags');
+    expect(trLimits('15 min left'), '15 Min. \u00fcbrig');
+    expect(trLimits('20 min, 1 round/map'), '20 Min., 1 Runde/Karte');
+    expect(trLimits('20 min, 2 rounds/map'), '20 Min., 2 Runden/Karte');
+    expect(trLimits('1 frag, 1 win, 1 cap'), '1 Frag, 1 Sieg, 1 Eroberung');
+    expect(trLimits('5 wins, 3 caps, 2 captures'), '5 Siege, 3 Eroberungen, 2 Eroberungen');
+    expect(trLimits('5 min/round, 100 team score'), '5 Min./Runde, 100 Teampunkte');
+    expect(trLimits('None'), 'Keine');
+
+    // Arbitrary or mixed foreign strings are never translated and never touch Lang.debugAsked.
+    final asked = Lang.debugAsked = <String>[];
+    expect(trLimits('FFA'), 'FFA');
+    expect(trLimits('30 min, My Cool Server'), '30 min, My Cool Server');
+    expect(trLimits('60 min (clan left)'), '60 min (clan left)');
+    expect(trValue('de_dust2'), 'de_dust2');
+    expect(asked, isEmpty);
+    Lang.debugAsked = null;
+
+    // Every shipped language translates time-left and singular/plural limits cleanly.
+    for (final lang in plat.Languages.builtIn) {
+      Lang.load(files, lang);
+      expect(trLimits('60 min (32:26 left)'), isNot('60 min (32:26 left)'), reason: lang);
+      expect(trLimits('60 min (32:26 left)'), contains('32:26'), reason: lang);
+      expect(trLimits('15 min left'), isNot('15 min left'), reason: lang);
+      expect(trLimits('1 win'), isNot('1 win'), reason: lang);
     }
   });
 }

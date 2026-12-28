@@ -45,10 +45,27 @@ class ReleaseResolver {
 
   static final RegExp _fileNameRx = RegExp(r'^[A-Za-z0-9][A-Za-z0-9._\-+]{0,119}$');
 
+  /// Removes any cached metadata for [spec] from memory and disk so the next [resolve] fetches fresh data.
+  void invalidate(String spec) {
+    final m = fetchSpecRx.firstMatch(spec);
+    if (m == null) return;
+    final owner = m.group(1)!, repo = m.group(2)!, name = m.group(3)!;
+    final pinTag = m.group(4) ?? '', pinSha = m.group(5) ?? '';
+    _mem.remove('$owner/$repo@$pinTag');
+    _directMem.remove('$owner/$repo@$pinTag/$name#$pinSha');
+    final file = _cacheFile(owner, repo, pinTag);
+    try {
+      if (fs.exists(file)) fs.delete(file);
+    } on Object {
+      // best-effort cache cleanup
+    }
+  }
+
   /// True when [spec] can be resolved without a network call to `api.github.com`
   /// (direct/pinned spec or fresh in-memory/disk release cache).
   bool hasFreshCache(String spec) {
     if (isDirectPinnedSpec(spec)) return true;
+    if (isRollingGithubSpec(spec)) return false;
     final m = fetchSpecRx.firstMatch(spec);
     if (m == null) return false;
     final owner = m.group(1)!, repo = m.group(2)!, pinTag = m.group(4) ?? '';
@@ -85,7 +102,8 @@ class ReleaseResolver {
     if (pinTag.isNotEmpty && !name.contains('*') && pinSha.length == 64) {
       return _directPinnedGithub(owner, repo, pinTag, name, pinSha);
     }
-    final txt = await _releaseJson(owner, repo, pinTag);
+    final rolling = isRollingGithubSpec(spec);
+    final txt = await _releaseJson(owner, repo, pinTag, revalidate: rolling);
     final o = boundedJson(txt, maxChars: maxReleaseJson, maxDepth: 8);
     if (o is! Map) throw const DownloadRefused('GitHub answered something else.');
     final tag = o['tag_name'] is String ? o['tag_name'] as String : '';
@@ -232,36 +250,38 @@ class ReleaseResolver {
     return 'The request limit of GitHub is used up (resets in about ${min < 1 ? 1 : min} min).';
   }
 
-  Future<String> _releaseJson(String owner, String repo, String pinTag) {
+  Future<String> _releaseJson(String owner, String repo, String pinTag, {bool revalidate = false}) {
     final key = '$owner/$repo@$pinTag';
     final now = nowMs();
-    final hit = _mem[key];
-    if (hit != null && now - hit.$1 < releaseMemoryMs) return Future<String>.value(hit.$2);
+    if (!revalidate) {
+      final hit = _mem[key];
+      if (hit != null && now - hit.$1 < releaseMemoryMs) return Future<String>.value(hit.$2);
+    }
     final pending = _inFlight[key];
     if (pending != null) return pending;
     late final Future<String> fut;
-    fut = _fetchReleaseJson(owner, repo, pinTag, key, now).whenComplete(() {
+    fut = _fetchReleaseJson(owner, repo, pinTag, key, now, revalidate: revalidate).whenComplete(() {
       if (identical(_inFlight[key], fut)) _inFlight.remove(key);
     });
     _inFlight[key] = fut;
     return fut;
   }
 
-  Future<String> _fetchReleaseJson(String owner, String repo, String pinTag, String key, int now) async {
+  Future<String> _fetchReleaseJson(String owner, String repo, String pinTag, String key, int now, {bool revalidate = false}) async {
     final file = _cacheFile(owner, repo, pinTag);
     final fixed = pinTag.isNotEmpty && !rollingTag(pinTag);
-    String? stale, anyStale, etag;
+    String? stale, cachedBody, etag;
     final raw = fs.read(file, max: maxReleaseJson * 2);
     if (raw != null) {
       try {
         final c = boundedJson(utf8.decode(raw), maxChars: maxReleaseJson * 2, maxDepth: 2);
         if (c is Map && c['at'] is int && c['body'] is String) {
           final age = now - (c['at'] as int);
-          anyStale = c['body'] as String;
+          cachedBody = c['body'] as String;
           etag = c['etag'] is String ? c['etag'] as String : null;
           if (fixed || age < releaseStaleMs) {
-            stale = anyStale;
-            if (fixed || age < releaseFreshMs) {
+            stale = cachedBody;
+            if (!revalidate && (fixed || age < releaseFreshMs)) {
               _mem[key] = (now, stale);
               return stale;
             }
@@ -272,9 +292,9 @@ class ReleaseResolver {
       }
     }
     if (_rateLimitedUntilMs > now) {
-      if (anyStale != null) {
-        _mem[key] = (now, anyStale);
-        return anyStale;
+      if (stale != null) {
+        _mem[key] = (now, stale);
+        return stale;
       }
       throw DownloadRefused(
         _rateLimitMessage(_rateLimitedUntilMs, now),
@@ -287,9 +307,10 @@ class ReleaseResolver {
     final hdrs = {
       'accept': 'application/vnd.github+json',
       'x-github-api-version': '2022-11-28',
-      if (anyStale != null && etag != null && etag.length < 200 && !RegExp(r'[\x00-\x1f]').hasMatch(etag)) 'if-none-match': etag,
+      if (cachedBody != null && etag != null && etag.length < 200 && !RegExp(r'[\x00-\x1f]').hasMatch(etag)) 'if-none-match': etag,
     };
     var unreachable = false;
+    var serverError = false;
     try {
       DownloadResponse? r;
       for (var hop = 0; hop <= 3; hop++) {
@@ -322,11 +343,11 @@ class ReleaseResolver {
         unreachable = true;
         throw const DownloadRefused('GitHub does not answer.', kind: DownloadFailureKind.remoteUnavailable);
       }
-      if (r.status == 304 && anyStale != null) {
+      if (r.status == 304 && cachedBody != null) {
         r.cancel?.call();
-        _store(file, anyStale, r.headers['etag'] ?? etag);
-        _mem[key] = (now, anyStale);
-        return anyStale;
+        _store(file, cachedBody, r.headers['etag'] ?? etag);
+        _mem[key] = (now, cachedBody);
+        return cachedBody;
       }
       if (r.status != 200) {
         r.cancel?.call();
@@ -346,14 +367,17 @@ class ReleaseResolver {
           const maxCooldownMs = 2 * 60 * 60 * 1000;
           final cooldownUntil = untilMs <= now ? now + 60 * 1000 : (untilMs - now > maxCooldownMs ? now + maxCooldownMs : untilMs);
           if (cooldownUntil > _rateLimitedUntilMs) _rateLimitedUntilMs = cooldownUntil;
-          if (anyStale != null) {
-            _mem[key] = (now, anyStale);
-            return anyStale;
+          if (stale != null) {
+            _mem[key] = (now, stale);
+            return stale;
           }
           throw DownloadRefused(
             _rateLimitMessage(untilMs, now),
             kind: DownloadFailureKind.remoteUnavailable,
           );
+        }
+        if (r.status >= 500 && r.status <= 599) {
+          serverError = true;
         }
         throw DownloadRefused(
           'GitHub answered ${r.status}.',
@@ -365,10 +389,9 @@ class ReleaseResolver {
       _mem[key] = (now, body);
       return body;
     } on Object catch (e) {
-      final fallbackBody = stale ?? (unreachable || isNetworkUnavailableFailure(e) ? anyStale : null);
-      if (fallbackBody != null) {
-        _mem[key] = (now, fallbackBody);
-        return fallbackBody;
+      if (stale != null && (unreachable || serverError || isNetworkUnavailableFailure(e))) {
+        _mem[key] = (now, stale);
+        return stale;
       }
       rethrow;
     }

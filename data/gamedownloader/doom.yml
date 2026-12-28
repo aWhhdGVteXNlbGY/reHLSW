@@ -80,4 +80,4 @@ extras:
   - name: Doom II on Steam
     manual: yes
     page: https://store.steampowered.com/app/2300/
-    group: Doom data
+    group: Store

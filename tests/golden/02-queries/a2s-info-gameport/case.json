@@ -35,6 +35,7 @@
       "gameport": "2302",
       "name": "DayZ Chernarus 1PP",
       "proto": "17",
+      "secure": "0",
       "vac": "0",
       "version": "1.26.159040"
     },

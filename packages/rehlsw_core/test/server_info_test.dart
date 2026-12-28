@@ -231,7 +231,7 @@ void main() {
       }
     });
 
-    test('KF2 Linux dedicated server reporting serverType Listen displays Dedicated', () {
+    test('KF2, RO2, and NS2 dedicated servers reporting serverType Listen display Dedicated across OSes', () {
       final kf2 = cat.byKey('killingfloor2')!;
       final linuxLive = LiveResult()
         ..info = const ServerRecord(
@@ -257,7 +257,309 @@ void main() {
         ..protocol = 17
         ..os = 'Windows'
         ..type = 'Listen';
-      expect(_line(detailLines(cat, kf2, winListen), 'Version'), '1140 (Windows, Listen, Protocol 17)');
+      expect(_line(detailLines(cat, kf2, winListen), 'Version'), '1140 (Windows, Dedicated, Protocol 17)');
+
+      final ro2 = cat.byKey('redorchestra2')!;
+      final ro2Win = LiveResult()
+        ..info = const ServerRecord(
+          name: 'RO2 Server',
+          game: 'Red Orchestra 2',
+          players: 13,
+          max: 64,
+          map: 'TE-Apartments',
+          pingMs: 30,
+          host: '198.51.100.21',
+          port: 7777,
+          appId: 35450,
+          proto: 17,
+          version: '2.0.0.20 (P17)',
+        )
+        ..protocol = 17
+        ..os = 'Windows'
+        ..type = 'Listen';
+      expect(_line(detailLines(cat, ro2, ro2Win), 'Version'), '2.0.0.20 (Windows, Dedicated, Protocol 17)');
+
+      final ns2 = cat.byKey('natselection2')!;
+      final ns2Linux = LiveResult()
+        ..info = const ServerRecord(
+          name: 'NS2 Server',
+          game: 'Natural Selection 2',
+          players: 20,
+          max: 20,
+          map: 'ns2_veil',
+          pingMs: 25,
+          host: '198.51.100.22',
+          port: 27019,
+          appId: 4920,
+          proto: 17,
+          version: '1.0.0.0 (P17)',
+        )
+        ..protocol = 17
+        ..os = 'Linux'
+        ..type = 'Listen';
+      expect(_line(detailLines(cat, ns2, ns2Linux), 'Version'), '1.0.0.0 (Linux, Dedicated, Protocol 17)');
+
+      // Genuine GoldSrc/Source Listen and HLTV types remain unchanged.
+      final cs16 = cat.byKey('counterstrike16')!;
+      final csListen = LiveResult()
+        ..info = const ServerRecord(
+          name: 'Home Listen',
+          game: 'Counter-Strike 1.6',
+          players: 2,
+          max: 8,
+          map: 'de_dust2',
+          pingMs: 12,
+          host: '198.51.100.23',
+          port: 27015,
+          appId: 10,
+          proto: 48,
+          version: '1.1.2.7 (P48)',
+        )
+        ..protocol = 48
+        ..os = 'Windows'
+        ..type = 'Listen';
+      expect(_line(detailLines(cat, cs16, csListen), 'Version'), '1.1.2.7 (Windows, Listen, Protocol 48)');
+
+      final kf2Tv = LiveResult()
+        ..info = linuxLive.info
+        ..protocol = 17
+        ..os = 'Linux'
+        ..type = 'HLTV';
+      expect(_line(detailLines(cat, kf2, kf2Tv), 'Version'), '1140 (Linux, HLTV, Protocol 17)');
+    });
+
+    test('SteamSecurePolicy and antiCheatOf classify BattlEye, dual VAC, ignoreSecure, and generic anticheat', () {
+      final dayz = cat.byKey('dayz')!;
+      expect(steamSecurePolicy(dayz), SteamSecurePolicy.battleye);
+      final dayzBe = const ServerRecord(
+        name: 'DayZ BE',
+        game: 'DayZ',
+        players: 40,
+        max: 60,
+        map: 'chernarusplus',
+        pingMs: 30,
+        host: '198.51.100.40',
+        port: 2302,
+        appId: 221100,
+        raw: {'secure': '1', 'vac': '1', 'keywords': 'battleye,lqs0'},
+      );
+      expect(antiCheatOf(dayz, info: dayzBe), 'BattlEye');
+      expect(_line(detailLines(cat, dayz, LiveResult()..info = dayzBe..rules = const [('secure', '1')]), 'Anticheat'), 'BattlEye');
+
+      final dayzNoBe = const ServerRecord(
+        name: 'DayZ NoBE',
+        game: 'DayZ',
+        players: 10,
+        max: 60,
+        map: 'chernarusplus',
+        pingMs: 30,
+        host: '198.51.100.41',
+        port: 2302,
+        appId: 221100,
+        raw: {'secure': '1'},
+      );
+      expect(antiCheatOf(dayz, info: dayzNoBe), isEmpty);
+      expect(_line(detailLines(cat, dayz, LiveResult()..info = dayzNoBe), 'Anticheat'), 'None');
+
+      final ark = cat.byKey('ark_evolved')!;
+      expect(steamSecurePolicy(ark), SteamSecurePolicy.battleye);
+      expect(antiCheatOf(ark, rules: const {'BATTLEYE_i': '1'}, info: const ServerRecord(name: 'ARK', game: 'ARK', players: 1, max: 70, map: 'TheIsland', pingMs: 20, host: '198.51.100.42', port: 7777, appId: 346110, raw: {'secure': '1'})), 'BattlEye');
+      expect(antiCheatOf(ark, rules: const {'BATTLEYE_i': '0'}, info: const ServerRecord(name: 'ARK', game: 'ARK', players: 1, max: 70, map: 'TheIsland', pingMs: 20, host: '198.51.100.42', port: 7777, appId: 346110, raw: {'secure': '1'})), 'None');
+
+      final arma3 = cat.byKey('arma3')!;
+      expect(antiCheatOf(arma3, info: const ServerRecord(name: 'A3', game: 'Arma 3', players: 10, max: 60, map: 'Altis', pingMs: 25, host: '198.51.100.43', port: 2302, appId: 107410, raw: {'secure': '1', 'keywords': 'bt,r120'})), 'BattlEye');
+      expect(antiCheatOf(arma3, info: const ServerRecord(name: 'A3', game: 'Arma 3', players: 10, max: 60, map: 'Altis', pingMs: 25, host: '198.51.100.44', port: 2302, appId: 107410, raw: {'secure': '1', 'keywords': 'bf,r120'})), 'None');
+
+      // Dual VAC + BattlEye / PunkBuster preserved.
+      final ins = cat.byKey('insurgency')!;
+      expect(steamSecurePolicy(ins), SteamSecurePolicy.vac);
+      final insLive = LiveResult()
+        ..info = const ServerRecord(name: 'Ins', game: 'Insurgency', players: 8, max: 32, map: 'sinjar', pingMs: 20, host: '198.51.100.45', port: 27015, appId: 222880, raw: {'secure': '1'})
+        ..rules = const [('sv_battleye', '1')];
+      expect(_line(detailLines(cat, ins, insLive), 'Anticheat'), 'Valve Anti-Cheat, BattlEye');
+
+      final ro2 = cat.byKey('redorchestra2')!;
+      final ro2Live = LiveResult()
+        ..info = const ServerRecord(name: 'RO2', game: 'Red Orchestra 2', players: 8, max: 64, map: 'TE-Apartments', pingMs: 20, host: '198.51.100.46', port: 7777, appId: 35450, raw: {'secure': '1'})
+        ..rules = const [('PunkBusterLevel', '2')];
+      expect(_line(detailLines(cat, ro2, ro2Live), 'Anticheat'), 'Valve Anti-Cheat, PunkBuster');
+
+      // ignoreSecure games never label bare secure=1 as VAC.
+      for (final key in const ['killingfloor2', 'projectzomboid', 'spaceengineers', 'vrising', 'valheim', 'barotrauma', 'automobilista2', 'theforest', 'mordhau']) {
+        final d = cat.byKey(key)!;
+        expect(steamSecurePolicy(d), SteamSecurePolicy.ignoreSecure, reason: key);
+        final rec = ServerRecord(name: 'S', game: d.name, players: 2, max: 16, map: 'm', pingMs: 20, host: '198.51.100.47', port: 7777, appId: d.steamApp, raw: const {'secure': '1', 'vac': '1'});
+        expect(antiCheatOf(d, info: rec), isEmpty, reason: key);
+        expect(_line(detailLines(cat, d, LiveResult()..info = rec..rules = const [('secure', '1')]), 'Anticheat'), 'None', reason: key);
+      }
+
+      // Generic boolean anticheat works for Soldat, bflist BF2, and CryMP.
+      final soldat = cat.byKey('soldat')!;
+      expect(_line(detailLines(cat, soldat, LiveResult()..rules = const [('anticheat', 'true')]), 'Anticheat'), 'Yes');
+      expect(_line(detailLines(cat, soldat, LiveResult()..rules = const [('anticheat', 'false')]), 'Anticheat'), 'None');
+
+      final bf2 = cat.byKey('battlefield2')!;
+      expect(_line(detailLines(cat, bf2, LiveResult()..rules = const [('anticheat', 'true')]), 'Anticheat'), 'Yes');
+    });
+
+    test('Version fallbacks for Q3/UrT/Xonotic/Plutonium/QW/GS3/GS1', () {
+      final urt = cat.byKey('urbanterror')!;
+      expect(
+        _line(detailLines(cat, urt, LiveResult()..rules = const [('version', '^6S^7U.net 4.3.4')]), 'Version'),
+        'SU.net 4.3.4',
+      );
+
+      final xon = cat.byKey('xonotic')!;
+      final xonLive = LiveResult()
+        ..info = const ServerRecord(name: 'Xon', game: 'Xonotic', players: 4, max: 16, map: 'dance', pingMs: 20, host: '198.51.100.50', port: 26000, version: '0.8.6 (P3)')
+        ..rules = const [('gameversion', '806'), ('protocol', '3')];
+      expect(_line(detailLines(cat, xon, xonLive), 'Version'), '0.8.6 (P3)');
+      expect(_line(detailLines(cat, xon, LiveResult()..rules = const [('gameversion', '806'), ('protocol', '3')]), 'Version'), '806 (Protocol 3)');
+      final xonBareProto = LiveResult()
+        ..info = const ServerRecord(name: 'Xon Bare', game: 'Xonotic', players: 4, max: 16, map: 'dance', pingMs: 20, host: '198.51.100.50', port: 26000, version: 'P3')
+        ..rules = const [('gameversion', '806'), ('protocol', '3')];
+      expect(_line(detailLines(cat, xon, xonBareProto), 'Version'), '806 (Protocol 3)');
+      final xonBareProtoNoGameVer = LiveResult()
+        ..info = const ServerRecord(name: 'Xon Bare', game: 'Xonotic', players: 4, max: 16, map: 'dance', pingMs: 20, host: '198.51.100.50', port: 26000, version: 'P3');
+      expect(_line(detailLines(cat, xon, xonBareProtoNoGameVer), 'Version'), 'P3');
+
+      final bo2 = cat.byKey('callofduty_bo2')!;
+      expect(_line(detailLines(cat, bo2, LiveResult()..rules = const [('revision', '5354')]), 'Version'), 'r5354');
+      expect(_line(detailLines(cat, bo2, LiveResult()..rules = const [('protocol', '142')]), 'Version'), 'Protocol 142');
+
+      final qw = cat.byKey('quakeworld')!;
+      expect(_line(detailLines(cat, qw, LiveResult()..rules = const [('version', 'MVDSV 0.36')]), 'Version'), 'MVDSV 0.36');
+
+      final crysis = cat.byKey('crysis')!;
+      expect(
+        _line(
+          detailLines(
+            cat,
+            crysis,
+            LiveResult()
+              ..info = const ServerRecord(name: 'Cry', game: 'Crysis', players: 2, max: 32, map: 'Mesa', pingMs: 20, host: '198.51.100.51', port: 64087, version: '6156'),
+          ),
+          'Version',
+        ),
+        '6156',
+      );
+
+      final ren = cat.byKey('renegade')!;
+      expect(
+        _line(
+          detailLines(
+            cat,
+            ren,
+            LiveResult()
+              ..info = const ServerRecord(name: 'Ren', game: 'C&C: Renegade', players: 2, max: 40, map: 'Islands', pingMs: 20, host: '198.51.100.52', port: 4848, version: '4.8'),
+          ),
+          'Version',
+        ),
+        '4.8',
+      );
+    });
+
+    test('AddOns fixes: ParamRule zero guard, Zomboid mods, Unreal mutators, Alien Arena mods, CS 1.6 AMX fallback', () {
+      final cs16 = cat.byKey('counterstrike16')!;
+      // Disabled ParamRule ('0' / 'false') is ignored.
+      expect(
+        _line(detailLines(cat, cs16, LiveResult()..rules = const [('amxmodx_version', '0'), ('metamod_version', 'false')]), 'AddOns'),
+        'None',
+      );
+      // Hidden amxmodx_version falls back to AMX Mod X when amx_nextmap is present.
+      expect(
+        _line(detailLines(cat, cs16, LiveResult()..rules = const [('amx_nextmap', 'de_inferno')]), 'AddOns'),
+        'AMX Mod X',
+      );
+
+      final pz = cat.byKey('projectzomboid')!;
+      expect(
+        _line(detailLines(cat, pz, LiveResult()..rules = const [('mods', 'damnlib;storm-core;tsarslib;britta')]), 'AddOns'),
+        'damnlib, storm-core, tsarslib (+1 more)',
+      );
+      expect(_line(detailLines(cat, pz, LiveResult()..rules = const [('mods', 'damnlib;storm-core')]), 'AddOns'), 'damnlib, storm-core');
+
+      final aa = cat.byKey('alienarena')!;
+      expect(_line(detailLines(cat, aa, LiveResult()..rules = const [('mods', '%quickweap %ctf')]), 'AddOns'), 'quickweap, ctf');
+
+      final unreal = cat.byKey('unreal')!;
+      final unrealLines = detailLines(
+        cat,
+        unreal,
+        LiveResult()..rules = const [('Mutator', 'LowGrav'), ('Mutator', 'InstaGib')],
+      );
+      expect(_line(unrealLines, 'AddOns'), 'LowGrav, InstaGib');
+      expect(_line(unrealLines, 'Mutators'), isNull);
+    });
+
+    test('Limits singular/plural grammar and shared baselineLimitsOf helper', () {
+      final tf2 = cat.byKey('teamfortress2')!;
+      expect(
+        _line(
+          detailLines(
+            cat,
+            tf2,
+            LiveResult()..rules = const [('mp_timelimit', '30'), ('mp_maxrounds', '1'), ('mp_winlimit', '1'), ('mp_fraglimit', '1')],
+          ),
+          'Limits',
+        ),
+        '30 min, 1 frag, 1 win, 1 round',
+      );
+      expect(
+        _line(
+          detailLines(
+            cat,
+            tf2,
+            LiveResult()..rules = const [('mp_maxrounds', '2'), ('mp_winlimit', '3'), ('mp_fraglimit', '20')],
+          ),
+          'Limits',
+        ),
+        '20 frags, 3 wins, 2 rounds',
+      );
+
+      final halo = cat.byKey('halo')!;
+      expect(
+        _line(detailLines(cat, halo, LiveResult()..rules = const [('gametype', 'CTF'), ('scorelimit', '1')]), 'Limits'),
+        '1 capture',
+      );
+
+      final bf2 = cat.byKey('battlefield2')!;
+      expect(
+        baselineLimitsOf(
+          bf2,
+          const ServerRecord(
+            name: 'BF2',
+            game: 'Battlefield 2',
+            players: 10,
+            max: 64,
+            map: 'karkand',
+            pingMs: 25,
+            host: '198.51.100.60',
+            port: 16567,
+            raw: {'timelimit': '1800', 'roundtime': '1'},
+          ),
+        ),
+        '30 min, 1 round/map',
+      );
+
+      final bms = cat.byKey('blackmesa')!;
+      expect(
+        baselineLimitsOf(
+          bms,
+          const ServerRecord(
+            name: 'BMS',
+            game: 'Black Mesa',
+            players: 4,
+            max: 16,
+            map: 'dm_crossfire',
+            pingMs: 20,
+            host: '198.51.100.61',
+            port: 27015,
+            raw: {'mp_timelimit': '1200', 'mp_maxrounds': '1', 'mp_fraglimit': '25'},
+          ),
+        ),
+        '20 min, 1 round, 25 frags',
+      );
     });
 
     test('Space Engineers and ARK report active mods in AddOns instead of None', () {

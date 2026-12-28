@@ -230,4 +230,67 @@ void main() {
     expect(env.traffic.packetsOut, 20);
     b.close();
   });
+
+  test('Windows WSAECONNRESET (10054) and 1232 onError do not trigger rebind, while fatal errors still rebind', () async {
+    final socks = <_Sock>[];
+    final net = IoNetwork(SystemClock(), bindUdp: () async {
+      final s = _Sock(true);
+      socks.add(s);
+      return s;
+    });
+    final b = (await net.bulkUdp())!;
+    await b.send([1], const Endpoint('198.51.100.1', 27015));
+    // Inject non-fatal Windows ICMP errors (10054 WSAECONNRESET and 1232 ERROR_NETWORK_UNREACHABLE).
+    socks[0]._c.addError(const SocketException('reset', osError: OSError('WSAECONNRESET', 10054)));
+    socks[0]._c.addError(const SocketException('unreachable', osError: OSError('ERROR_NETWORK_UNREACHABLE', 1232)));
+    await Future<void>.delayed(Duration.zero);
+    for (var i = 0; i < 10; i++) {
+      await b.send([2], Endpoint('198.51.100.${i + 2}', 27015));
+    }
+    expect(socks.length, 1, reason: 'non-fatal ICMP errors must not trigger udp_rebind');
+    expect(net.rebinds, 0);
+    expect((b as BulkUdpRebinds).rebinds, 0);
+    expect(net.unsent, 0);
+
+    // Fatal socket error (e.g. errno 1231) still marks broken and triggers rebind.
+    socks[0]._c.addError(const SocketException('fatal', osError: OSError('fatal', 1231)));
+    await Future<void>.delayed(Duration.zero);
+    await b.send([3], const Endpoint('198.51.100.20', 27015));
+    expect(socks.length, 2);
+    expect(net.rebinds, 1);
+    expect((b as BulkUdpRebinds).rebinds, 1);
+    expect(socks[1].sent.single.$1, [3]);
+    b.close();
+  });
+
+  test('udp_rebind logs accurate openSockets, reason, fruitless=0 on recovery, and isolates per-socket rebinds', () async {
+    final logs = <String>[];
+    final prevSink = DebugLog.sink;
+    DebugLog.sink = (tag, msg) {
+      if (tag == 'net') logs.add(msg);
+    };
+    addTearDown(() => DebugLog.sink = prevSink);
+
+    var n = 0;
+    final socks = <_Sock>[_Sock(false), _Sock(true), _Sock(true)];
+    final net = IoNetwork(SystemClock(), bindUdp: () async => socks[n++]);
+    final bulkA = (await net.bulkUdp())!;
+    final bulkB = (await net.bulkUdp())!;
+    // bulkA uses socks[0] (stuck), bulkB uses socks[1] (healthy); rebind of bulkA binds socks[2].
+    await bulkA.send([1], const Endpoint('198.51.100.1', 27015));
+    await bulkB.send([2], const Endpoint('198.51.100.2', 27015));
+
+    expect((bulkA as BulkUdpRebinds).rebinds, 1);
+    expect((bulkB as BulkUdpRebinds).rebinds, 0, reason: 'concurrent bulk socket must not inherit sibling rebinds');
+    expect(net.rebinds, 1);
+    expect(logs, isNotEmpty);
+    final line = logs.single;
+    expect(line, contains('udp_rebind '));
+    expect(line, contains('reason=stuck'));
+    expect(line, contains('rebinds=1'));
+    expect(line, contains('fruitless=0'));
+    expect(line, contains('openSockets=2'));
+    bulkA.close();
+    bulkB.close();
+  });
 }

@@ -328,7 +328,7 @@ void main() {
       expect(tr.countForHost('api.github.com'), 1);
     });
 
-    test('stale cache older than 30 days is returned on 403/429, cooldown, and network outage, while preferring fresh fetch normally', () async {
+    test('stale cache within 30 days is returned on 403/429, cooldown, and network outage, while > 30 days, 404, and bad redirects fail', () async {
       const apiUrl = 'https://api.github.com/repos/org/oldcache/releases/latest';
       final bodyV1 = _releaseJsonBody('v1', [
         {
@@ -359,6 +359,10 @@ void main() {
             return null;
           case 'socket-error':
             throw const SocketException('Failed host lookup');
+          case 'not-found':
+            return _resp(404, const []);
+          case 'bad-redirect':
+            return DownloadResponse(302, const {'location': 'https://evil.example/api'}, const Stream.empty());
           case 'ok-v2':
             return _resp(200, utf8.encode(bodyV2), headers: {'etag': '"e2"'});
           default:
@@ -371,10 +375,10 @@ void main() {
       expect((await r0.resolve('github:org/oldcache/app.zip')).release, 'v1');
       expect(r0.hasFreshCache('github:org/oldcache/app.zip'), isTrue);
 
-      // Advance 45 days (> 30 day releaseStaleMs).
-      now += 45 * 24 * 60 * 60 * 1000;
+      // Advance 15 days (past 1-hour fresh TTL, within 30-day releaseStaleMs cap).
+      now += 15 * 24 * 60 * 60 * 1000;
 
-      // 1) HTTP 403 rate limit falls back to 45-day-old cache.
+      // 1) HTTP 403 rate limit falls back to 15-day-old cache.
       mode = 'ratelimit';
       final r1 = ReleaseResolver(tr, fs, '/cache', nowMs: () => now);
       expect(r1.hasFreshCache('github:org/oldcache/app.zip'), isFalse);
@@ -382,14 +386,13 @@ void main() {
       expect(fromRateLimit.release, 'v1');
       final callsAfterRateLimit = tr.countForHost('api.github.com');
 
-      // 2) While in cooldown on same resolver (after memory TTL expires), returns stale cache with 0 API calls.
-      now += 2 * 60 * 1000; // still inside 5-min cooldown, trigger a different key or expire mem?
-      // Advance cooldown test with a second cached repo so _mem is cold for that repo while _rateLimitedUntilMs > now.
+      // 2) While in cooldown on same resolver, another repo cached within 30 days returns stale cache with 0 API calls.
+      now += 2 * 60 * 1000;
       fs.writeAtomic(
         '/cache/org_second_latest.json',
         utf8.encode(
           jsonEncode({
-            'at': 1000,
+            'at': now - 10 * 24 * 60 * 60 * 1000,
             'etag': '"s1"',
             'body': _releaseJsonBody('s1', [
               {
@@ -405,17 +408,42 @@ void main() {
       expect(fromCooldown.release, 's1');
       expect(tr.countForHost('api.github.com'), callsAfterRateLimit);
 
-      // 3) Network unreachable (null transport response) falls back to 45-day-old cache.
+      // 3) Network unreachable (null transport response) falls back to 15-day-old cache.
       mode = 'offline';
       final r2 = ReleaseResolver(tr, fs, '/cache', nowMs: () => now);
       expect((await r2.resolve('github:org/oldcache/app.zip')).release, 'v1');
 
-      // 4) SocketException falls back to 45-day-old cache.
+      // 4) SocketException falls back to 15-day-old cache.
       mode = 'socket-error';
       final r3 = ReleaseResolver(tr, fs, '/cache', nowMs: () => now);
       expect((await r3.resolve('github:org/oldcache/app.zip')).release, 'v1');
 
-      // 5) When GitHub is reachable and not rate-limited, fresh fetch wins over 45-day-old cache.
+      // 5) HTTP 404 and security-refused redirects must NOT fall back to stale cache.
+      mode = 'not-found';
+      await expectLater(
+        ReleaseResolver(tr, fs, '/cache', nowMs: () => now).resolve('github:org/oldcache/app.zip'),
+        throwsA(isA<DownloadRefused>().having((e) => e.message, 'm', contains('404'))),
+      );
+      mode = 'bad-redirect';
+      await expectLater(
+        ReleaseResolver(tr, fs, '/cache', nowMs: () => now).resolve('github:org/oldcache/app.zip'),
+        throwsA(isA<DownloadRefused>().having((e) => e.message, 'm', contains('outside api.github.com'))),
+      );
+
+      // 6) Past 30 days (45 days total), rate limit and offline no longer return expired stale cache.
+      now += 30 * 24 * 60 * 60 * 1000;
+      mode = 'ratelimit';
+      await expectLater(
+        ReleaseResolver(tr, fs, '/cache', nowMs: () => now).resolve('github:org/oldcache/app.zip'),
+        throwsA(isA<DownloadRefused>()),
+      );
+      mode = 'offline';
+      await expectLater(
+        ReleaseResolver(tr, fs, '/cache', nowMs: () => now).resolve('github:org/oldcache/app.zip'),
+        throwsA(isA<DownloadRefused>()),
+      );
+
+      // 7) When GitHub is reachable and not rate-limited, fresh fetch wins over 45-day-old cache.
       mode = 'ok-v2';
       final r4 = ReleaseResolver(tr, fs, '/cache', nowMs: () => now);
       final fresh = await r4.resolve('github:org/oldcache/app.zip');

@@ -24,7 +24,3 @@ join-templates:
       file: TmForever.exe
       password: ['/serverpassword=<PASSWORD>']
       connect: ['/join=<CONNECTADDRPORT>']
-
-icons:
-  defs:
-    trackmania_uf: trackmania_nf

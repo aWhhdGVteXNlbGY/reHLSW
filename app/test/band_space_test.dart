@@ -43,14 +43,31 @@ Future<DetailsBand> open(WidgetTester t, {double? info}) async {
 PlayerCells cell(String team, [String deaths = '']) => PlayerCells('p', '0', '', '', team: team, deaths: deaths);
 
 void main() {
-  test('team names: UT numbers named in gs1, other families as sent; the team line', () {
+  test('team names: UT gs1, SWAT 4 gs3, single-team suppression and numeric team prefix', () {
     expect(teamName('gs1', '0'), 'Red');
     expect(teamName('gs1', '1'), 'Blue');
     expect(teamName('gs1', '255'), '');
+    expect(teamName('gs3', '0', gameKey: 'swat4'), 'SWAT');
+    expect(teamName('gs3', '1', gameKey: 'swat4'), 'Suspects');
     expect(teamName('gs3', '1'), '1');
     expect(teamName('gs3', 'US'), 'US');
     expect(teamLine(<PlayerCells>[cell('Red'), cell('Blue'), cell('Red'), cell('')]), 'Red 2 : 1 Blue');
     expect(teamLine(<PlayerCells>[cell('A'), cell('B'), cell('C'), cell('C')]), 'C 2, A 1, B 1');
+    // Crysis InstantAction single-team summary is suppressed
+    expect(teamLine(<PlayerCells>[cell('1')]), '');
+    expect(teamLine(<PlayerCells>[cell('1'), cell('1')]), '');
+    // Unmapped purely numeric IDs get Team prefix
+    expect(teamLine(<PlayerCells>[cell('0'), cell('1')]), 'Team 0 (1) : (1) Team 1');
+    // SWAT 4 playerCells maps 0/1 to SWAT/Suspects
+    final swat = playerCells(
+      'gs3',
+      const <PlayerInfo>[
+        PlayerInfo('Lead', 5, '20', team: '0'),
+        PlayerInfo('Robber', 3, '25', team: '1'),
+      ],
+      gameKey: 'swat4',
+    );
+    expect(teamLine(swat), 'SWAT 1 : 1 Suspects');
     expect(teamLine(<PlayerCells>[cell(''), cell('')]), '');
     expect(teamColumn(<PlayerCells>[cell('')]), isFalse);
     expect(deathsColumn(<PlayerCells>[cell('', '3')]), isTrue);

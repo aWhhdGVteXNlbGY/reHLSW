@@ -813,7 +813,7 @@ class JoinController {
     model.touched();
   }
 
-  /// S12: the full server is asked every 3 s with the full details; the first answer online and not full joins.
+  /// S12: asks the full server on retryEvery (full details every 4th tick), joining on the first non-full answer.
   void _watch(ListRow r, {JoinEntry? chosenEntry}) {
     if (_disposed) {
       return;
@@ -904,8 +904,12 @@ class JoinController {
           }
           out = await flow.connect(rowOf(r), force: true, asked: true);
         }
-        // a newer Auto-retry goes on over a join that came to nothing; a game that started is always followed
+        // a newer Auto-retry goes on over a join that came to nothing, a game that started is always followed
         if (_disposed || (joining != _retryGen && !_handedOver.contains(out.kind))) {
+          return;
+        }
+        if (out.kind == 'missing' && chosenEntry == null) {
+          unawaited(_required(r, pickDirectly: out.detail == 'pickExe'));
           return;
         }
         _after(r, out, chosenEntry: chosenEntry);

@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:rehlsw_core/rehlsw_core.dart';
+import 'package:rehlsw_core/testing.dart';
 import 'package:test/test.dart';
 
 import 'budget_test.dart' show Rig;
@@ -628,12 +629,12 @@ void main() {
     final farms = FarmNotes();
     final dry = judgeFakes(items, farms: farms, persistFarms: false);
     expect(dry.first, isNull);
-    expect(dry.skip(1), everyElement('farm: 65 servers on one address'));
+    expect(dry.skip(1), everyElement('farm (sample: copies of servers on other addresses): 65 servers on one address'));
     expect(farms.length, 0);
     expect(farms.of('203.0.113.77'), isNull);
 
     final persisted = judgeFakes(items, farms: farms, persistFarms: true);
-    expect(persisted.skip(1), everyElement('farm: 65 servers on one address'));
+    expect(persisted.skip(1), everyElement('farm (sample: copies of servers on other addresses): 65 servers on one address'));
     expect(farms.length, 1);
     expect(farms.of('203.0.113.77'), isNotEmpty);
   });
@@ -1437,6 +1438,348 @@ void main() {
       ));
       expect(judgeSingleFake(tv256), isNull);
       expect(judgeFakes([tv256]), [isNull]);
+    });
+  });
+
+  group('I2 hardening, occupancy unification, frozen bot rosters and hiddenReport', () {
+    test('Item 2.5: unequal non-empty rosterHash never merges as live clone despite identical counts', () {
+      final items = <FakeItem>[
+        for (var i = 0; i < 6; i++)
+          FakeItem(
+            '198.51.100.180',
+            27015 + i,
+            'Same Name Pub',
+            12,
+            32,
+            0,
+            false,
+            false,
+            answered: true,
+            map: 'de_dust2',
+            rosterHash: 'roster_$i',
+          ),
+      ];
+      expect(judgeFakes(items), everyElement(isNull));
+
+      // Equal non-empty rosterHash on >= 3 ports still collapses clones on a flood IP.
+      final cloned = <FakeItem>[
+        for (var i = 0; i < 6; i++)
+          FakeItem(
+            '198.51.100.181',
+            27015 + i,
+            'Clone Pub',
+            12,
+            32,
+            0,
+            false,
+            false,
+            answered: true,
+            map: 'de_dust2',
+            rosterHash: i < 3 ? 'same_roster' : 'distinct_$i',
+          ),
+      ];
+      final why = judgeFakes(cloned);
+      expect(why[0], isNull);
+      expect(why[1], 'clone flood: 3 identical servers on one address');
+      expect(why[2], 'clone flood: 3 identical servers on one address');
+      expect(why.sublist(3), everyElement(isNull));
+
+      // An empty-roster live row must never bridge two distinct non-empty rosterHashes ('A', '', 'B').
+      for (final hashes in const [
+        ['A', '', 'B'],
+        ['', 'A', 'B'],
+        ['B', 'A', ''],
+      ]) {
+        final bridged = <FakeItem>[
+          for (var i = 0; i < hashes.length; i++)
+            FakeItem(
+              '198.51.100.185',
+              27960 + i,
+              'Multi Pub',
+              8,
+              32,
+              0,
+              false,
+              false,
+              answered: true,
+              map: 'q3dm17',
+              rosterHash: hashes[i],
+            ),
+        ];
+        expect(judgeFakes(bridged), everyElement(isNull), reason: 'hashes=$hashes must stay separate');
+      }
+    });
+
+    test('Item 2.5: judgeFakes fallback does not persist clean verdict from live-only looks lacking feed metadata', () {
+      final items = <FakeItem>[
+        for (var i = 0; i < 55; i++)
+          FakeItem(
+            '198.51.100.182',
+            27015 + i,
+            'Legit Hoster #$i',
+            8,
+            32,
+            0,
+            false,
+            false,
+            answered: true,
+            map: 'de_dust2',
+          ),
+      ];
+      final farms = FarmNotes();
+      final why = judgeFakes(items, farms: farms, persistFarms: true, gameKey: 'counterstrike2');
+      expect(why, everyElement(isNull));
+      expect(farms.of('198.51.100.182', gameKey: 'counterstrike2'), isNull);
+      expect(farms.length, 0);
+    });
+
+    test('Item 2.5: spoofed CS2 version check is gated to cs2 only, not CS:S', () {
+      final cssItem = fakeItemOf(const ServerRecord(
+        name: 'CS:S Server',
+        game: 'Counter-Strike: Source',
+        players: 10,
+        max: 32,
+        map: 'de_dust2',
+        pingMs: 25,
+        host: '198.51.100.183',
+        port: 27015,
+        appId: 240,
+        version: '9.99.9.9',
+      ));
+      expect(cssItem.sourceCs, isTrue);
+      expect(cssItem.cs2, isFalse);
+      expect(cssItem.csgo, isFalse);
+      expect(judgeSingleFake(cssItem), isNull);
+      expect(judgeFakes([cssItem]), [isNull]);
+
+      final cs2Item = fakeItemOf(const ServerRecord(
+        name: 'CS2 Spoof',
+        game: 'Counter-Strike 2',
+        players: 10,
+        max: 32,
+        map: 'de_mirage',
+        pingMs: 25,
+        host: '198.51.100.183',
+        port: 27016,
+        appId: 730,
+        version: '9.99.9.9',
+      ));
+      expect(judgeSingleFake(cs2Item), 'spoofed server version (9.99.9.9)');
+    });
+
+    test('Item 2.5: fakeItemOfRow sets answered from pingMs and livePlayerRosterFakeReason gates on playersReceived', () {
+      final answered = fakeItemOfRow(
+        host: '198.51.100.184',
+        port: 27015,
+        name: 'Live Row',
+        game: 'Counter-Strike 1.6',
+        players: '10 / 32',
+        pingMs: 22,
+      );
+      final pending = fakeItemOfRow(
+        host: '198.51.100.184',
+        port: 27016,
+        name: 'Pending Row',
+        game: 'Counter-Strike 1.6',
+        players: '10 / 32',
+        pingMs: 0,
+      );
+      expect(answered.answered, isTrue);
+      expect(pending.answered, isFalse);
+
+      final synth = [for (var i = 1; i <= 12; i++) PlayerInfo('Player$i', 0, '1:05:00')];
+      expect(livePlayerRosterFakeReason(12, synth, playersReceived: false), isNull);
+      expect(livePlayerRosterFakeReason(12, synth, playersReceived: true), syntheticRosterReason);
+    });
+
+    test('Item 2.5: MirrorNotes expires stale mirror verdicts after 30 minutes', () async {
+      final clock = FakeClock();
+      final notes = MirrorNotes(clock);
+      notes.markMirror('198.51.100.185', 27015, 'A', 'de_dust2');
+      expect(notes.hasAny, isTrue);
+      expect(notes.mirrors('198.51.100.185', 27015), isTrue);
+
+      await clock.run(() => clock.delay(mirrorVerdictTtlMs - 1), limitMs: mirrorVerdictTtlMs + 1000);
+      expect(notes.mirrors('198.51.100.185', 27015), isTrue);
+
+      await clock.run(() => clock.delay(1), limitMs: mirrorVerdictTtlMs + 1000);
+      expect(notes.mirrors('198.51.100.185', 27015), isFalse);
+      expect(notes.hasAny, isFalse);
+    });
+
+    test('Item 2.6: unified humanPlayers handles bots > players across fakeItemOf, fakeItemOfRow, DayZ, F2 and Source CS', () {
+      const rec = ServerRecord(
+        name: 'CS 1.6 With Bots',
+        game: 'Counter-Strike 1.6',
+        players: 8,
+        bots: 9,
+        max: 32,
+        map: 'de_dust2',
+        pingMs: 0,
+        host: '198.51.100.186',
+        port: 27015,
+        appId: 10,
+      );
+      final fromRec = fakeItemOf(rec);
+      final fromRow = fakeItemOfRow(
+        host: rec.host,
+        port: rec.port,
+        name: rec.name,
+        game: rec.game,
+        players: playersText(rec),
+      );
+      expect(playersText(rec), '8 (17) / 32');
+      expect(fromRec.humanPlayers, 8);
+      expect(fromRow.humanPlayers, 8);
+      expect(serverOccupancy(rec).humans, 8);
+
+      // DayZ with 20 humans and 25 bots (bots > players) is NOT a bot farm.
+      final dayzMixed = fakeItemOf(const ServerRecord(
+        name: 'DayZ PvE With AI',
+        game: 'DayZ',
+        players: 20,
+        bots: 25,
+        max: 60,
+        map: 'chernarusplus',
+        pingMs: 0,
+        host: '198.51.100.187',
+        port: 2302,
+        appId: 221100,
+      ));
+      expect(dayzMixed.humanPlayers, 20);
+      expect(judgeSingleFake(dayzMixed), isNull);
+      expect(judgeFakes([dayzMixed]), [isNull]);
+
+      // DayZ feed 0/255 with 253 bots and live 255/255 with 255 bots ARE bot farms.
+      final dayzFeedFarm = fakeItemOf(const ServerRecord(
+        name: 'DayZ Feed Bot Farm',
+        game: 'DayZ',
+        players: 0,
+        bots: 253,
+        max: 255,
+        map: 'chernarusplus',
+        pingMs: 0,
+        host: '198.51.100.187',
+        port: 2303,
+        appId: 221100,
+      ));
+      final dayzLiveFarm = fakeItemOf(const ServerRecord(
+        name: 'DayZ Live Bot Farm',
+        game: 'DayZ',
+        players: 255,
+        bots: 255,
+        max: 255,
+        map: 'chernarusplus',
+        pingMs: 25,
+        host: '198.51.100.187',
+        port: 2304,
+        appId: 221100,
+      ));
+      expect(judgeSingleFake(dayzFeedFarm), 'fake DayZ bot farm (253 bots on 255 slots)');
+      expect(judgeSingleFake(dayzLiveFarm), 'fake DayZ bot farm (255 bots on 255 slots)');
+
+      // Bots outside max slots (p=10, b=30, max=32) do NOT trip overSlots.
+      const extraBots = FakeItem('198.51.100.188', 27015, 'Space Bots', 10, 32, 30, false, false);
+      expect(extraBots.humanPlayers, 10);
+      expect(judgeSingleFake(extraBots), isNull);
+
+      // F2 farmSuspects counts humanPlayers when bots > players (31 ports * 20 humans >= 31 * 20).
+      final f2Items = [
+        for (var i = 0; i < 31; i++) FakeItem('198.51.100.189', 27015 + i, 'Busy $i', 20, 32, 25, false, false),
+      ];
+      expect(farmSuspects(f2Items), {'198.51.100.189'});
+      final f2Notes = FarmNotes()..set('198.51.100.189', 'sample: copies of servers on other addresses');
+      expect(
+        judgeFakes(f2Items, farms: f2Notes),
+        everyElement('farm (sample: copies of servers on other addresses): 31 servers with 620 players on one address'),
+      );
+
+      // Source CS cap uses humanPlayers when bots > players (66 humans + 70 bots is over 65).
+      const cs2Over = FakeItem('198.51.100.190', 27015, 'Over 65', 66, 70, 70, false, false, sourceCs: true, cs2: true);
+      expect(cs2Over.humanPlayers, 66);
+      expect(judgeSingleFake(cs2Over), '66 players (more than Source/CS2 can have)');
+      expect(judgeFakes([cs2Over]), ['66 players (more than Source/CS2 can have)']);
+
+      // playersExcludeBots: true preserves all humans even when 0 < bots <= players.
+      const feedExact = FakeItem('198.51.100.191', 27015, 'Feed Exact', 20, 32, 5, false, false, playersExcludeBots: true);
+      expect(feedExact.humanPlayers, 20);
+    });
+
+    test('Item 2.7: frozen zero-score bot rosters (botmix_verify and DEATHMATCH DRIVE) are caught safely', () {
+      // botmix_verify: 40 named players, all score 0, all 7:00:03.
+      final botmix = [
+        for (var i = 0; i < 40; i++) PlayerInfo('User_$i', 0, '7:00:03'),
+      ];
+      expect(hasSyntheticPlayerRoster(botmix), isTrue);
+      expect(livePlayerRosterFakeReason(64, botmix, playersReceived: true), syntheticRosterReason);
+
+      // DEATHMATCH DRIVE: 24 named players, all score 0, 26:06:54..26:06:55.
+      final dmDrive = [
+        for (var i = 0; i < 24; i++) PlayerInfo('Fighter_$i', 0, i.isEven ? '26:06:54' : '26:06:55'),
+      ];
+      expect(hasSyntheticPlayerRoster(dmDrive), isTrue);
+
+      // 18 frozen zero-score bots + 2 real staggered players (90% threshold) -> flagged.
+      final ninetyPct = [
+        for (var i = 0; i < 18; i++) PlayerInfo('Frozen_$i', 0, '4:00:00'),
+        const PlayerInfo('RealA', 12, '15:20'),
+        const PlayerInfo('RealB', 8, '8:10'),
+      ];
+      expect(hasSyntheticPlayerRoster(ninetyPct), isTrue);
+
+      // I2 controls: map change (5:00), < 16 players, < 3h duration, non-zero score in cluster, bots > 0, tv == true.
+      final mapChange20 = [for (var i = 0; i < 20; i++) PlayerInfo('Real_$i', 0, '5:00')];
+      expect(hasSyntheticPlayerRoster(mapChange20), isFalse);
+
+      final fifteenAt4h = [for (var i = 0; i < 15; i++) PlayerInfo('Idle_$i', 0, '4:00:00')];
+      expect(hasSyntheticPlayerRoster(fifteenAt4h), isFalse);
+
+      final under3h = [for (var i = 0; i < 20; i++) PlayerInfo('Idle_$i', 0, '2:59:59')];
+      expect(hasSyntheticPlayerRoster(under3h), isFalse);
+
+      final oneScorer = [
+        for (var i = 0; i < 19; i++) PlayerInfo('Idle_$i', 0, '4:00:00'),
+        const PlayerInfo('Scorer', 1, '4:00:00'),
+      ];
+      expect(hasSyntheticPlayerRoster(oneScorer), isFalse);
+
+      expect(hasSyntheticPlayerRoster(botmix, bots: 40), isFalse);
+      expect(hasSyntheticPlayerRoster(botmix, tv: true), isFalse);
+      expect(livePlayerRosterFakeReason(64, botmix, playersReceived: false), isNull);
+    });
+
+    test('Item 2.8: hiddenReport buckets reasons and reconciles sum with other reasons and 5000-row cap note', () {
+      FakeEntry mk(int port, String reason) =>
+          FakeEntry(FakeItem('198.51.100.195', port, 'Srv $port', 10, 32, 0, true, false), reason);
+      final log = <FakeEntry>[
+        for (var i = 0; i < 40; i++) mk(1000 + i, 'farm (sample: generated names): 40 servers on one address'),
+        for (var i = 0; i < 20; i++) mk(2000 + i, 'clone flood: 20 identical servers on one address'),
+        for (var i = 0; i < 15; i++) mk(3000 + i, '64 slots (more than GoldSrc can have)'),
+        for (var i = 0; i < 10; i++) mk(3100 + i, '128 slots (more than Source/CS2 can have)'),
+        for (var i = 0; i < 12; i++) mk(4000 + i, 'claims 30 players, player list has 2'),
+        for (var i = 0; i < 11; i++) mk(5000 + i, 'duplicate mirror on same address'),
+        for (var i = 0; i < 9; i++) mk(5100 + i, 'duplicate mirror on another address'),
+        for (var i = 0; i < 8; i++) mk(6000 + i, 'spoofed server version (9.99.9.9)'),
+        for (var i = 0; i < 6; i++) mk(7000 + i, 'fake DayZ bot farm (253 bots on 255 slots)'),
+        for (var i = 0; i < 5; i++) mk(8000 + i, 'custom reason alpha'),
+        for (var i = 0; i < 4; i++) mk(9000 + i, 'custom reason beta'),
+      ];
+      expect(log.length, 140);
+      final (_, text) = hiddenReport(140, log, 'Counter-Strike 2');
+      final lines = text.trimRight().split('\n');
+      expect(lines.first, '140 servers hidden in Counter-Strike 2');
+      expect(text, contains('40  farm (too many servers on one address)'));
+      expect(text, contains('25  impossible slot count'));
+      expect(text, contains('20  clone flood (duplicate servers on one address)'));
+      expect(text, contains('20  duplicate mirror'));
+      expect(text, contains('12  player count mismatch'));
+      expect(text, contains('8  spoofed server version'));
+      expect(text, contains('15  other reasons'));
+
+      // Sum of all category breakdown lines must equal log.length exactly.
+      final summaryLines = lines.skip(1).takeWhile((l) => !l.contains('\t')).toList();
+      final total = summaryLines.fold<int>(0, (acc, l) => acc + int.parse(l.split('  ').first));
+      expect(total, 140);
     });
   });
 }

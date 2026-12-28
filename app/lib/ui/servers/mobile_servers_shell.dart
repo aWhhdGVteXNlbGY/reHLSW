@@ -430,16 +430,57 @@ class _MobileServersShellState extends State<MobileServersShell> {
                       onTap: busy ? widget.onStopRefresh : widget.onRefreshAll,
                       iconBuilder: (fg, _) => SkinIcon(busy ? RehlswIcon.stop : RehlswIcon.refreshAll, color: fg),
                     ),
-                    CompactIconButton(
-                      key: const ValueKey<String>('mobile:filters'),
-                      tip: 'Filters',
-                      dot: md.filtersNarrowing,
-                      onTap: _openFilters,
-                      iconBuilder: (fg, onSel) => CustomPaint(
-                        size: const Size.square(16),
-                        painter: CompactFilterGlyph(!onSel && md.filtersNarrowing ? c.indicator : fg),
+                    if (md.activeFilterSuffix.isEmpty)
+                      CompactIconButton(
+                        key: const ValueKey<String>('mobile:filters'),
+                        tip: 'Filters',
+                        dot: md.filtersNarrowing,
+                        onTap: _openFilters,
+                        iconBuilder: (fg, onSel) => CustomPaint(
+                          size: const Size.square(16),
+                          painter: CompactFilterGlyph(!onSel && md.filtersNarrowing ? c.indicator : fg),
+                        ),
+                      )
+                    else
+                      Semantics(
+                        button: true,
+                        label: '${tr('Filters')}${md.activeFilterSuffix}',
+                        child: Interactive(
+                          key: const ValueKey<String>('mobile:filters'),
+                          onTap: _openFilters,
+                          builder: (context, s) {
+                            final onSel = s == Pointer.pressed;
+                            final fg = onSel ? selectionInk(c) : c.text;
+                            final glyphCol = !onSel && md.filtersNarrowing ? c.indicator : fg;
+                            return Container(
+                              height: 40,
+                              padding: const EdgeInsets.symmetric(horizontal: 7),
+                              alignment: Alignment.center,
+                              decoration: BoxDecoration(
+                                color: onSel ? c.selection : (s == Pointer.hover ? c.hover : null),
+                                borderRadius: c.hasSharpCorners ? null : BorderRadius.circular(4),
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: <Widget>[
+                                  CustomPaint(
+                                    size: const Size.square(16),
+                                    painter: CompactFilterGlyph(glyphCol),
+                                  ),
+                                  const SizedBox(width: 3),
+                                  Label(
+                                    md.activeFilterSuffix.trim(),
+                                    key: const ValueKey<String>('mobile:filters-suffix'),
+                                    style: t.secondary,
+                                    color: fg,
+                                    raw: true,
+                                  ),
+                                ],
+                              ),
+                            );
+                          },
+                        ),
                       ),
-                    ),
                     CompactIconButton(
                       key: _moreKey,
                       tip: 'View',

@@ -639,5 +639,32 @@ clients:
         expect(checked, hasLength(3));
       });
     }
+
+    test('copyGameDataFiles rejects destination ancestor resolving outside target', () async {
+      final fs = MemLibFs()
+        ..put('/src/q3/baseq3/pak0.pk3', utf8.encode('PAK0'))
+        ..put('/src/q3/baseq3/maps/dm1.bsp', utf8.encode('MAP'))
+        ..mkdirs('/games/Q3/baseq3/maps');
+      fs.aliases['/games/Q3/baseq3'] = '/outside/evil';
+
+      const spec = GameDataSpec(
+        label: 'Quake III Arena',
+        games: <String>['quake3'],
+        requireAll: <String>['baseq3/pak0.pk3'],
+        copy: <String>['baseq3/'],
+      );
+      final job = JobState();
+      await expectLater(
+        () => copyGameDataFiles(
+          fs: fs,
+          spec: spec,
+          sourcePath: '/src/q3',
+          target: '/games/Q3',
+          job: job,
+        ),
+        throwsA(isA<DownloadRefused>().having((e) => e.message, 'm', contains('leaves the install folder'))),
+      );
+      expect(fs.exists('/games/Q3/baseq3/maps/dm1.bsp'), isFalse);
+    });
   });
 }

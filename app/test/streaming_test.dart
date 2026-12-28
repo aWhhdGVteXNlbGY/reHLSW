@@ -12,13 +12,15 @@ import 'package:rehlsw/ui/servers/server_list.dart';
 import 'model_test.dart' show q3;
 import 'support.dart';
 
-FakeNet streamNet(int n) => FakeNet(
-  internet: {
-    q3: [for (var i = 0; i < n; i++) rec('Server $i', '198.51.100.${i ~/ 200 + 1}', 27960 + i % 200, players: i % 5, ping: 20 + i)],
-  },
-)
-  ..stream = true
-  ..hold = Completer<void>();
+FakeNet streamNet(int n, {bool liveAnswers = false}) {
+  final rows = [for (var i = 0; i < n; i++) rec('Server $i', '198.51.100.${i ~/ 200 + 1}', 27960 + i % 200, players: i % 5, ping: 20 + i)];
+  return FakeNet(
+    internet: {q3: rows},
+    answers: liveAnswers ? {for (final r in rows) '${r.host}:${r.port}': r} : const {},
+  )
+    ..stream = true
+    ..hold = Completer<void>();
+}
 
 void main() {
   testWidgets('rows show before the probe pass ends: pending "...", answers fill in, status and progress line (L0)', (t) async {
@@ -62,7 +64,7 @@ void main() {
   });
 
   testWidgets('the selected row stays in place on the screen while rows stream in', (t) async {
-    final net = streamNet(60);
+    final net = streamNet(60, liveAnswers: true);
     final m = model(net: net);
     await pumpApp(t, m);
     m.chooseGame(q3);

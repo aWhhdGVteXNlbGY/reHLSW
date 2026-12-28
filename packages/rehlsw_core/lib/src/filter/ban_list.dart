@@ -115,7 +115,8 @@ class BanList {
   }
   final TextStore? store;
   final DateTime Function() now;
-  final Map<String, Ban> _auto = {};
+  final Map<String, Map<String, Ban>> _autoByGame = {};
+  int _autoCount = 0;
   final Map<String, Map<String, Ban>> _remoteByGame = {};
   int _remoteCount = 0;
   Map<String, String> _manual = {}, _allow = {};
@@ -125,10 +126,15 @@ class BanList {
   /// A change of the lists (banned or not, ip, port 0 = whole IP, reason): webhooks.
   void Function(bool banned, String ip, int port, String reason)? changed;
 
-  int get count => _auto.length + _manual.length;
+  int get count => _autoCount + _manual.length;
   int get remoteCount => _remoteCount;
-  Iterable<Ban> get auto => _auto.values;
+  Iterable<Ban> get auto => _autoByGame.values.expand((m) => m.values);
   Iterable<Ban> get remote => _remoteByGame.values.expand((m) => m.values);
+
+  static String _normGame(String game) {
+    final g = game.trim().toLowerCase();
+    return g.isEmpty || !_banGameRx.hasMatch(g) ? '*' : g;
+  }
 
   /// Loads a shared remote BanList v2 or v3 TSV into a separate in-memory layer (never mixed into local banlist.tsv).
   /// Returns the count of loaded remote entries. Keeps the previous remote layer intact when the header is invalid.
@@ -211,41 +217,46 @@ class BanList {
     _remoteCount = 0;
   }
 
-  Ban? _remoteOf(String ip, int port, String game, {String gamedir = '', int appId = 0}) {
-    if (_remoteByGame.isEmpty) return null;
+  Ban? _scopedOf(Map<String, Map<String, Ban>> byGame, String ip, int port, String game, {String gamedir = '', int appId = 0}) {
+    if (byGame.isEmpty) return null;
     final pk = port > 0 ? _k(ip, port) : '';
     final g = game.trim().toLowerCase();
     if (g.isNotEmpty && g != '*') {
-      final scoped = _remoteByGame[g];
+      final scoped = byGame[g];
       if (scoped != null) {
         final hit = (pk.isNotEmpty ? scoped[pk] : null) ?? scoped[ip];
         if (hit != null) return hit;
       }
       final sub = banSubGameScope(g, gamedir: gamedir, appId: appId);
       if (sub != null) {
-        final subScoped = _remoteByGame[sub];
+        final subScoped = byGame[sub];
         if (subScoped != null) {
           final hit = (pk.isNotEmpty ? subScoped[pk] : null) ?? subScoped[ip];
           if (hit != null) return hit;
         }
       }
     }
-    final global = _remoteByGame['*'];
+    final global = byGame['*'];
     if (global != null) {
       return (pk.isNotEmpty ? global[pk] : null) ?? global[ip];
     }
     return null;
   }
 
+  Ban? _remoteOf(String ip, int port, String game, {String gamedir = '', int appId = 0}) =>
+      _scopedOf(_remoteByGame, ip, port, game, gamedir: gamedir, appId: appId);
+
+  Ban? _autoOf(String ip, int port, String game, {String gamedir = '', int appId = 0}) =>
+      _scopedOf(_autoByGame, ip, port, game, gamedir: gamedir, appId: appId);
+
   bool isAllowed(String ip, int port) => _allow.containsKey(ip) || (port > 0 && _allow.containsKey(_k(ip, port)));
   bool isBanned(String ip, int port, {String game = '', String gamedir = '', int appId = 0}) =>
       !isAllowed(ip, port) &&
-      (_auto.containsKey(ip) ||
+      (_autoOf(ip, port, game, gamedir: gamedir, appId: appId) != null ||
           _manual.containsKey(ip) ||
-          (port > 0 && (_auto.containsKey(_k(ip, port)) || _manual.containsKey(_k(ip, port)))) ||
+          (port > 0 && _manual.containsKey(_k(ip, port))) ||
           _remoteOf(ip, port, game, gamedir: gamedir, appId: appId) != null);
   bool _byHand(String ip, int port) => _manual.containsKey(ip) || (port > 0 && _manual.containsKey(_k(ip, port)));
-  Ban? _autoOf(String ip, int port) => (port > 0 ? _auto[_k(ip, port)] : null) ?? _auto[ip];
 
   void _putBounded(Map<String, DateTime> m, String key, DateTime at) {
     if (!m.containsKey(key) && m.length >= banMaxEntries) {
@@ -266,12 +277,14 @@ class BanList {
     // F18a: a time after now (the clock jumped) counts as due
     if (t != null && !t.isAfter(n) && n.difference(t) < banAgain) return false;
     if (!isBanned(ip, port, game: game, gamedir: gamedir, appId: appId)) return true;
-    final b = _autoOf(ip, port);
+    final b = _autoOf(ip, port, game, gamedir: gamedir, appId: appId);
     return !_byHand(ip, port) && b != null && (b.last.isAfter(n) || n.difference(b.last) >= banRenew);
   }
 
   bool isAuto(String ip, int port, {String game = '', String gamedir = '', int appId = 0}) =>
-      isBanned(ip, port, game: game, gamedir: gamedir, appId: appId) && !_byHand(ip, port) && _autoOf(ip, port) != null;
+      isBanned(ip, port, game: game, gamedir: gamedir, appId: appId) &&
+      !_byHand(ip, port) &&
+      _autoOf(ip, port, game, gamedir: gamedir, appId: appId) != null;
 
   /// Since the last call: bans proven again, bans lifted by a clean look.
   (int, int) takeCounts() {
@@ -281,16 +294,33 @@ class BanList {
     return r;
   }
 
-  /// Takes one look, returning true when it added a ban.
-  bool record(Look? l, DateTime at) {
+  /// Takes one look, returning true when it added a ban. Local bans are scoped by [game].
+  bool record(Look? l, DateTime at, {String game = ''}) {
     if (l == null || plainV4(l.host) != l.host) return false;
     final key = _k(l.host, l.port);
+    final g = _normGame(game);
     _putBounded(_looked, key, at);
     if (l.clean) {
       _putBounded(_clean, key, at);
-      final had = _auto[key];
-      final port = had != null && had.reason != cloneBan && had.reason != clockBan && _auto.remove(key) != null;
-      final whole = _auto.remove(l.host) != null;
+      var port = false;
+      var whole = false;
+      void liftBucket(String bucketKey) {
+        final b = _autoByGame[bucketKey];
+        if (b == null) return;
+        if (b.remove(key) != null) {
+          _autoCount--;
+          port = true;
+        }
+        if (b.remove(l.host) != null) {
+          _autoCount--;
+          whole = true;
+        }
+        if (b.isEmpty) _autoByGame.remove(bucketKey);
+      }
+
+      liftBucket(g);
+      if (g != '*') liftBucket('*');
+      if (_autoCount < 0) _autoCount = 0;
       if (port || whole) {
         _lifted++;
         if (port) changed?.call(false, l.host, l.port, 'clean look');
@@ -298,38 +328,52 @@ class BanList {
       }
     }
     final reason = l.ban;
-    if (reason == null || _auto.length >= banMaxEntries || isAllowed(l.host, l.port)) return false;
-    final old = _auto[key];
+    if (reason == null || _autoCount >= banMaxEntries || isAllowed(l.host, l.port)) return false;
+    final bucket = _autoByGame[g] ??= <String, Ban>{};
+    final old = bucket[key];
     var isNew = old == null;
-    if (!isNew) _renewed++;
-    _auto[key] = old == null ? Ban(l.host, l.port, reason, l.evidence, at, at) : old.renewed(reason, l.evidence, at);
+    if (isNew) {
+      _autoCount++;
+    } else {
+      _renewed++;
+    }
+    bucket[key] = old == null ? Ban(l.host, l.port, reason, l.evidence, at, at, game: g) : old.renewed(reason, l.evidence, at);
     if (isNew) changed?.call(true, l.host, l.port, reason);
-    if (reason == cloneBan) return isNew;
-    final proven = _auto.values.where((b) => b.ip == l.host && b.port > 0 && b.reason != cloneBan).length;
+    // Restrict local whole-IP escalation strictly to single-game proven P2 mirror farms with 0 clean ports.
+    if (g == '*' || reason != mirrorBan) return isNew;
+    final proven = bucket.values.where((b) => b.ip == l.host && b.port > 0 && b.reason == mirrorBan).length;
     final pre = '${l.host}:';
     if (proven >= banIpAfter && !_clean.keys.any((k) => k.startsWith(pre))) {
-      final w = _auto[l.host];
-      isNew |= w == null;
+      final w = bucket[l.host];
+      final wNew = w == null;
+      isNew |= wNew;
+      if (wNew) _autoCount++;
       final r = '$proven ports proven fake';
-      _auto[l.host] = w == null ? Ban(l.host, 0, r, l.evidence, at, at) : w.renewed(r, w.evidence, at);
-      if (w == null) changed?.call(true, l.host, 0, r);
+      bucket[l.host] = w == null ? Ban(l.host, 0, r, l.evidence, at, at, game: g) : w.renewed(r, w.evidence, at);
+      if (wNew) changed?.call(true, l.host, 0, r);
     }
     return isNew;
   }
 
   /// Drops entries 30 days after their last proof, and older observations.
   void prune(DateTime at) {
-    for (final k in _auto.keys.toList()) {
-      var b = _auto[k]!;
-      // F18b: a proof after now (the clock was set back, or ran ahead once) counts from now: the 30 days end from here
-      if (b.last.isAfter(at)) {
-        b = _auto[k] = Ban(b.ip, b.port, b.reason, b.evidence, b.first.isAfter(at) ? at : b.first, at);
+    for (final g in _autoByGame.keys.toList()) {
+      final bucket = _autoByGame[g]!;
+      for (final k in bucket.keys.toList()) {
+        var b = bucket[k]!;
+        // F18b: a proof after now (the clock was set back, or ran ahead once) counts from now: the 30 days end from here
+        if (b.last.isAfter(at)) {
+          b = bucket[k] = Ban(b.ip, b.port, b.reason, b.evidence, b.first.isAfter(at) ? at : b.first, at, game: b.game);
+        }
+        if (at.difference(b.last) > banKeep) {
+          bucket.remove(k);
+          _autoCount--;
+          changed?.call(false, b.ip, b.port, 'expired, no proof for 30 days');
+        }
       }
-      if (at.difference(b.last) > banKeep) {
-        _auto.remove(k);
-        changed?.call(false, b.ip, b.port, 'expired, no proof for 30 days');
-      }
+      if (bucket.isEmpty) _autoByGame.remove(g);
     }
+    if (_autoCount < 0) _autoCount = 0;
     _looked.removeWhere((_, t) => at.difference(t) > banKeep);
     _clean.removeWhere((_, t) => at.difference(t) > banKeep);
     while (_looked.length > banMaxEntries) {
@@ -358,12 +402,17 @@ class BanList {
 
   static String _iso(DateTime t) => t.toUtc().toIso8601String();
 
-  String _formatBans({bool excludeAllowed = false}) {
-    final bans = _auto.values.where((b) => !excludeAllowed || !isAllowed(b.ip, b.port)).toList()
-      ..sort((a, b) {
-        final c = a.ip.compareTo(b.ip);
-        return c != 0 ? c : a.port.compareTo(b.port);
-      });
+  List<Ban> _sortedAuto({bool excludeAllowed = false}) =>
+      auto.where((b) => !excludeAllowed || !isAllowed(b.ip, b.port)).toList()
+        ..sort((a, b) {
+          final g = a.game.compareTo(b.game);
+          if (g != 0) return g;
+          final c = a.ip.compareTo(b.ip);
+          return c != 0 ? c : a.port.compareTo(b.port);
+        });
+
+  String _formatBansV2({bool excludeAllowed = false}) {
+    final bans = _sortedAuto(excludeAllowed: excludeAllowed);
     final sb = StringBuffer('$banListVersion\n# ip\tport (0 = whole IP)\treason\tfirst\tlast\tevidence\n');
     for (final b in bans) {
       sb.write('${b.ip}\t${b.port}\t${_flat(b.reason)}\t${_iso(b.first)}\t${_iso(b.last)}\t${_flat(b.evidence)}\n');
@@ -371,8 +420,18 @@ class BanList {
     return sb.toString();
   }
 
+  String _formatBansV3({bool excludeAllowed = false}) {
+    final bans = _sortedAuto(excludeAllowed: excludeAllowed);
+    final sb = StringBuffer('$banListV3Version\n# game\tip\tport (0 = whole IP)\treason\tfirst\tlast\tevidence\n');
+    for (final b in bans) {
+      if (b.game == '*' && b.port == 0) continue;
+      sb.write('${b.game}\t${b.ip}\t${b.port}\t${_flat(b.reason)}\t${_iso(b.first)}\t${_iso(b.last)}\t${_flat(b.evidence)}\n');
+    }
+    return sb.toString();
+  }
+
   /// Formats the observer ban list as v2 TSV for public publishing, excluding any allow-listed entry.
-  String toPublishTsv() => _formatBans(excludeAllowed: true);
+  String toPublishTsv() => _formatBansV2(excludeAllowed: true);
 
   String _formatObserverState() {
     final sb = StringBuffer('$observerStateVersion\n# kind\tip\tport\tat\n');
@@ -417,7 +476,7 @@ class BanList {
   void save() {
     final s = store;
     if (s == null) return;
-    s.write('banlist.tsv', _formatBans());
+    s.write('banlist.tsv', _formatBansV3());
     s.write(observerStateFile, _formatObserverState());
     _loadManual();
   }
@@ -426,15 +485,53 @@ class BanList {
     final t = store?.read('banlist.tsv', banFileMax);
     if (t == null) return;
     final lines = t.split('\n');
-    if (lines.first.trimRight() != banListVersion) return;
-    for (final raw in lines.take(banMaxEntries + 2)) {
+    final header = lines.first.trimRight();
+    final bool isV3;
+    if (header == banListV3Version) {
+      isV3 = true;
+    } else if (header == banListVersion) {
+      isV3 = false;
+    } else {
+      return;
+    }
+    for (final raw in lines.skip(1).take(banMaxEntries + 2)) {
+      if (_autoCount >= banMaxEntries) break;
       final line = raw.endsWith('\r') ? raw.substring(0, raw.length - 1) : raw;
+      if (line.isEmpty || line.startsWith('#')) continue;
       final c = line.split('\t');
-      if (c.length < 6 || line.startsWith('#') || plainV4(c[0]) != c[0]) continue;
-      final port = tryInt(c[1]);
-      final first = DateTime.tryParse(c[3]), last = DateTime.tryParse(c[4]);
-      if (port == null || port < 0 || port > 65535 || first == null || last == null) continue;
-      _auto[_k(c[0], port)] = Ban(c[0], port, c[2], c[5], first.toUtc(), last.toUtc());
+      final String game;
+      final String ip;
+      final int? port;
+      final String reason;
+      final DateTime? first;
+      final DateTime? last;
+      final String evidence;
+      if (isV3) {
+        if (c.length < 6) continue;
+        game = c[0];
+        if (!_banGameRx.hasMatch(game)) continue;
+        ip = c[1];
+        port = tryInt(c[2]);
+        reason = c[3];
+        first = DateTime.tryParse(c[4]);
+        last = DateTime.tryParse(c[5]);
+        evidence = c.length >= 7 ? c[6] : '';
+      } else {
+        if (c.length < 6) continue;
+        game = '*';
+        ip = c[0];
+        port = tryInt(c[1]);
+        reason = c[2];
+        first = DateTime.tryParse(c[3]);
+        last = DateTime.tryParse(c[4]);
+        evidence = c[5];
+      }
+      if (plainV4(ip) != ip || port == null || port < 0 || port > 65535 || first == null || last == null) continue;
+      if (game == '*' && port == 0) continue;
+      final bucket = _autoByGame[game] ??= <String, Ban>{};
+      final key = _k(ip, port);
+      if (!bucket.containsKey(key)) _autoCount++;
+      bucket[key] = Ban(ip, port, reason, evidence, first.toUtc(), last.toUtc(), game: game);
     }
   }
 
@@ -471,10 +568,8 @@ class BanList {
   /// Why an address is banned now, or null when it is not (or allowed).
   String? why(String ip, int port, {String game = '', String gamedir = '', int appId = 0}) {
     if (isAllowed(ip, port)) return null;
-    final a = port > 0 ? _auto[_k(ip, port)] : null;
+    final a = _autoOf(ip, port, game, gamedir: gamedir, appId: appId);
     if (a != null) return a.reason;
-    final w = _auto[ip];
-    if (w != null) return w.reason;
     final r = port > 0 ? _manual[_k(ip, port)] : null;
     if (r != null) return 'by hand: $r';
     final r2 = _manual[ip];
@@ -483,10 +578,37 @@ class BanList {
     return rem == null ? null : 'shared: ${rem.reason}';
   }
 
+  Ban? _removeAutoKey(String bucketKey, String key) {
+    final bucket = _autoByGame[bucketKey];
+    if (bucket == null) return null;
+    final b = bucket.remove(key);
+    if (b != null) {
+      _autoCount--;
+      if (_autoCount < 0) _autoCount = 0;
+      if (bucket.isEmpty) _autoByGame.remove(bucketKey);
+    }
+    return b;
+  }
+
   /// Takes an observer or shared entry out and puts the address on the allow list. Returns true when there was one.
   bool unban(String ip, int port, {String game = '', String gamedir = '', int appId = 0}) {
     final key = _k(ip, port);
-    final b = _auto.remove(key);
+    final g = game.trim().toLowerCase();
+    Ban? b;
+    if (g.isNotEmpty && g != '*') {
+      b = _removeAutoKey(g, key);
+      if (b == null) {
+        final sub = banSubGameScope(g, gamedir: gamedir, appId: appId);
+        if (sub != null) b = _removeAutoKey(sub, key);
+      }
+    }
+    b ??= _removeAutoKey('*', key);
+    if (b == null && g.isEmpty) {
+      for (final gk in _autoByGame.keys.toList()) {
+        b = _removeAutoKey(gk, key);
+        if (b != null) break;
+      }
+    }
     Ban? rem;
     if (b == null) {
       rem = _remoteOf(ip, port, game, gamedir: gamedir, appId: appId);

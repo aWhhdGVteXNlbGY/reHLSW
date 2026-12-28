@@ -62,15 +62,12 @@ class MastersAdapter extends AreaAdapter {
               'master.gonespy.com',
               'gsm.qtracker.com',
               'master.oldunreal.com',
-              'master.errorist.eu',
-              'ms4u.gs4u.net',
               'master.hypercoop.tk',
             ];
           } else if (item['slot'] == 'ut2k4') {
             item['defaults'] = [
               'ut2004master.333networks.com',
               'ut2004master.gonespy.com',
-              'ut2004master.errorist.eu',
               'master.frag-net.com',
               'ut2004master.noccer.de',
             ];

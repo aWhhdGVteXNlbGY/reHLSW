@@ -1,7 +1,6 @@
 /// SA-MP / open.mp UDP query protocol (`SAMP` + IPv4 + port LE + opcode i/r/d/c).
 library;
 
-import 'dart:convert';
 import 'dart:typed_data';
 
 import '../catalog/game_def.dart';
@@ -33,7 +32,7 @@ String _readStr32(ByteReader rd, int maxLen) {
   if (n > rd.left) return '';
   final b = rd.b.sublist(rd.pos, rd.pos + n);
   rd.skip(n);
-  return TextSafe.clean(_decodeSamp(b), maxLen);
+  return TextSafe.clean(stripSampColorTags(utf8Of(b)), maxLen);
 }
 
 String _readStr8(ByteReader rd, int maxLen) {
@@ -42,15 +41,7 @@ String _readStr8(ByteReader rd, int maxLen) {
   if (n > rd.left) return '';
   final b = rd.b.sublist(rd.pos, rd.pos + n);
   rd.skip(n);
-  return TextSafe.clean(_decodeSamp(b), maxLen);
-}
-
-String _decodeSamp(List<int> b) {
-  try {
-    return utf8.decode(b);
-  } on FormatException {
-    return latin1.decode(b);
-  }
+  return TextSafe.clean(stripSampColorTags(utf8Of(b)), maxLen);
 }
 
 /// Parses a SA-MP info (`'i'`) packet into a [ServerRecord].

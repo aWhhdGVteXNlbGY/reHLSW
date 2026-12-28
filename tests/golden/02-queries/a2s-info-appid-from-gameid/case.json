@@ -35,6 +35,7 @@
       "gameport": "27015",
       "name": "CSGO legacy",
       "proto": "13",
+      "secure": "0",
       "vac": "0",
       "version": "1.38.8.1"
     },

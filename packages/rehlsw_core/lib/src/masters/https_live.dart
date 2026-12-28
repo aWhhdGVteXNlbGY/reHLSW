@@ -125,9 +125,10 @@ ServerRecord? parsePlutoniumEntry(Map<dynamic, dynamic> e, String game, GameDef 
   if (ip is! String || v4Bytes(ip) == null || !publicV4(ip) || port is! int || port < 1 || port > 65535) return null;
   final rawName = e['hostname'] is String ? Q3Text.strip(rawText(e['hostname'] as String, RawText.q3)) : '';
   final name = _cleanStr(rawName, 120);
-  final players = e['players'] is List ? (e['players'] as List).length : 0;
+  final humans = e['players'] is List ? (e['players'] as List).length : 0;
   final max = _clampInt(e['maxplayers'], 0, 1000);
   final bots = _clampInt(e['bots'], 0, 1000);
+  final total = (humans + bots).clamp(0, 1000);
   final map = _cleanStr(e['map'], 64);
   final gt = _cleanStr(e['gametype'], 32);
   final mode = gt.isEmpty ? '' : tableMode(d, gt);
@@ -136,7 +137,7 @@ ServerRecord? parsePlutoniumEntry(Map<dynamic, dynamic> e, String game, GameDef 
   return ServerRecord(
     name: name.isNotEmpty ? name : '$ip:$port',
     game: d.name,
-    players: players > 1000 ? 1000 : players,
+    players: total,
     max: max,
     map: map,
     pingMs: 0,
@@ -145,6 +146,7 @@ ServerRecord? parsePlutoniumEntry(Map<dynamic, dynamic> e, String game, GameDef 
     password: e['password'] == true,
     mode: mode,
     bots: bots,
+    botsByServer: true,
     version: ver,
     queryPort: port,
   );
@@ -171,6 +173,7 @@ LiveResult _w3dEntryToLive(Map<dynamic, dynamic> e, GameDef d, String host, int 
   var map = _cleanStr(st['map'], 64);
   if (map.toLowerCase().endsWith('.mix')) map = map.substring(0, map.length - 4);
   final pl = st['players'];
+  final ver = _cleanStr(st['version'] ?? e['version'], 32);
   final res = LiveResult()
     ..info = ServerRecord(
       name: _cleanStr(st['name'], 120),
@@ -182,6 +185,7 @@ LiveResult _w3dEntryToLive(Map<dynamic, dynamic> e, GameDef d, String host, int 
       host: host,
       port: port,
       password: st['password'] == true,
+      version: ver,
       queryPort: port,
     );
   final teamNames = <int, String>{};
@@ -718,6 +722,9 @@ LiveResult? parseIw4xLive(String json, GameDef d, String host, String ip, int po
 
 LiveResult _luantiEntryToLive(Map<dynamic, dynamic> e, GameDef d, String host, int port) {
   final name = _cleanStr(e['name'], 120);
+  final gameId = _cleanStr(e['gameid'], 64);
+  final gameIdLow = gameId.toLowerCase();
+  final mode = (gameIdLow == 'luanti' || gameIdLow == 'minetest') ? '' : gameId;
   final res = LiveResult()
     ..info = ServerRecord(
       name: name.isNotEmpty ? name : '$host:$port',
@@ -726,7 +733,7 @@ LiveResult _luantiEntryToLive(Map<dynamic, dynamic> e, GameDef d, String host, i
       players: _clampInt(e['clients'], 0, 10000),
       max: _clampInt(e['clients_max'], 0, 10000),
       map: _cleanStr(e['mapgen'], 64),
-      mode: _cleanStr(e['gameid'], 64),
+      mode: mode,
       password: e['password'] == true,
       version: _cleanStr(e['version'], 40),
       desc: _cleanStr(e['description'], 200),

@@ -360,6 +360,7 @@ class NativeWindow {
     if (engine == null) {
       return null;
     }
+    final resolvedTitle = title == null ? '' : taskbarName(title, translate: translate, fill: fill);
     final r = await _call('openWindow',
         openArgs(engine, kind, size, at: at, centre: centre, shift: shift, title: title, translate: translate, fill: fill, modalTo: modalTo));
     final id = r is int ? r : null;
@@ -368,7 +369,7 @@ class NativeWindow {
       final made = WindowViews.instance.kindOf(id) == null;
       WindowViews.instance.opened(id, kind);
       if (made) {
-        WindowTiming.opened(id, kind, title: title ?? '');
+        WindowTiming.opened(id, kind, title: resolvedTitle);
       }
       if (title != null) {
         _titles[id] = (title: title, translate: translate, fill: fill);

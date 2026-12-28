@@ -65,8 +65,12 @@ const String cloneBan = 'roster clone: the same players in the same session as a
 const String clockBan = 'made up player times: the connection times jump between two queries';
 const String farmBan = 'full farm: 20+/32 by query while Steam lists no players, cvar rules hidden';
 const int cloneMin = 10, cloneScored = 5, cloneScoreSlack = 2, cloneJoinSlack = 30, cloneCommonName = 40;
-const int clockMin = 5, clockGapMin = 20, clockGapMax = 180, clockSlack = 5, clockCountGap = 5;
+const int clockMin = 5, clockLargeMin = 10, clockGapMin = 20, clockGapMax = 180, clockSlack = 5, clockCountGap = 5;
 const int farmMin = 7, farmClaim = 20;
+
+/// Valve CS:GO/CS2 `host_players_show 1` privacy summary: a single synthetic "Max Players" entry.
+bool obsIsPrivacySentinel(List<PlayerEntry> players) =>
+    players.length == 1 && players[0].name.trim().toLowerCase() == 'max players';
 
 /// A row worth a second look: GoldSrc with more than 32 slots, or 31/32 and 32/32.
 bool obsSuspect(ServerRecord f) => f.proto >= 40 && f.proto <= 48 && (f.max > 32 || (f.max == 32 && f.players >= 31));
@@ -241,11 +245,14 @@ List<(Seen, List<Seen>)> obsCloneGroups(List<Seen?> servers) {
 /// P6 for two lists of one server: players in both, the impossible ones, an example.
 (int, int, String) obsClockPair(Seen? a, Seen? b) {
   if (a == null || b == null) return (0, 0, '');
+  if (obsIsPrivacySentinel(a.players) || obsIsPrivacySentinel(b.players)) return (0, 0, '');
   final gap = b.at.difference(a.at).inMilliseconds / 1000;
   if (gap < clockGapMin || gap > clockGapMax) return (0, 0, '');
   Map<String, PlayerEntry> unique(List<PlayerEntry> l) {
     final n = <String, int>{};
     for (final e in l) {
+      final trimmed = e.name.trim();
+      if (trimmed.isEmpty || trimmed.toLowerCase() == 'max players') continue;
       n[e.name] = (n[e.name] ?? 0) + 1;
     }
     return {for (final e in l) if (n[e.name] == 1) e.name: e};
@@ -287,16 +294,22 @@ List<(Seen, List<Seen>)> obsCloneGroups(List<Seen?> servers) {
   );
 }
 
-/// P6: in both pairs 80 % or more of 5 or more players impossible, and the counts disagree by 5 or more; null = no proof; HLTV left out.
+/// P6: in both pairs 80 % or more of 5 or more players impossible with a count gap >= 5, OR 10 or more shared named
+/// players on an unchanged map with 0 bots (excluding HLTV and Valve "Max Players" privacy sentinels). Returns null when unproven.
 String? obsClockProof(List<Seen?> s, {int? steamPlayers}) {
   if (s.length < 3 || s.any((x) => x?.info == null) || s.any((x) => x!.info!.type == 'p')) return null;
+  if (s.any((x) => obsIsPrivacySentinel(x!.players))) return null;
   final p1 = obsClockPair(s[0], s[1]), p2 = obsClockPair(s[1], s[2]);
   bool made((int, int, String) p) => p.$1 >= clockMin && p.$2 * 5 >= p.$1 * 4;
   if (!made(p1) || !made(p2)) return null;
   final counts = s.any((x) =>
       (x!.info!.players - x.players.length).abs() >= clockCountGap ||
       (steamPlayers != null && (x.info!.players - steamPlayers).abs() >= clockCountGap));
-  if (!counts) return null;
+  final map0 = s[0]!.info!.map.trim().toLowerCase();
+  final sameMap = map0.isNotEmpty && s.every((x) => x!.info!.map.trim().toLowerCase() == map0);
+  final noBots = s.every((x) => x!.info!.bots == 0);
+  final largeSameMap = sameMap && noBots && p1.$1 >= clockLargeMin && p2.$1 >= clockLargeMin;
+  if (!counts && !largeSameMap) return null;
   final last = s.last!;
   return '${p1.$2} of ${p1.$1}, then ${p2.$2} of ${p2.$1} players neither connected longer by the time between the queries nor newly joined '
       '(for example ${p1.$3}); query ${last.info!.players}/${last.info!.max}, list ${last.players.length}${steamPlayers != null ? ', Steam $steamPlayers' : ''}';
@@ -311,7 +324,7 @@ bool obsFarmPattern(List<(int, ObsInfo?)> servers) {
 }
 
 /// P4 proof per server of such an IP.
-bool obsFarmProof(Look? l, {int? steamPlayers}) {
+bool obsFarmProof(Look? l, {int? steamPlayers, int corroboratedCycles = 1}) {
   if (l == null || l.answers <= 0 || l.rules > 0) return false;
   final p = l.players;
   if (p != null && p.count >= 10 && p.minScore >= 10 && p.minSeconds >= 600) return true;
@@ -319,8 +332,9 @@ bool obsFarmProof(Look? l, {int? steamPlayers}) {
   if (l.listed <= 0 && i != null && i.old && i.self.startsWith('0.0.0.0:')) return true;
   if (l.listed > 0 || i == null || i.type == 'p' || i.max != 32 || i.players - i.bots < farmClaim) return false;
   if (steamPlayers == null || steamPlayers > 2) return false;
-  // Timeouts on both rules and players (-1, -1) only count when all 3 A2S_INFO probes answered cleanly.
-  if (l.rules < 0 && l.listed < 0 && l.answers < 3) return false;
+  // Single-cycle silence on both rules and players (-1, -1) never proves a server fake (I2):
+  // require affirmative empty reply (0) or multi-cycle corroboration (>= 2 cycles) with 3/3 info answers.
+  if (l.rules < 0 && l.listed < 0) return l.answers >= 3 && corroboratedCycles >= 2;
   return true;
 }
 

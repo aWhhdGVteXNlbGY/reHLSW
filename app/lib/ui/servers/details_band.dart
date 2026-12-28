@@ -5,6 +5,7 @@ import 'dart:ui' as ui;
 
 import 'package:flutter/gestures.dart'
     show GestureDisposition, OneSequenceGestureRecognizer, PointerScrollEvent, kPrimaryMouseButton, kSecondaryMouseButton;
+import 'package:flutter/rendering.dart' show RenderProxyBox;
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:rehlsw_core/rehlsw_core.dart';
@@ -12,7 +13,7 @@ import 'package:rehlsw_core/rehlsw_core.dart';
 import '../../core/band_data.dart';
 import '../../core/bands.dart';
 import '../../core/clipboard.dart';
-import '../../core/host_bridge.dart' show RconController, RconControllerAdmin, rconJoinRowHook;
+import '../../core/host_bridge.dart' show RconController, RconControllerAdmin;
 import '../../core/host_caps.dart';
 import '../../core/lang.dart' show Lang, tr, trValue;
 import '../../core/map_preview.dart';
@@ -36,6 +37,9 @@ import 'server_list.dart';
 
 /// True when [r] has a direct host:port endpoint (false for invite-only or hub URI rows like WARDOGS or SS14).
 bool hasDirectEndpoint(ListRow r) => r.rec.host.isNotEmpty && r.rec.port > 0;
+
+/// True when [d] only provides a player username roster without scores (e.g. Luanti HTTPS API).
+bool rosterOnlyPlayers(GameDef? d) => d != null && d.key == 'luanti';
 
 class _CachedDetail {
   const _CachedDetail(this.live, this.at, this.times, [this.livePings = const <int>[]]);
@@ -109,6 +113,14 @@ class DetailsController extends ChangeNotifier with WidgetsBindingObserver {
   Timer? _slowTimer;
   bool _slowPending = false;
   int _trackerSilentInRow = 0;
+  int _trackerTicks = 0;
+  int _syntheticRosterStreak = 0;
+  int? _initialListedPlayers;
+  bool _syntheticBannedThisRow = false;
+  bool _reused = false;
+  bool _resolvingCarrier = false;
+  bool _carrierResolved = false;
+  int _carrierGen = 0;
   bool _open = false;
   bool _shown = true;
   bool _disposed = false;
@@ -137,8 +149,20 @@ class DetailsController extends ChangeNotifier with WidgetsBindingObserver {
   /// True while the first live query is still genuinely in flight after a short grace period (~350 ms).
   bool get queryingSlow => _slowPending && !tried && !answered && misses == 0 && queries && row != null && _wanted;
 
-  /// True when [r] supports live queries (direct UDP query on desktop, or WARDOGS HTTPS detail fetch).
-  bool canLiveQuery(ListRow r) => model.isWardogsRow(r) || (queries && !unpinged(r));
+  /// True when [r] supports live queries (direct UDP query on desktop, HTTPS live fallback, or WARDOGS detail fetch).
+  bool canLiveQuery(ListRow r) {
+    if (model.isWardogsRow(r)) {
+      return true;
+    }
+    if (!queries) {
+      return false;
+    }
+    if (!unpinged(r)) {
+      return true;
+    }
+    final d = model.catalog.byName(r.rec.game);
+    return d != null && hasDirectEndpoint(r) && hasHttpsLiveFallback(d);
+  }
 
   void _clearSlowTimer() {
     _slowTimer?.cancel();
@@ -179,10 +203,12 @@ class DetailsController extends ChangeNotifier with WidgetsBindingObserver {
 
   GameDef? get game => row == null ? null : model.catalog.byName(row!.rec.game);
 
-  /// The hint of an empty Players table; null while the first query is out (06 S9b).
+  static const Set<String> _multiPacketPlayerFamilies = <String>{'goldsrc', 'gs1', 'q3'};
+
+  /// The hint of an empty Players table, or null while the first query is out (06 S9b).
   String? playersHint(int players) {
     if (!tried) {
-      return null;
+      return queryingSlow ? 'Querying...' : null;
     }
     if (row != null && model.isWardogsRow(row!)) {
       return 'The server does not list its players.';
@@ -193,12 +219,25 @@ class DetailsController extends ChangeNotifier with WidgetsBindingObserver {
     if (!queries) {
       return needsDesktopQueriesNote;
     }
+    if (answered && players > 0 && live != null && !live!.playersReceived) {
+      if (_reused) {
+        return null;
+      }
+      final t = _tracker;
+      final fam = t?.d.family ?? game?.family ?? '';
+      if (t != null && _multiPacketPlayerFamilies.contains(fam)) {
+        final seenTicks = math.max(t.ticks, _trackerTicks);
+        if (seenTicks <= 1) {
+          return null;
+        }
+      }
+    }
     return playerListHint(answered: answered, players: players);
   }
 
-  /// The hint of an empty Cvars table; null while the first query is out (06 S9b).
+  /// The hint of an empty Cvars table, null while the first query is out (06 S9b).
   String? cvarsHint() => !tried
-      ? null
+      ? (queryingSlow ? 'Querying...' : null)
       : !queries && !(row != null && model.isWardogsRow(row!))
       ? needsDesktopQueriesNote
       : (!answered ? cvarHintNoAnswer : bandNoCvars);
@@ -280,20 +319,34 @@ class DetailsController extends ChangeNotifier with WidgetsBindingObserver {
     return res;
   }
 
-  bool _updateLiveRosterFake(ListRow r, GameDef d, LiveResult res) {
-    if (d.family != 'goldsrc' || r.rec.tv) {
+  bool _updateLiveRosterFake(ListRow r, GameDef d, LiveResult res, {bool isCompleteTick = true}) {
+    final isTv = r.rec.tv || (res.info?.tv ?? false);
+    if (d.family != 'goldsrc' || isTv || !res.playersReceived) {
       return false;
     }
     final claimed = res.info?.players ?? r.rec.players;
+    final maxSlots = res.info?.max ?? r.rec.max;
+    final playerState = classifyLiveA2sPlayers(res, max: maxSlots);
+    final prev = r.liveRosterFake;
+    if (playerState == A2sPlayerState.privacySummary) {
+      _syntheticRosterStreak = 0;
+      r.liveRosterFake = null;
+      final before = r.fake;
+      if (prev != null && r.fake == prev) {
+        r.fake = null;
+      }
+      return r.fake != before;
+    }
     final proto = res.protocol > 0 ? res.protocol : (res.info?.proto ?? r.rec.proto);
     final appId = res.info?.appId ?? r.rec.appId;
     final isGenuineGoldSrc = (proto >= 47 && proto <= 48) || goldSrcEngineApps.contains(appId);
-    final prev = r.liveRosterFake;
     final next = livePlayerRosterFakeReason(
       claimed,
       res.players,
       playersReceived: res.playersReceived,
       checkCountMismatch: isGenuineGoldSrc,
+      tv: isTv,
+      bots: res.info?.bots ?? r.rec.bots,
     );
     r.liveRosterFake = next;
     final before = r.fake;
@@ -303,8 +356,39 @@ class DetailsController extends ChangeNotifier with WidgetsBindingObserver {
     } else if (next == null && prev != null && r.fake == prev) {
       r.fake = null;
     }
+    if (isCompleteTick) {
+      if (next == syntheticRosterReason) {
+        _syntheticRosterStreak++;
+        final countDiscrepancy = claimed - res.players.length >= 10;
+        final feedInflation = _initialListedPlayers != null && _initialListedPlayers! <= 2 && claimed >= 20;
+        final corroborated = _syntheticRosterStreak >= 2 || countDiscrepancy || feedInflation;
+        final bans = model.net.bans;
+        if (!allowed && corroborated && !_syntheticBannedThisRow && bans != null) {
+          final ev = 'live preview: $claimed/$maxSlots (${res.players.length} listed), streak=$_syntheticRosterStreak';
+          final look = Look(
+            r.rec.host,
+            r.rec.port,
+            syntheticRosterReason,
+            ev,
+            false,
+            _syntheticRosterStreak,
+            res.rules.length,
+            res.players.length,
+          );
+          if (bans.record(look, model.now().toUtc(), game: d.key)) {
+            bans.save();
+          }
+          _syntheticBannedThisRow = true;
+        }
+      } else {
+        _syntheticRosterStreak = 0;
+      }
+    }
     return r.fake != before;
   }
+
+  bool _sameRowTarget(ListRow a, ListRow? b) =>
+      b != null && a.key == b.key && a.query == b.query && a.rec.game == b.rec.game;
 
   void _selectRow(ListRow? next) {
     _stopTracking();
@@ -315,6 +399,13 @@ class DetailsController extends ChangeNotifier with WidgetsBindingObserver {
     _livePings.clear();
     _tickSampled = false;
     _trackerSilentInRow = 0;
+    _trackerTicks = 0;
+    _syntheticRosterStreak = 0;
+    _initialListedPlayers = (next != null && next.asked && next.rec.pingMs == 0) ? next.rec.players : null;
+    _syntheticBannedThisRow = false;
+    _reused = false;
+    _resolvingCarrier = false;
+    _carrierResolved = false;
     _lastDetailSig = '';
     row = next;
     final noEndpoint = next != null && !hasDirectEndpoint(next);
@@ -340,7 +431,7 @@ class DetailsController extends ChangeNotifier with WidgetsBindingObserver {
     _ticks = 0;
     if (next != null && !tried && queries && hasDirectEndpoint(next)) {
       _slowTimer = Timer(const Duration(milliseconds: 350), () {
-        if (!_disposed && !tried && !answered && misses == 0 && identical(row, next)) {
+        if (!_disposed && !tried && !answered && misses == 0 && _sameRowTarget(next, row)) {
           _slowPending = true;
           _notify();
         }
@@ -361,17 +452,18 @@ class DetailsController extends ChangeNotifier with WidgetsBindingObserver {
   Future<void> _fetchWardogs(ListRow r, {required int gen, bool forceRefresh = false}) async {
     try {
       final detail = await model.fetchWardogsDetail(r, forceRefresh: forceRefresh);
-      if (_disposed || gen != _refreshGen || !identical(r, row)) {
+      if (_disposed || gen != _refreshGen || !_sameRowTarget(r, row)) {
         return;
       }
+      final cur = row!;
       if (detail != null) {
-        final res = detail.toLiveResult()..info = r.rec;
+        final res = detail.toLiveResult()..info = cur.rec;
         live = res;
         answered = true;
-        _cachePut(r.key, res);
+        _cachePut(cur.key, res);
       }
     } finally {
-      if (!_disposed && gen == _refreshGen && identical(r, row)) {
+      if (!_disposed && gen == _refreshGen && _sameRowTarget(r, row)) {
         tried = true;
         _clearSlowTimer();
         _notify();
@@ -379,7 +471,7 @@ class DetailsController extends ChangeNotifier with WidgetsBindingObserver {
     }
   }
 
-  /// A Server info window (06 S0): this row only, tracked while the window is open; the selection is not followed.
+  /// A Server info window (06 S0): this row only, tracked while the window is open, the selection is not followed.
   void pin(ListRow r) {
     _pinned = true;
     if (!identical(r, row)) {
@@ -399,7 +491,13 @@ class DetailsController extends ChangeNotifier with WidgetsBindingObserver {
     _open = open;
     final sel = open ? model.selected : null;
     if (!identical(sel, row)) {
-      _selectRow(sel);
+      final cur = row;
+      if (sel != null && cur != null && _sameRowTarget(cur, sel)) {
+        row = sel;
+        _notify();
+      } else {
+        _selectRow(sel);
+      }
     }
     _check();
   }
@@ -425,26 +523,56 @@ class DetailsController extends ChangeNotifier with WidgetsBindingObserver {
     }
     _pauseTimer?.cancel();
     _pauseTimer = null;
-    if (_tracker != null) {
+    if (_tracker != null || _resolvingCarrier) {
       return;
     }
     final d = game;
-    final t = d == null
+    GameDef? targetDef = d;
+    if (d != null && askedAs(model.catalog, d).length > 1) {
+      final rowHint = r!.rec.gameKey.trim().toLowerCase();
+      final knownHint = doomCarriers.contains(rowHint)
+          ? rowHint
+          : model.net.carrierOf(r.rec.host, r.rec.port);
+      if (doomCarriers.contains(knownHint)) {
+        targetDef = model.catalog.byKey(knownHint) ?? d;
+      } else if (!_carrierResolved && model.net.queries != null) {
+        _resolvingCarrier = true;
+        unawaited(_resolveCarrierAndTrack(r, d, _refreshGen, _carrierGen));
+        return;
+      }
+    }
+    final bound = r!;
+    final t = targetDef == null
         ? null
         : model.net.tracker(
-            d,
-            r!.rec.host,
-            r.rec.port,
-            r.rec.queryPort,
-            onPartial: (partial) => _tookPartial(r, partial),
+            targetDef,
+            bound.rec.host,
+            bound.rec.port,
+            bound.rec.queryPort,
+            onPartial: (partial) {
+              final cur = row;
+              if (cur != null && _sameRowTarget(bound, cur)) {
+                _tookPartial(cur, partial);
+              }
+            },
           );
     if (t != null) {
       _tracker = t;
-      t.onPartial ??= (partial) => _tookPartial(r!, partial);
-      t.onAnswer = (res, ok) => _took(r!, res, ok);
+      t.onPartial ??= (partial) {
+        final cur = row;
+        if (cur != null && _sameRowTarget(bound, cur)) {
+          _tookPartial(cur, partial);
+        }
+      };
+      t.onAnswer = (res, ok) {
+        final cur = row;
+        if (cur != null && _sameRowTarget(bound, cur)) {
+          _took(cur, res, ok);
+        }
+      };
       unawaited(
         t.start().catchError((Object _) {
-          if (!_disposed && identical(_tracker, t) && identical(row, r) && !tried) {
+          if (!_disposed && identical(_tracker, t) && _sameRowTarget(bound, row) && !tried) {
             tried = true;
             answered = false;
             misses++;
@@ -471,7 +599,41 @@ class DetailsController extends ChangeNotifier with WidgetsBindingObserver {
     }
   }
 
+  Future<void> _resolveCarrierAndTrack(ListRow r, GameDef d, int gen, int cgen) async {
+    try {
+      final f = await model.net.probe(d, r.rec.host, r.rec.port, r.rec.queryPort);
+      if (_disposed || gen != _refreshGen || cgen != _carrierGen || !_sameRowTarget(r, row)) {
+        return;
+      }
+      final cur = row!;
+      if (f != null) {
+        final carrierKey = doomCarriers.contains(f.gameKey)
+            ? f.gameKey
+            : model.net.carrierOf(cur.rec.host, cur.rec.port);
+        cur.answer(
+          f.copyWith(
+            game: d.name,
+            gameKey: carrierKey.isNotEmpty ? carrierKey : f.gameKey,
+          ),
+          at: model.now(),
+          mono: model.mono(),
+        );
+        model.rowTouched(cur);
+      }
+    } on Object {
+      // Fall through and start the tracker with the default carrier.
+    } finally {
+      if (!_disposed && gen == _refreshGen && cgen == _carrierGen && _sameRowTarget(r, row)) {
+        _resolvingCarrier = false;
+        _carrierResolved = true;
+        _check();
+      }
+    }
+  }
+
   void _stopTracking() {
+    _carrierGen++;
+    _resolvingCarrier = false;
     _tracker?.stop();
     _tracker = null;
     _timer?.cancel();
@@ -488,10 +650,28 @@ class DetailsController extends ChangeNotifier with WidgetsBindingObserver {
     if (d == null || at == null || (model.mono() - at).inMilliseconds >= zanQuietMs) {
       return false;
     }
-    if (!askedAs(model.catalog, d).any((g) => g.family == 'zandronum')) {
-      return false;
+    final activeTracker = _tracker;
+    if (activeTracker != null) {
+      if (activeTracker.d.family != 'zandronum') {
+        return false;
+      }
+    } else {
+      final knownCarrier = doomCarriers.contains(r.rec.gameKey)
+          ? r.rec.gameKey
+          : model.net.carrierOf(r.rec.host, r.rec.port);
+      if (knownCarrier.isNotEmpty && knownCarrier != 'zandronum') {
+        return false;
+      }
+      if (!askedAs(model.catalog, d).any((g) => g.family == 'zandronum')) {
+        return false;
+      }
     }
-    live ??= LiveResult()..info = r.rec;
+    if (live == null) {
+      live = LiveResult()
+        ..info = r.rec
+        ..playersReceived = false;
+      _reused = true;
+    }
     answered = true;
     tried = true;
     _clearSlowTimer();
@@ -517,6 +697,7 @@ class DetailsController extends ChangeNotifier with WidgetsBindingObserver {
     }
     _clearSlowTimer();
     _trackerSilentInRow = 0;
+    _reused = false;
     misses = 0;
     live = partial;
     answered = true;
@@ -525,8 +706,16 @@ class DetailsController extends ChangeNotifier with WidgetsBindingObserver {
     if (recordPing && partial.info!.pingMs > 0) {
       _recordLivePing(partial.info!.pingMs);
     }
+    final activeCarrier = _tracker != null && doomCarriers.contains(_tracker!.d.key) ? _tracker!.d.key : '';
+    final keepGameKey = partial.info!.gameKey.isNotEmpty
+        ? partial.info!.gameKey
+        : (activeCarrier.isNotEmpty ? activeCarrier : r.rec.gameKey);
     r.answer(
-      partial.info!.copyWith(game: d.name, rehldsWon: partial.info!.rehldsWon ?? partial.rehldsWon),
+      partial.info!.copyWith(
+        game: d.name,
+        gameKey: keepGameKey,
+        rehldsWon: partial.info!.rehldsWon ?? partial.rehldsWon,
+      ),
       at: model.now(),
       mono: model.mono(),
       recordPing: recordPing,
@@ -534,7 +723,7 @@ class DetailsController extends ChangeNotifier with WidgetsBindingObserver {
     var fakeChanged = false;
     if (partial.players.isNotEmpty) {
       r.setPlayers(partial.players, reportedCount: partial.info!.players);
-      fakeChanged = _updateLiveRosterFake(r, d, partial);
+      fakeChanged = _updateLiveRosterFake(r, d, partial, isCompleteTick: false);
     }
     model.rowTouched(r, fakeChanged: fakeChanged);
     _notify();
@@ -547,6 +736,7 @@ class DetailsController extends ChangeNotifier with WidgetsBindingObserver {
     final wasTried = tried;
     final alreadySampled = _tickSampled;
     _tickSampled = false;
+    _trackerTicks++;
     tried = true;
     _clearSlowTimer();
     final d = game;
@@ -557,6 +747,7 @@ class DetailsController extends ChangeNotifier with WidgetsBindingObserver {
     var fakeChanged = false;
     if (ok && d != null && res.info != null) {
       _trackerSilentInRow = 0;
+      _reused = false;
       misses = 0;
       live = res;
       answered = true;
@@ -564,8 +755,16 @@ class DetailsController extends ChangeNotifier with WidgetsBindingObserver {
         _recordLivePing(res.info!.pingMs);
       }
       _cachePut(r.key, res);
+      final activeCarrier = _tracker != null && doomCarriers.contains(_tracker!.d.key) ? _tracker!.d.key : '';
+      final keepGameKey = res.info!.gameKey.isNotEmpty
+          ? res.info!.gameKey
+          : (activeCarrier.isNotEmpty ? activeCarrier : r.rec.gameKey);
       r.answer(
-        res.info!.copyWith(game: d.name, rehldsWon: res.info!.rehldsWon ?? res.rehldsWon),
+        res.info!.copyWith(
+          game: d.name,
+          gameKey: keepGameKey,
+          rehldsWon: res.info!.rehldsWon ?? res.rehldsWon,
+        ),
         at: model.now(),
         mono: model.mono(),
         recordPing: !alreadySampled,
@@ -575,8 +774,21 @@ class DetailsController extends ChangeNotifier with WidgetsBindingObserver {
       _logDetailUpdate(r, d, res);
     } else {
       _trackerSilentInRow++;
-      // 1-tick transient miss guard: keep live data and online state intact on a single miss after a real answer.
-      if (wasTried && live != null && _trackerSilentInRow < 2) {
+      final answerAge = r.answeredMono == null ? null : (model.mono() - r.answeredMono!);
+      final recentlyOnline = !wasTried &&
+          r.online &&
+          r.consecutiveSilent == 0 &&
+          r.rec.pingMs > 0 &&
+          answerAge != null &&
+          answerAge >= Duration.zero &&
+          answerAge.inSeconds < 60;
+      // 1-tick transient miss guard: keep live data and online state intact on a single miss after a real answer
+      // or right after a recent scan answer while waiting for tick 2.
+      if (_trackerSilentInRow < 2 && ((wasTried && live != null) || recentlyOnline)) {
+        if (recentlyOnline) {
+          tried = false;
+          _slowPending = true;
+        }
         _notify();
         return;
       }
@@ -650,11 +862,12 @@ class DetailsController extends ChangeNotifier with WidgetsBindingObserver {
     _notify();
     try {
       final res = await model.net.live(d, r.rec.host, r.rec.port, r.rec.queryPort);
-      if (_disposed || gen != _refreshGen || !identical(r, row)) {
+      if (_disposed || gen != _refreshGen || !_sameRowTarget(r, row)) {
         return;
       }
+      final cur = row!;
       final info = res.info;
-      if (info == null && _reuse(r, d)) {
+      if (info == null && _reuse(cur, d)) {
         return;
       }
       tried = true;
@@ -664,44 +877,46 @@ class DetailsController extends ChangeNotifier with WidgetsBindingObserver {
       var fakeChanged = false;
       if (info != null) {
         _trackerSilentInRow = 0;
+        _reused = false;
         misses = 0;
         if (info.pingMs > 0) {
           _recordLivePing(info.pingMs);
         }
-        _cachePut(r.key, res);
-        r.answer(info.copyWith(game: d.name, rehldsWon: info.rehldsWon ?? res.rehldsWon), at: model.now(), mono: model.mono());
-        r.setPlayers(res.players, reportedCount: info.players);
-        fakeChanged = _updateLiveRosterFake(r, d, res);
-        _logDetailUpdate(r, d, res);
+        _cachePut(cur.key, res);
+        cur.answer(info.copyWith(game: d.name, rehldsWon: info.rehldsWon ?? res.rehldsWon), at: model.now(), mono: model.mono());
+        cur.setPlayers(res.players, reportedCount: info.players);
+        fakeChanged = _updateLiveRosterFake(cur, d, res);
+        _logDetailUpdate(cur, d, res);
       } else {
         misses++;
-        _cache.remove(r.key);
+        _cache.remove(cur.key);
         if (queries) {
           _recordLivePing(0);
-          if (r.online) {
-            _logSilent(r, d, 'refresh');
+          if (cur.online) {
+            _logSilent(cur, d, 'refresh');
           }
-          r.silent(at: model.now(), mono: model.mono());
+          cur.silent(at: model.now(), mono: model.mono());
         }
       }
       if (info != null || queries) {
-        model.rowTouched(r, fakeChanged: fakeChanged);
+        model.rowTouched(cur, fakeChanged: fakeChanged);
       }
     } on Object {
-      if (_disposed || gen != _refreshGen || !identical(r, row)) {
+      if (_disposed || gen != _refreshGen || !_sameRowTarget(r, row)) {
         return;
       }
+      final cur = row!;
       tried = true;
       _clearSlowTimer();
       // without queries the feed failed, not the server: its row stays as it was
-      if (!_reuse(r, d) && queries) {
+      if (!_reuse(cur, d) && queries) {
         misses++;
         answered = false;
         _recordLivePing(0);
-        if (r.online) {
-          _logSilent(r, d, 'refresh_err');
+        if (cur.online) {
+          _logSilent(cur, d, 'refresh_err');
         }
-        r.silent(at: model.now(), mono: model.mono());
+        cur.silent(at: model.now(), mono: model.mono());
       }
     } finally {
       if (!_disposed && gen == _refreshGen) {
@@ -719,6 +934,7 @@ class DetailsController extends ChangeNotifier with WidgetsBindingObserver {
     tried = true;
     _clearSlowTimer();
     _trackerSilentInRow = 0;
+    _reused = false;
     misses = 0;
     live = res;
     answered = true;
@@ -883,13 +1099,6 @@ class DetailsBand extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    if (onJoin != null) {
-      rconJoinRowHook = (dynamic row) {
-        if (row is ListRow) {
-          onJoin!(row);
-        }
-      };
-    }
     final c = RehlswTheme.of(context);
     final m = RehlswTheme.metricsOf(context);
     final t = RehlswTheme.textOf(context);
@@ -916,15 +1125,17 @@ class DetailsBand extends StatelessWidget {
                     key: const ValueKey<String>('details:live'),
                   ),
                   SizedBox(width: m.px(4)),
-                  Label(
-                    controller.tried && !controller.answered ? 'No answer' : 'Live',
-                    style: t.secondary,
-                    color: c.textMuted,
-                  ),
-                  if (controller.queryingSlow) ...<Widget>[
-                    SizedBox(width: m.px(6)),
-                    Label('Querying...', key: const ValueKey<String>('details:querying'), style: t.secondary, color: c.textMuted),
-                  ],
+                  if (controller.tried && !controller.answered)
+                    Label('No answer', style: t.secondary, color: c.textMuted)
+                  else if (!controller.tried && !controller.answered)
+                    Label(
+                      'Querying...',
+                      key: controller.queryingSlow ? const ValueKey<String>('details:querying') : null,
+                      style: t.secondary,
+                      color: c.textMuted,
+                    )
+                  else
+                    Label('Live', style: t.secondary, color: c.textMuted),
                   SizedBox(width: m.px(10)),
                   // next to Live, not alone in the corner
                   SkinButton(
@@ -1284,13 +1495,17 @@ class _BodyState extends State<DetailsBody> {
     ], minWidth: 150);
   }
 
-  /// 06 S12: Connect, Copy IP address and Favorite at the foot of the info column; [starOnly] is the short form of 06 S12a.
-  Widget quickActions(ListRow r, RehlswMetrics m, {required bool starOnly}) {
+  /// 06 S12: Connect, Copy IP address and Favorite at the foot of the info column.
+  /// Compact fallbacks shorten Favorite to a star and Copy IP address to Copy IP or Copy so buttons never clip.
+  Widget quickActions(ListRow r, RehlswMetrics m, {required bool starOnly, bool shortCopy = false, bool copyWordOnly = false}) {
     final model = widget.controller.model;
     final isWardogs = model.isWardogsRow(r);
     final direct = hasDirectEndpoint(r);
     final copyTarget = direct || r.rec.invite.isNotEmpty ? r.address : '';
-    final copyLabel = isWardogs ? 'Copy join code' : (direct ? 'Copy IP address' : 'Copy address');
+    final fullCopyLabel = isWardogs ? 'Copy join code' : (direct ? 'Copy IP address' : 'Copy address');
+    final copyLabel = copyWordOnly
+        ? 'Copy'
+        : (shortCopy ? (direct && !isWardogs ? 'Copy IP' : 'Copy') : fullCopyLabel);
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: <Widget>[
@@ -1306,6 +1521,7 @@ class _BodyState extends State<DetailsBody> {
         SkinButton(
           key: const ValueKey<String>('details:copy'),
           label: copyLabel,
+          tip: copyLabel == fullCopyLabel ? null : fullCopyLabel,
           height: 22,
           onTap: copyTarget.isEmpty
               ? null
@@ -1395,7 +1611,7 @@ class _BodyState extends State<DetailsBody> {
     if (f.map.isNotEmpty) {
       rows.add(('Map', value(detailMapName(f.game, f.map))));
     }
-    for (final k in const ['Limits', 'Version', 'Clients', 'AddOns', 'Mutators', 'Anticheat']) {
+    for (final k in const ['Limits', 'Anticheat', 'Version', 'Clients', 'AddOns', 'Mutators']) {
       final v = detail(k) ?? (k == 'Version' ? detail('Server version') : null);
       if (v != null && v.isNotEmpty) {
         if (k == 'Version' || k == 'AddOns') {
@@ -1430,7 +1646,7 @@ class _BodyState extends State<DetailsBody> {
     final players = live?.players ?? const <PlayerInfo>[];
     final activeRcon = _activeRconFor(r);
     final useRconPlayers = players.isEmpty && activeRcon != null && activeRcon.players.isNotEmpty;
-    final cells = playerCells(family, players, times: controller.times);
+    final cells = playerCells(family, players, times: controller.times, gameKey: d?.key ?? f.gameKey);
     final withTime = ownPlayTime(family);
     final withPing = pingColumn(family, players);
     // 06 S8: Team and Deaths only when the server sends them, the team line over the table
@@ -1458,16 +1674,19 @@ class _BodyState extends State<DetailsBody> {
     final cvars = cvarRows(family, rawRules);
     final metaRows = _metaCvarRows(r, live, cvars);
     final showMeta = cvars.isNotEmpty && metaRows.isNotEmpty;
-    final totalCvarCount = cvars.length + (showMeta ? metaRows.length : 0);
     final metaNames = <String>{for (final mr in metaRows) mr.$1};
     // a page asked no server for its cvars: no count of them there
-    final cvarsSub = totalCvarCount > 0
-        ? '$totalCvarCount'
+    final cvarsSub = cvars.isNotEmpty
+        ? '${cvars.length}'
         : (controller.tried && controller.answered && (controller.queries || wardogs) ? '0' : '');
+    final caretCodes = usesCaretColorCodes(d);
+    final cvarColorCodes = family == 'q3' || family == 'd3' || family == 'qw';
+    final withScore = !rosterOnlyPlayers(d);
     final withPingLine = !controller.unpinged(r);
     final noPlayerProto = !useRconPlayers && players.isEmpty && (family.isEmpty || !hasDirectEndpoint(r));
     final serverOffline = !r.online || (controller.tried && !controller.answered);
     final waitingFirstQuery = !controller.tried && controller.queries && controller.misses == 0 && !r.online && withPingLine;
+    final shownHumans = f.bots == 0 && cells.length > r.humans ? cells.length : r.humans;
     final playersHead = useRconPlayers
         ? '${activeRcon.players.length} (RCON)'
         : serverOffline
@@ -1476,7 +1695,7 @@ class _BodyState extends State<DetailsBody> {
             if (r.asked)
               f.bots > 0
                   ? tr('${r.humans} + ${counted(f.bots, 'bot')}')
-                  : '${r.humans}',
+                  : '$shownHumans',
             if (connecting.isNotEmpty) tr(connecting.replaceAll(RegExp(r' (are|is) connecting'), ' connecting')),
           ].join(', ');
     final gameKey = d?.key ?? '';
@@ -1487,7 +1706,7 @@ class _BodyState extends State<DetailsBody> {
           counts[p.team] = (counts[p.team] ?? 0) + 1;
         }
       }
-      if (counts.isEmpty) {
+      if (counts.length < 2) {
         return null;
       }
       final hasFlag = counts.keys.any((name) => bf2TeamFlagCode(gameKey, name).isNotEmpty);
@@ -1600,9 +1819,14 @@ class _BodyState extends State<DetailsBody> {
                 : noPlayerProto
                 ? <BandColumn>[BandColumn('Name', lx(140), fill: true)]
                 : <BandColumn>[
-                    BandColumn('Name', lx(140), fitMax: lx(240)),
+                    BandColumn(
+                      'Name',
+                      lx(140),
+                      fitMax: lx(240),
+                      fill: !withScore && !withTeam && !withDeaths && !withTime && !withPing,
+                    ),
                     if (withTeam) BandColumn('Team', lx(54)),
-                    BandColumn('Score', lx(52), right: true, sorted: true),
+                    if (withScore) BandColumn('Score', lx(52), right: true, sorted: true),
                     if (withDeaths) BandColumn('Deaths', lx(50), right: true),
                     if (withTime) BandColumn('Time', lx(68), right: true, tip: timeTip),
                     if (withPing) BandColumn('Ping', lx(44), right: true),
@@ -1610,14 +1834,14 @@ class _BodyState extends State<DetailsBody> {
             rows: useRconPlayers
                 ? <List<(String, bool, bool)>>[
                     for (final rp in activeRcon.players)
-                      <(String, bool, bool)>[(rp.name, false, true), (rp.id, false, false), (rp.ping, false, false)],
+                      <(String, bool, bool)>[(rp.name, false, caretCodes), (rp.id, false, false), (rp.ping, false, false)],
                   ]
                 : <List<(String, bool, bool)>>[
                     for (final p in cells)
                       <(String, bool, bool)>[
-                        (p.name, p.unnamed, !p.unnamed),
+                        (p.name, p.unnamed, !p.unnamed && caretCodes),
                         if (withTeam) (p.team, false, false),
-                        (p.score, false, false),
+                        if (withScore) (p.score, false, false),
                         if (withDeaths) (p.deaths, false, false),
                         if (withTime) (p.time, p.estimated, false),
                         if (withPing) (p.ping, false, false),
@@ -1638,11 +1862,15 @@ class _BodyState extends State<DetailsBody> {
               BandColumn('Value', lx(60), fitMax: lx(360), fill: true),
             ],
             rows: <List<(String, bool, bool)>>[
-              for (final cv in cvars) <(String, bool, bool)>[(cv[1], false, false), (cv[2], false, cv[1].toLowerCase().endsWith('hostname'))],
+              for (final cv in cvars)
+                <(String, bool, bool)>[
+                  (cv[1], false, false),
+                  (cv[2], false, cvarColorCodes || (caretCodes && cv[1].toLowerCase().endsWith('hostname'))),
+                ],
               if (showMeta)
                 for (final mr in metaRows) <(String, bool, bool)>[(mr.$1, true, false), (mr.$2, true, false)],
             ],
-            hint: totalCvarCount == 0 ? controller.cvarsHint() : null,
+            hint: cvars.isEmpty ? controller.cvarsHint() : null,
             copyRow: cvarRowText,
             extraRowMenu: activeRcon == null
                 ? null
@@ -1690,7 +1918,7 @@ class _BodyState extends State<DetailsBody> {
                           children: <Widget>[
                             SizedBox(
                               height: lx(24),
-                              child: BandTitle(name: r.row.name),
+                              child: BandTitle(name: r.row.name, caretCodes: caretCodes),
                             ),
                             if (withPingLine) ...<Widget>[
                               BandGraph(pings: displayPings, width: compactGraphW, height: m.heightPingGraphBand),
@@ -1763,7 +1991,12 @@ class _BodyState extends State<DetailsBody> {
                     child: FitFirst(
                       key: ValueKey<Object>((controller.model.isWardogsRow(r), hasDirectEndpoint(r), Lang.changes.value)),
                       wide: quickActions(r, m, starOnly: false),
-                      narrow: quickActions(r, m, starOnly: true),
+                      narrow: _FitNarrowActions(
+                        maxWidth: math.max(0.0, infoW - m.px(18)),
+                        first: quickActions(r, m, starOnly: true),
+                        second: quickActions(r, m, starOnly: true, shortCopy: true),
+                        third: quickActions(r, m, starOnly: true, copyWordOnly: true),
+                      ),
                     ),
                   ),
                 ),
@@ -1941,8 +2174,11 @@ class _BodyState extends State<DetailsBody> {
         final mapInfo = wantMapSlot && cols.mapPreview > 2 && isL4d2GameName(previewGame) ? l4d2MapInfo(f.map) : null;
         final mapInnerW = math.max(0.0, cols.mapPreview - 2);
         final mapWellH = wantMapSlot && cols.mapPreview > 2 ? tableH : 0.0;
-        final infoBottom = widget.onJoin == null ? m.px(4) : m.px(4) + actionsH;
-        final rawInfoH = math.max(0.0, box.maxHeight - m.px(34) - infoBottom);
+        final infoTop = m.px(30);
+        final infoBottom = widget.onJoin == null ? m.px(4) : actionsH;
+        final rawInfoH = math.max(0.0, box.maxHeight - infoTop - infoBottom);
+        final bandGraphH = math.max(28.0, m.heightPingGraphBand - m.px(8));
+        final compactInfoRowH = math.max(m.rowList, m.rowInfo - m.px(2));
         return Stack(
           children: <Widget>[
             if (widget.header != null)
@@ -1950,7 +2186,7 @@ class _BodyState extends State<DetailsBody> {
             // Info column: name link, ping graph, ping line, label and value rows; scrolls when the band is low.
             Positioned(
               left: x0,
-              top: m.px(34),
+              top: infoTop,
               width: cols.info,
               height: rawInfoH,
               child: InfoText(
@@ -1964,17 +2200,17 @@ class _BodyState extends State<DetailsBody> {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: <Widget>[
                         SizedBox(
-                          height: lx(26),
+                          height: lx(22),
                           child: Container(
                             alignment: Alignment.topLeft,
                             padding: EdgeInsets.only(top: m.px(1)),
                             // 06 S0: title style, no underline, one line with "...", the full name as tooltip
-                            child: BandTitle(name: r.row.name),
+                            child: BandTitle(name: r.row.name, caretCodes: caretCodes),
                           ),
                         ),
                         if (withPingLine) ...<Widget>[
                           // S10: 3 px pitch, one bar a second, at most 360 px, left aligned under the name
-                          BandGraph(pings: displayPings, width: graphW, height: m.heightPingGraphBand),
+                          BandGraph(pings: displayPings, width: graphW, height: bandGraphH),
                           SizedBox(height: lx(4)),
                           ConstrainedBox(
                             constraints: BoxConstraints(minHeight: m.rowInfo),
@@ -1995,11 +2231,11 @@ class _BodyState extends State<DetailsBody> {
                               ],
                             ),
                           ),
-                          SizedBox(height: lx(9)),
+                          SizedBox(height: lx(4)),
                         ],
                         for (final (k, v) in rows)
                           ConstrainedBox(
-                            constraints: BoxConstraints(minHeight: m.rowInfo),
+                            constraints: BoxConstraints(minHeight: compactInfoRowH),
                             child: Row(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: <Widget>[
@@ -2053,12 +2289,17 @@ class _BodyState extends State<DetailsBody> {
                 width: cols.info,
                 bottom: m.px(8),
                 height: m.px(22),
-                // 06 S12a: where the names do not fit, Favorite shows its star only (its name as the tip)
+                // 06 S12a: where the names do not fit, fall back to star-only Favorite and shorter Copy IP labels
                 child: FitFirst(
                   // another name on the copy button measures again
                   key: ValueKey<Object>((controller.model.isWardogsRow(r), hasDirectEndpoint(r), Lang.changes.value)),
                   wide: quickActions(r, m, starOnly: false),
-                  narrow: quickActions(r, m, starOnly: true),
+                  narrow: _FitNarrowActions(
+                    maxWidth: cols.info,
+                    first: quickActions(r, m, starOnly: true),
+                    second: quickActions(r, m, starOnly: true, shortCopy: true),
+                    third: quickActions(r, m, starOnly: true, copyWordOnly: true),
+                  ),
                 ),
               ),
             if (showP && cols.players > 2 * BandWell.insetOf(context)) ...<Widget>[
@@ -2090,9 +2331,14 @@ class _BodyState extends State<DetailsBody> {
                       : noPlayerProto
                       ? <BandColumn>[BandColumn('Name', lx(160), fill: true)]
                       : <BandColumn>[
-                          BandColumn('Name', lx(160), fitMax: lx(260)),
+                          BandColumn(
+                            'Name',
+                            lx(160),
+                            fitMax: lx(260),
+                            fill: !withScore && !withTeam && !withDeaths && !withTime && !withPing,
+                          ),
                           if (withTeam) BandColumn('Team', lx(58)),
-                          BandColumn('Score', lx(56), right: true, sorted: true),
+                          if (withScore) BandColumn('Score', lx(56), right: true, sorted: true),
                           if (withDeaths) BandColumn('Deaths', lx(54), right: true),
                           if (withTime) BandColumn('Time', lx(74), right: true, tip: timeTip),
                           if (withPing) BandColumn('Ping', lx(46), right: true),
@@ -2101,7 +2347,7 @@ class _BodyState extends State<DetailsBody> {
                       ? <List<(String, bool, bool)>>[
                           for (final rp in activeRcon.players)
                             <(String, bool, bool)>[
-                              (rp.name, false, true),
+                              (rp.name, false, caretCodes),
                               (rp.id, false, false),
                               (rp.ping, false, false),
                             ],
@@ -2109,9 +2355,9 @@ class _BodyState extends State<DetailsBody> {
                       : <List<(String, bool, bool)>>[
                           for (final p in cells)
                             <(String, bool, bool)>[
-                              (p.name, p.unnamed, !p.unnamed),
+                              (p.name, p.unnamed, !p.unnamed && caretCodes),
                               if (withTeam) (p.team, false, false),
-                              (p.score, false, false),
+                              if (withScore) (p.score, false, false),
                               if (withDeaths) (p.deaths, false, false),
                               if (withTime) (p.time, p.estimated, false),
                               if (withPing) (p.ping, false, false),
@@ -2145,13 +2391,17 @@ class _BodyState extends State<DetailsBody> {
                     BandColumn('Value', lx(60), fitMax: lx(420), fill: true),
                   ],
                   rows: <List<(String, bool, bool)>>[
-                    // the server name keeps its colours (design: Q3 red)
-                    for (final cv in cvars) <(String, bool, bool)>[(cv[1], false, false), (cv[2], false, cv[1].toLowerCase().endsWith('hostname'))],
+                    // Q3/D3/QW cvar values and caret-coded hostnames keep their colours (design: Q3 red)
+                    for (final cv in cvars)
+                      <(String, bool, bool)>[
+                        (cv[1], false, false),
+                        (cv[2], false, cvarColorCodes || (caretCodes && cv[1].toLowerCase().endsWith('hostname'))),
+                      ],
                     if (showMeta)
                       for (final mr in metaRows) <(String, bool, bool)>[(mr.$1, true, false), (mr.$2, true, false)],
                   ],
                   // S9: one centred dim line in the band
-                  hint: totalCvarCount == 0 ? controller.cvarsHint() : null,
+                  hint: cvars.isEmpty ? controller.cvarsHint() : null,
                   copyRow: cvarRowText,
                   extraRowMenu: activeRcon == null
                       ? null
@@ -2593,26 +2843,45 @@ class BandTableState extends State<BandTable> {
   /// 06 S8: every column keeps its own width (dragged, kept, or its start width; a fitting column grows to
   /// its longest text up to its cap); extra width stays empty after the last column. Only when the columns do not fit the
   /// last one ends flush before the scroll lane ([reserve], 05 L34) and the fitting column gives way.
-  List<(int, BandColumn, double)> _layout(double w, TextStyle body, double pad, double reserve) {
+  List<(int, BandColumn, double)> _layout(
+    double w,
+    TextStyle body,
+    TextStyle headBold,
+    TextStyle? headKitStyle,
+    double pad,
+    double edge,
+    double sortPad,
+    double reserve,
+  ) {
     final shown = <(int, BandColumn)>[
       for (var i = 0; i < widget.columns.length; i++)
         if (i == 0 || !widget.ui.hiddenTableColumns.contains(_key(widget.columns[i].title))) (i, widget.columns[i]),
     ];
+    final lastPad = reserve > 0 ? math.max(edge, pad) : edge;
     final widths = <double>[];
-    for (final (i, col) in shown) {
+    for (var idx = 0; idx < shown.length; idx++) {
+      final (i, col) = shown[idx];
       final kept = _drag[col.title] ?? widget.ui.tableColumns[_key(col.title)];
       if (kept != null) {
         widths.add(kept);
-      } else if (col.fitMax != null) {
+        continue;
+      }
+      final sorted = _isSorted(i);
+      final hStyle = headKitStyle ?? (sorted ? headBold : body);
+      final pl = idx == 0 ? edge : pad;
+      final pr = sorted ? sortPad : (idx == shown.length - 1 ? lastPad : pad);
+      final headMin = (_textWidth(tr(col.title), hStyle) + pl + pr + 1).ceilToDouble();
+      if (col.fitMax != null) {
         var longest = 0.0;
         for (final r in _rows.take(300)) {
           if (i < r.length) {
             longest = math.max(longest, _textWidth(Q3Text.plain(r[i].$1), body));
           }
         }
-        widths.add((longest + 2 * pad).ceilToDouble().clamp(col.width, math.max(col.width, col.fitMax!)));
+        final minW = math.max(col.width, headMin);
+        widths.add((longest + 2 * pad).ceilToDouble().clamp(minW, math.max(minW, col.fitMax!)));
       } else {
-        widths.add(col.width);
+        widths.add(math.max(col.width, headMin));
       }
     }
     // too wide: the fitting column (names, values; they end with an ellipsis) gives way down to 40 px; what is still too
@@ -2685,8 +2954,21 @@ class BandTableState extends State<BandTable> {
         final rowH = m.rowList;
         // the fitting column gives way to the width left of a row lane first
         final l0 = scrollLaneOf(context);
+        final kit = c.kit;
+        final headKit = kit?.pick('ListHeader', const <String, String>{'State': 'Rest'})?.text(c, 'Label');
+        final headKitStyle = headKit != null ? kitTextStyle(context, headKit, t.list) : null;
+        final edge = kit != null ? BandWell.inset : 0.0;
         final rowsFit = math.max(0, ((box.maxHeight - m.rowHeader) / rowH).floor());
-        final cols = _layout(w, t.list, m.spaceCellPad, _rows.length > rowsFit ? l0 : 0);
+        final cols = _layout(
+          w,
+          t.list,
+          t.listBold,
+          headKitStyle,
+          m.spaceCellPad,
+          edge,
+          m.px(20),
+          _rows.length > rowsFit ? l0 : 0,
+        );
         final total = cols.fold<double>(0, (a, b) => a + b.$3);
         // 05 L34 / L25: each bar has its own lane while its side overflows: rows at the right, columns at the bottom
         var hLane = total > w ? l0 : 0.0;
@@ -2705,19 +2987,15 @@ class BandTableState extends State<BandTable> {
         _first = _first.clamp(0, maxFirst);
         _fit = fit;
         final count = math.min(fit, _rows.length - _first);
-        // a kit skin: the header cells are ListHeader parts with their label style (13 S87)
-        final kit = c.kit;
-        final headKit = kit?.pick('ListHeader', const <String, String>{'State': 'Rest'})?.text(c, 'Label');
         Widget cell(int k, String s, bool head, {bool dim = false, bool bold = false, bool codes = false, bool sel = false}) {
           final rc = sel && strongSelection(c) ? onStrongSelection(c) : c;
           final col = cols[k].$2;
           final first = k == 0, last = k == cols.length - 1;
-          final style = head ? (headKit != null ? kitTextStyle(context, headKit, t.list) : (bold ? t.listBold : t.list)) : t.list;
+          final style = head ? (headKitStyle ?? (bold ? t.listBold : t.list)) : t.list;
           final color = head
-              ? (headKit != null ? (style.color ?? rc.text) : (bold ? rc.text : rc.textSecondary))
+              ? (headKitStyle != null ? (style.color ?? rc.text) : (bold ? rc.text : rc.textSecondary))
               : (dim ? rc.textMuted : (first ? rc.text : rc.textSecondary));
           // a kit skin: the well's room moves into the first and last cells (BandWell.insetOf)
-          final edge = kit != null ? BandWell.inset : 0.0;
           final lastPad = lane > 0 ? math.max(edge, m.spaceCellPad) : edge;
           final pl = first ? edge : m.spaceCellPad;
           final pr = last ? (_isSorted(cols[k].$1) && head ? m.px(20) : lastPad) : (_isSorted(cols[k].$1) && head ? m.px(20) : m.spaceCellPad);
@@ -3045,7 +3323,11 @@ class BandGraph extends StatelessWidget {
         key: const ValueKey<String>('latency-graph'),
         width: width,
         height: height,
-        decoration: BoxDecoration(color: c.input, borderRadius: BorderRadius.circular(4)),
+        decoration: BoxDecoration(
+          color: c.input,
+          borderRadius: BorderRadius.circular(4),
+          border: Border.all(color: c.inputBorder),
+        ),
         child: CustomPaint(painter: BandGraphPainter(last, slots, c.pingGood, c.pingMedium, c.pingBad, c.raised)),
       ),
     );
@@ -3067,6 +3349,7 @@ class BandGraphPainter extends CustomPainter {
     final goodPaint = Paint()..color = good;
     final medPaint = Paint()..color = medium;
     final badPaint = Paint()..color = bad;
+    final scaleTop = bandGraphScale(pings);
     for (var k = 0; k < slots; k++) {
       final bx = size.width - 3 - (slots - k) * 3 + 1;
       final si = k - (slots - pings.length);
@@ -3080,7 +3363,7 @@ class BandGraphPainter extends CustomPainter {
         continue;
       }
       final ms = pings[si];
-      final bh = bandGraphBar(ms, foot - top);
+      final bh = bandGraphBar(ms, foot - top, top: scaleTop);
       final paint = switch (latencyColour(ms)) {
         'green' => goodPaint,
         'amber' => medPaint,
@@ -3120,10 +3403,13 @@ class InfoText extends StatefulWidget {
   /// When this changes (e.g. another server is selected), clears any active selection and closes an open menu.
   final Object? resetToken;
 
-  static int? _claimed;
+  static (int, Duration)? _claimed;
 
   /// A part inside takes this right click for its own menu (a players or cvars table): the text menu stays shut.
-  static void claim(PointerDownEvent e) => _claimed = e.pointer;
+  static void claim(PointerDownEvent e) => _claimed = (e.pointer, e.timeStamp);
+
+  /// True when [e] matches the exact pointer event claimed by a nested menu.
+  static bool isClaimed(PointerDownEvent e) => _claimed == (e.pointer, e.timeStamp);
 
   @override
   State<InfoText> createState() => InfoTextState();
@@ -3209,7 +3495,7 @@ class InfoTextState extends State<InfoText> {
     final c = RehlswTheme.of(context);
     return Listener(
       onPointerDown: (e) {
-        if (e.buttons == kSecondaryMouseButton && InfoText._claimed != e.pointer) {
+        if (e.buttons == kSecondaryMouseButton && !InfoText.isClaimed(e)) {
           openMenu(e.position);
         }
       },
@@ -3270,16 +3556,17 @@ const String bandNoCvars = 'This server sends no cvars.';
 
 /// The band title (06 S0): 13 bold in the text colour, no underline; one line with "..."; the full name as tooltip.
 class BandTitle extends StatelessWidget {
-  const BandTitle({super.key, required this.name});
+  const BandTitle({super.key, required this.name, this.caretCodes = true});
 
   final String name;
+  final bool caretCodes;
 
   @override
   Widget build(BuildContext context) {
     final c = RehlswTheme.of(context);
     final t = RehlswTheme.textOf(context);
     return HoverTip(
-      message: () => Q3Text.plain(name).trim(),
+      message: () => (caretCodes ? Q3Text.plain(name) : name).trim(),
       raw: true,
       child: ServerName(
         name,
@@ -3288,6 +3575,7 @@ class BandTitle extends StatelessWidget {
         color: c.text,
         red: c.q3red,
         ellipsis: true,
+        caretCodes: caretCodes,
       ),
     );
   }
@@ -3325,5 +3613,94 @@ class BandWell extends StatelessWidget {
         ),
       ),
     );
+  }
+}
+
+/// Multi-step fallback inside [FitFirst.narrow]: tries [first], then [second], then [third] against [maxWidth].
+class _FitNarrowActions extends StatefulWidget {
+  const _FitNarrowActions({required this.maxWidth, required this.first, required this.second, required this.third});
+
+  final double maxWidth;
+  final Widget first;
+  final Widget second;
+  final Widget third;
+
+  @override
+  State<_FitNarrowActions> createState() => _FitNarrowActionsState();
+}
+
+class _FitNarrowActionsState extends State<_FitNarrowActions> {
+  double? _w1;
+  double? _w2;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _w1 = null;
+    _w2 = null;
+  }
+
+  void _noteW1(double w, double room) {
+    if (_w1 == w) return;
+    _w1 = w;
+    if (w > room) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) setState(() {});
+      });
+    }
+  }
+
+  void _noteW2(double w, double room) {
+    if (_w2 == w) return;
+    _w2 = w;
+    if (w > room) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) setState(() {});
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    RehlswTheme.metricsOf(context);
+    final room = widget.maxWidth;
+    if (_w1 != null && _w1! > room) {
+      if (_w2 != null && _w2! > room) {
+        return _MeasureActionWidth(onWidth: (_) {}, child: widget.third);
+      }
+      return _MeasureActionWidth(onWidth: (w) => _noteW2(w, room), child: widget.second);
+    }
+    return _MeasureActionWidth(onWidth: (w) => _noteW1(w, room), child: widget.first);
+  }
+}
+
+class _MeasureActionWidth extends SingleChildRenderObjectWidget {
+  const _MeasureActionWidth({required this.onWidth, super.child});
+
+  final void Function(double width) onWidth;
+
+  @override
+  RenderObject createRenderObject(BuildContext context) => _RenderActionWidth(onWidth);
+
+  @override
+  void updateRenderObject(BuildContext context, _RenderActionWidth renderObject) => renderObject.onWidth = onWidth;
+}
+
+class _RenderActionWidth extends RenderProxyBox {
+  _RenderActionWidth(this.onWidth);
+
+  void Function(double width) onWidth;
+
+  @override
+  void performLayout() {
+    final c = child!;
+    c.layout(BoxConstraints(maxHeight: constraints.maxHeight), parentUsesSize: true);
+    onWidth(c.size.width);
+    size = constraints.constrain(c.size);
+  }
+
+  @override
+  void paint(PaintingContext context, Offset offset) {
+    context.pushClipRect(needsCompositing, offset, Offset.zero & size, (pc, o) => pc.paintChild(child!, o));
   }
 }

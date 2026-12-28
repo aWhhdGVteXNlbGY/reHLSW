@@ -364,3 +364,46 @@ String _single(List<int> b, List<int> highTable) {
   }
   return out.toString();
 }
+
+/// Maps QuakeWorld / Quake 2 `conchars` bytes to readable ASCII before [TextSafe.clean] drops 0x80..0x9F.
+/// Leaves strings untouched when they already contain non-Latin-1 code points (decoded UTF-8 or CJK).
+String decodeQuakeCharset(String s) {
+  if (s.isEmpty) return s;
+  var needsMap = false;
+  for (var i = 0; i < s.length; i++) {
+    final c = s.codeUnitAt(i);
+    if (c > 0xFF) return s;
+    if (c >= 0x80 || (c >= 0x05 && c <= 0x1F && c != 0x09 && c != 0x0A)) {
+      needsMap = true;
+    }
+  }
+  if (!needsMap) return s;
+  final out = StringBuffer();
+  for (var i = 0; i < s.length; i++) {
+    final b = s.codeUnitAt(i);
+    if (b >= 0xA0 && b <= 0xFE) {
+      out.writeCharCode(b & 0x7F);
+    } else if (b == 0xFF) {
+      out.writeCharCode(0x20);
+    } else if (b == 0x10 || b == 0x90) {
+      out.writeCharCode(0x5B); // [
+    } else if (b == 0x11 || b == 0x91) {
+      out.writeCharCode(0x5D); // ]
+    } else if ((b >= 0x12 && b <= 0x1B) || (b >= 0x92 && b <= 0x9B)) {
+      out.writeCharCode(0x30 + ((b & 0x7F) - 0x12)); // 0..9
+    } else if (b == 0x05 || b == 0x85 || b == 0x0E || b == 0x0F || b == 0x8E || b == 0x8F || b == 0x1C || b == 0x9C) {
+      out.writeCharCode(0x2E); // .
+    } else if (b == 0x8D || (b == 0x0D && i + 1 < s.length)) {
+      out.writeCharCode(0x3E); // >
+    } else if (b == 0x1D || b == 0x9D) {
+      out.writeCharCode(0x3C); // <
+    } else if (b == 0x1E || b == 0x9E) {
+      out.writeCharCode(0x3D); // =
+    } else if (b == 0x1F || b == 0x9F) {
+      out.writeCharCode(0x3E); // >
+    } else {
+      out.writeCharCode(b);
+    }
+  }
+  return out.toString();
+}

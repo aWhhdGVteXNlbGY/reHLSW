@@ -134,7 +134,7 @@
    "players": 0,
    "max": 9,
    "password": true,
-   "mode": "DeathMatchPlus",
+   "mode": "Deathmatch",
    "version": "469"
   },
   "live": {
@@ -145,7 +145,7 @@
   },
   "lines": [
    "Limits: 30 frags",
-   "Mode: DeathMatchPlus"
+   "Mode: Deathmatch"
   ],
   "rules": {
    "minplayers": "3",

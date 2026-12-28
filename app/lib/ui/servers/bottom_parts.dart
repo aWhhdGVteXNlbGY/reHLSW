@@ -216,10 +216,10 @@ class FilterBand extends StatefulWidget {
   final double height;
 
   /// The band's width below which the two cards stand under each other (design px): compact side-by-side cards fit down
-  /// to 760 design px on desktop; narrower widths or larger text steps stack (13 S34, S53d).
-  static const double stackBelow = 760;
+  /// to 780 design px on desktop, and narrower widths or larger text steps stack (13 S34, S53d).
+  static const double stackBelow = 780;
 
-  /// Compact web/tablet threshold so 760..800px tablet layouts stack cleanly without clipping.
+  /// Compact web/tablet threshold so 780..820px tablet layouts stack cleanly without clipping.
   static const double compactStackBelow = 820;
 
   /// 13 S34, S53d: the band's height at [width]: the design height, or with a second row of cards where they do not
@@ -248,6 +248,16 @@ class _FilterBandState extends State<FilterBand> {
     _typing.flush();
     _typing.dispose();
     super.dispose();
+  }
+
+  double _measureText(BuildContext context, String text, TextStyle style) {
+    final p = TextPainter(
+      text: TextSpan(text: text, style: style),
+      textDirection: Directionality.of(context),
+      textScaler: MediaQuery.textScalerOf(context),
+      maxLines: 1,
+    )..layout();
+    return p.width.ceilToDouble();
   }
 
   @override
@@ -302,34 +312,138 @@ class _FilterBandState extends State<FilterBand> {
           ),
           Positioned(
             left: m.px(8),
-            right: m.px(8),
+            right: 0,
             top: m.px(30),
             bottom: 0,
-            // Cards keep their natural size side by side; compact widths fit the 1000 px window; narrower widths or
-            // larger text steps stack and wrap cleanly so no control overlaps or is clipped (13 S34, S53d).
+            // Cards keep their natural size side by side. Compact and tight widths keep 2 checkbox columns and Reset
+            // unclipped down to stackBelow, and narrower widths stack cleanly (13 S34, S53d).
             child: LayoutBuilder(
               builder: (context, box) {
+                final innerW = math.max(0.0, box.maxWidth - m.px(8));
                 final isCompactWeb = WebLayoutScope.maybeOf(context)?.isCompact == true;
                 final stackAt = isCompactWeb ? FilterBand.compactStackBelow : FilterBand.stackBelow;
-                final stacked = widget.mayStack && box.maxWidth < m.px(stackAt) - m.px(16);
-                // Favorites, History and Lan hold the longer box Scan only installed games: the compact fields come
-                // sooner there, so both columns of boxes and Reset stay in sight at the 1200 px window (05 L2, L24f).
+                final stacked = widget.mayStack && innerW < m.px(stackAt) - m.px(16);
+                final showGeoRegion = md.geoRegionFilterAvailable;
+                final byCountry = md.geoCountryFilterActive;
+                final geoLabel = byCountry ? 'Country' : 'Region';
+                const nameLabels = <String>['Name', 'Map'];
+                const latLabels = <String>['Latency', 'Version'];
+                final modeLabels = showGeoRegion ? <String>['Mode', geoLabel] : const <String>['Mode'];
+                const col1Labels = <String>['Server not full', 'Has users playing', 'Is not password protected'];
+                final col2Labels = md.isWardogsGame
+                    ? const <(String, bool)>[('Limited Gear', true), ('Infantry Only', true), ('Hardcore', true)]
+                    : <(String, bool)>[
+                        if (hostHasGames && md.tab != ServersTab.internet) ('Scan only installed games', false),
+                        ('Hide unresponsive', false),
+                        if (md.tab == ServersTab.internet) ('Hide fake servers', false),
+                        if (md.l4d2OfficialFilterAvailable) ('Official Valve servers', false) else ('No bots', false),
+                      ];
+
+                // Measure label widths when side by side so localized text, Official Valve servers, and
+                // Scan only installed games keep both checkbox columns and Reset on one row without wrapping.
+                double textW(String s, {bool raw = false}) => _measureText(context, raw ? s : tr(s), t.body);
+                double labelBoxW(List<String> items, double minDesignW) {
+                  var w = m.px(minDesignW);
+                  for (final s in items) {
+                    w = math.max(w, textW(s));
+                  }
+                  return w;
+                }
+
+                // Favorites, History and Lan hold Scan only installed games: compact fields come sooner there so both
+                // columns of boxes and Reset stay in sight (05 L2, L24f).
                 final compactBelow = (md.isWardogsGame || md.isL4d2Game)
                     ? 1080.0
                     : (md.tab != ServersTab.internet ? 980.0 : 900.0);
-                final compact = !stacked && box.maxWidth < m.px(compactBelow) - m.px(16);
-                final wrapChecks = stacked && box.maxWidth < m.px(440);
-                final nameW = compact ? 95.0 : 150.0;
-                final latW = compact ? 74.0 : 90.0;
-                final modeW = compact ? 74.0 : 92.0;
-                final lblGap = m.px(compact ? 5 : 7);
-                final g1 = m.px(compact ? 10 : 30);
-                final g2 = m.px(compact ? 10 : 17);
+                var compact = false;
+                var tight = false;
+                var nameW = 150.0;
+                var latW = 90.0;
+                var modeW = 92.0;
+
+                if (!stacked) {
+                  final nameLblW = labelBoxW(nameLabels, 31);
+                  final latLblW = labelBoxW(latLabels, 41);
+                  final modeLblW = labelBoxW(modeLabels, 36);
+                  final checkPrefix = m.heightCheck + m.spaceCheckGap;
+                  var col1Natural = 0.0;
+                  for (final s in col1Labels) {
+                    col1Natural = math.max(col1Natural, textW(s) + checkPrefix);
+                  }
+                  var col2Natural = 0.0;
+                  for (final (s, raw) in col2Labels) {
+                    col2Natural = math.max(col2Natural, textW(s, raw: raw) + checkPrefix);
+                  }
+                  final resetNatural = textW('Reset') + 2 * m.spaceButtonPadSmall + 2;
+                  final fullFieldW = m.px(18) +
+                      nameLblW +
+                      m.px(7) +
+                      m.px(150) +
+                      m.px(30) +
+                      latLblW +
+                      m.px(7) +
+                      m.px(90) +
+                      m.px(17) +
+                      modeLblW +
+                      m.px(7) +
+                      m.px(92);
+                  final fullCheckW = m.px(18) + math.max(m.px(168), col1Natural) + m.px(12) + col2Natural + m.px(4) + resetNatural + 4;
+                  final fullFits = fullFieldW + m.px(8) + fullCheckW <= innerW;
+                  compact = !fullFits || innerW < m.px(compactBelow) - m.px(16);
+                  if (compact) {
+                    nameW = 95.0;
+                    latW = 74.0;
+                    modeW = 74.0;
+                    final compactFieldW = m.px(14) +
+                        nameLblW +
+                        m.px(5) +
+                        m.px(95) +
+                        m.px(10) +
+                        latLblW +
+                        m.px(5) +
+                        m.px(74) +
+                        m.px(10) +
+                        modeLblW +
+                        m.px(5) +
+                        m.px(74);
+                    final compactCheckW = m.px(14) + col1Natural + m.px(8) + col2Natural + m.px(4) + resetNatural + 4;
+                    if (compactFieldW + m.px(6) + compactCheckW > innerW) {
+                      tight = true;
+                      final tightCheckW = m.px(12) + col1Natural + m.px(6) + col2Natural + m.px(4) + resetNatural + 4;
+                      final tightOverhead = m.px(12) + nameLblW + latLblW + modeLblW + 3 * m.px(4) + 2 * m.px(6);
+                      final availFields = innerW - m.px(5) - tightCheckW - tightOverhead;
+                      final stdFields = m.px(95) + m.px(74) + m.px(74);
+                      final deficitPx = math.max(0.0, stdFields - availFields);
+                      final scale = math.max(1.0, m.px(100) / 100.0);
+                      final deficit = deficitPx / scale;
+                      final cutName0 = math.min(23.0, deficit * 0.45);
+                      final rem = math.max(0.0, deficit - cutName0);
+                      final cutLat = math.min(16.0, rem * 0.5);
+                      final cutMode = math.min(16.0, math.max(0.0, rem - cutLat));
+                      final rem2 = math.max(0.0, deficit - cutName0 - cutLat - cutMode);
+                      final cutName = math.min(23.0, cutName0 + rem2);
+                      nameW = (95.0 - cutName).floorToDouble();
+                      latW = (74.0 - cutLat).floorToDouble();
+                      modeW = (74.0 - cutMode).floorToDouble();
+                    }
+                  }
+                }
+
+                final wrapChecks = stacked && innerW < m.px(440);
+                final lblGap = m.px(tight ? 4 : (compact ? 5 : 7));
+                final g1 = m.px(tight ? 6 : (compact ? 10 : 30));
+                final g2 = m.px(tight ? 6 : (compact ? 10 : 17));
+                final fieldPadL = m.px(tight ? 6 : (compact ? 8 : 10));
+                final fieldPadR = m.px(tight ? 6 : (compact ? 6 : 8));
+                final checkPadL = m.px(tight ? 6 : (compact ? 8 : 10));
+                final checkPadR = m.px(tight ? 6 : (compact ? 6 : 8));
+                final wrapGap = m.px(tight ? 6 : (compact ? 8 : 12));
+                final cardGap = m.px(tight ? 5 : (compact ? 6 : 8));
                 final groupName = Row(
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: <Widget>[
-                    labels(<String>['Name', 'Map'], 31),
+                    labels(nameLabels, 31),
                     SizedBox(width: lblGap),
                     fields(<Widget>[
                       SkinField(
@@ -358,7 +472,7 @@ class _FilterBandState extends State<FilterBand> {
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: <Widget>[
-                    labels(<String>['Latency', 'Version'], 41),
+                    labels(latLabels, 41),
                     SizedBox(width: lblGap),
                     fields(<Widget>[
                       HoverTip(
@@ -386,17 +500,11 @@ class _FilterBandState extends State<FilterBand> {
                     ]),
                   ],
                 );
-                final showGeoRegion = md.geoRegionFilterAvailable;
-                final byCountry = md.geoCountryFilterActive;
-                final geoLabel = byCountry ? 'Country' : 'Region';
                 final groupMode = Row(
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: <Widget>[
-                    labels(
-                      showGeoRegion ? <String>['Mode', geoLabel] : const <String>['Mode'],
-                      36,
-                    ),
+                    labels(modeLabels, 36),
                     SizedBox(width: lblGap),
                     fields(<Widget>[
                       ChoiceBox(
@@ -425,7 +533,7 @@ class _FilterBandState extends State<FilterBand> {
                   ],
                 );
                 final Widget fieldCard = cardOf(
-                  EdgeInsets.fromLTRB(m.px(compact ? 8 : 10), m.px(9), m.px(compact ? 6 : 8), m.px(9)),
+                  EdgeInsets.fromLTRB(fieldPadL, m.px(9), fieldPadR, m.px(9)),
                   stacked
                       ? Wrap(
                           spacing: m.px(16),
@@ -488,7 +596,7 @@ class _FilterBandState extends State<FilterBand> {
                   child: SmallButton('Reset', key: const ValueKey<String>('filter:reset'), onTap: md.filtersAtReset ? null : md.resetFilters),
                 );
                 final Widget checkCard = cardOf(
-                  EdgeInsets.fromLTRB(m.px(compact ? 8 : 10), m.px(7), m.px(compact ? 6 : 8), m.px(6)),
+                  EdgeInsets.fromLTRB(checkPadL, m.px(7), checkPadR, m.px(6)),
                   wrapChecks
                       ? Wrap(
                           spacing: m.px(12),
@@ -502,7 +610,7 @@ class _FilterBandState extends State<FilterBand> {
                             Expanded(
                               // the second column goes under the first where both do not fit
                               child: Wrap(
-                                spacing: m.px(compact ? 8 : 12),
+                                spacing: wrapGap,
                                 runSpacing: m.px(2),
                                 children: <Widget>[col1, col2],
                               ),
@@ -513,10 +621,19 @@ class _FilterBandState extends State<FilterBand> {
                         ),
                 );
                 // One group for Tab: a box scrolled out of sight under the band comes after its neighbours, never
-                // between the buttons below the band (13 S56a).
+                // between the buttons below the band (13 S56a). Overlay mode prevents the scrollbar from narrowing
+                // the cards and locking a wrapping layout into 1 column across game switches.
                 Widget scrolled(Widget cards) => FocusTraversalGroup(
                   child: ScrollLane(
-                    builder: (context, ctl) => SingleChildScrollView(controller: ctl, child: cards),
+                    barKey: const ValueKey<String>('scroll:filters'),
+                    overlay: true,
+                    builder: (context, ctl) => SingleChildScrollView(
+                      controller: ctl,
+                      child: Padding(
+                        padding: EdgeInsets.only(right: m.px(8)),
+                        child: cards,
+                      ),
+                    ),
                   ),
                 );
                 if (stacked) {
@@ -532,8 +649,8 @@ class _FilterBandState extends State<FilterBand> {
                     ),
                   );
                 }
-                final fieldCap = box.maxWidth * (compact ? 0.52 : 0.62);
-                final fieldFitsNatural = box.maxWidth >= m.px(compact ? 740 : 900);
+                final fieldCap = innerW * (compact ? 0.52 : 0.62);
+                final fieldFitsNatural = innerW >= m.px(compact ? 740 : 900);
                 return scrolled(
                   Row(
                     crossAxisAlignment: CrossAxisAlignment.start,
@@ -548,7 +665,7 @@ class _FilterBandState extends State<FilterBand> {
                             children: <Widget>[fieldCard],
                           ),
                         ),
-                      SizedBox(width: m.px(compact ? 6 : 8)),
+                      SizedBox(width: cardGap),
                       Expanded(child: checkCard),
                     ],
                   ),
@@ -1295,7 +1412,11 @@ class _TrafficViewState extends State<TrafficView> {
             child: Container(
               width: m.px(56),
               height: m.px(13),
-              decoration: BoxDecoration(color: c.input, borderRadius: BorderRadius.circular(3)),
+              decoration: BoxDecoration(
+                color: c.input,
+                borderRadius: BorderRadius.circular(3),
+                border: Border.all(color: c.inputBorder),
+              ),
               child: CustomPaint(painter: _SparkPainter(values, color, meter.points)),
             ),
           ),
@@ -1353,7 +1474,7 @@ class _SparkPainter extends CustomPainter {
       Paint()
         ..color = color
         ..style = PaintingStyle.stroke
-        ..strokeWidth = 1
+        ..strokeWidth = 1.5
         ..isAntiAlias = true,
     );
   }

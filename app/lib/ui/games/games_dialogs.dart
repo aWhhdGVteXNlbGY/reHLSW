@@ -478,16 +478,22 @@ Future<String?> showOfficialInstall(
   final outside = old == null ? 0.0 : -2.0;
   final room = officialRoom(context);
   final dataExtra = dataSpec == null ? 0.0 : 28.0;
-  final preferred = math.max(520.0 + dataExtra, natural + 48 + dataExtra);
-  final minH = math.min(440.0, math.max(380.0, least));
+  final pureManualOnly = plan.chosen.isEmpty && dataSpec == null;
+  final preferred = pureManualOnly
+      ? math.max(260.0, natural - 78.0)
+      : math.max(520.0 + dataExtra, natural + 48 + dataExtra);
+  final minH = pureManualOnly
+      ? math.min(260.0, math.max(220.0, least - 78.0))
+      : math.min(440.0, math.max(380.0, least));
   final height = room == null ? preferred : math.max(minH, math.min(preferred, room - outside));
-  final minSizeH = math.min(440.0, old == null ? height : height - 2);
+  final minSizeH = math.min(pureManualOnly ? 260.0 : 440.0, old == null ? height : height - 2);
   final r = await showWindowDialog<String>(
     context,
     name: 'official',
     width: 520,
     height: height,
     minSize: Size(480, minSizeH),
+    allowMaximize: false,
     belowTitleBar: true,
     title: plan.title,
     body: (ctx, close) => ListenableBuilder(
@@ -665,6 +671,7 @@ Future<String?> showOfficialInstall(
 
           final ds = dataStatus();
           final hasDataPicker = (pickDataFolder ?? pickFolder) != null;
+          final diskText = plan.diskLine();
 
           if (look != null) {
             final k = OldInk.of(ctx, look);
@@ -677,42 +684,44 @@ Future<String?> showOfficialInstall(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   mainAxisSize: MainAxisSize.min,
                   children: <Widget>[
-                    OldText(headingText('Install to', hs), look: look, color: k.gold, size: 11),
-                    const SizedBox(height: 4),
-                    Row(
-                      children: <Widget>[
-                        Expanded(
-                          child: SkinField(
-                            key: const ValueKey<String>('official:path'),
-                            controller: path,
-                            maxLength: 400,
-                            heightPx: 24,
-                            onChanged: (_) => set(() {
-                              note = '';
-                              typed();
-                            }),
+                    if (!manualOnlyNoCopy) ...<Widget>[
+                      OldText(headingText('Install to', hs), look: look, color: k.gold, size: 11),
+                      const SizedBox(height: 4),
+                      Row(
+                        children: <Widget>[
+                          Expanded(
+                            child: SkinField(
+                              key: const ValueKey<String>('official:path'),
+                              controller: path,
+                              maxLength: 400,
+                              heightPx: 24,
+                              onChanged: (_) => set(() {
+                                note = '';
+                                typed();
+                              }),
+                            ),
                           ),
-                        ),
-                        const SizedBox(width: 10),
-                        SkinButton(
-                          key: const ValueKey<String>('dialog-button:Browse...'),
-                          label: 'Browse...',
-                          minWidth: 80,
-                          heightPx: 24,
-                          onTap: pickFolder == null ? null : browse,
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 4),
-                    OldLines(
-                      note.isNotEmpty ? note : free(curTarget),
-                      key: const ValueKey<String>('official:note'),
-                      look: look,
-                      color: note.isNotEmpty ? OldInk.error : k.dim,
-                      size: 11,
-                      maxLines: 3,
-                    ),
-                    const SizedBox(height: 6),
+                          const SizedBox(width: 10),
+                          SkinButton(
+                            key: const ValueKey<String>('dialog-button:Browse...'),
+                            label: 'Browse...',
+                            minWidth: 80,
+                            heightPx: 24,
+                            onTap: pickFolder == null ? null : browse,
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 4),
+                      OldLines(
+                        note.isNotEmpty ? note : free(curTarget),
+                        key: const ValueKey<String>('official:note'),
+                        look: look,
+                        color: note.isNotEmpty ? OldInk.error : k.dim,
+                        size: 11,
+                        maxLines: 3,
+                      ),
+                      const SizedBox(height: 6),
+                    ],
                     OldText(headingText('Options', hs), look: look, color: k.gold, size: 11),
                     const SizedBox(height: 4),
                   ],
@@ -740,8 +749,10 @@ Future<String?> showOfficialInstall(
                     const SizedBox(height: 6),
                     if (hasDownloads && plan.extras.isNotEmpty) ...<Widget>[
                       OldLines(plan.downloadLine(), key: const ValueKey<String>('official:download'), look: look, color: k.white, size: 11, maxLines: 2),
-                      const SizedBox(height: 2),
-                      OldLines(plan.diskLine(), key: const ValueKey<String>('official:disk'), look: look, color: k.white, size: 11, maxLines: 2),
+                      if (diskText.isNotEmpty) ...<Widget>[
+                        const SizedBox(height: 2),
+                        OldLines(diskText, key: const ValueKey<String>('official:disk'), look: look, color: k.white, size: 11, maxLines: 2),
+                      ],
                     ],
                     if (dataSpec != null) ...<Widget>[
                       const SizedBox(height: 5),
@@ -895,30 +906,37 @@ Future<String?> showOfficialInstall(
                   ),
                 );
               case 'web':
-                return Padding(
-                  padding: EdgeInsets.only(left: m.px(23), top: m.px(1), bottom: m.px(1)),
-                  child: HoverTip(
-                    message: () => r.page,
-                    child: Interactive(
-                      key: ValueKey<String>('official:web:${r.text}'),
-                      cursor: r.page != null && openPage != null ? SystemMouseCursors.click : MouseCursor.defer,
-                      onTap: r.page == null || openPage == null ? null : () => openPage(r.page!),
-                      builder: (ctx, s) => Row(
-                        children: <Widget>[
-                          Expanded(
-                            child: Label(
-                              r.text,
-                              style: t.body.copyWith(
-                                decoration: s == Pointer.rest ? TextDecoration.none : TextDecoration.underline,
-                                decorationColor: c.link,
+                return KeyTap(
+                  onTap: r.page == null
+                      ? null
+                      : () {
+                          openPage?.call(r.page!);
+                        },
+                  child: Padding(
+                    padding: EdgeInsets.only(left: m.px(23), top: m.px(1), bottom: m.px(1)),
+                    child: HoverTip(
+                      message: () => r.page,
+                      child: Interactive(
+                        key: ValueKey<String>('official:web:${r.text}'),
+                        cursor: r.page != null && openPage != null ? SystemMouseCursors.click : MouseCursor.defer,
+                        onTap: r.page == null || openPage == null ? null : () => openPage(r.page!),
+                        builder: (ctx, s) => Row(
+                          children: <Widget>[
+                            Expanded(
+                              child: Label(
+                                r.text,
+                                style: t.body.copyWith(
+                                  decoration: s == Pointer.rest ? TextDecoration.none : TextDecoration.underline,
+                                  decorationColor: c.link,
+                                ),
+                                color: c.link,
+                                ellipsis: true,
                               ),
-                              color: s == Pointer.rest ? c.text : c.link,
-                              ellipsis: true,
                             ),
-                          ),
-                          SizedBox(width: m.px(8)),
-                          Label(r.size, style: t.secondary, color: c.textMuted),
-                        ],
+                            SizedBox(width: m.px(8)),
+                            Label(r.size, style: t.secondary, color: c.textMuted),
+                          ],
+                        ),
                       ),
                     ),
                   ),
@@ -991,43 +1009,45 @@ Future<String?> showOfficialInstall(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 mainAxisSize: MainAxisSize.min,
                 children: <Widget>[
-                  PText(headingText('Install to', hs), style: t.bodyBold.copyWith(color: c.textSecondary), softWrap: true),
-                  SizedBox(height: m.px(4)),
-                  Row(
-                    children: <Widget>[
-                      Expanded(
-                        child: SkinField(
-                          key: const ValueKey<String>('official:path'),
-                          controller: path,
-                          maxLength: 400,
-                          heightPx: m.px(22),
-                          onChanged: (_) => set(() {
-                            note = '';
-                            typed();
-                          }),
+                  if (!manualOnlyNoCopy) ...<Widget>[
+                    PText(headingText('Install to', hs), style: t.bodyBold.copyWith(color: c.textSecondary), softWrap: true),
+                    SizedBox(height: m.px(4)),
+                    Row(
+                      children: <Widget>[
+                        Expanded(
+                          child: SkinField(
+                            key: const ValueKey<String>('official:path'),
+                            controller: path,
+                            maxLength: 400,
+                            heightPx: m.px(22),
+                            onChanged: (_) => set(() {
+                              note = '';
+                              typed();
+                            }),
+                          ),
                         ),
-                      ),
-                      SizedBox(width: m.px(10)),
-                      SkinButton(
-                        key: const ValueKey<String>('dialog-button:Browse...'),
-                        label: 'Browse...',
-                        minWidth: 80,
-                        heightPx: m.px(22),
-                        onTap: pickFolder == null ? null : browse,
-                      ),
-                    ],
-                  ),
-                  SizedBox(height: m.px(4)),
-                  ConstrainedBox(
-                    constraints: BoxConstraints(minHeight: m.px(15)),
-                    child: PText(
-                      note.isNotEmpty ? note : free(path.text.trim()),
-                      key: const ValueKey<String>('official:note'),
-                      style: t.secondary.copyWith(color: note.isNotEmpty ? c.danger : c.textMuted),
-                      softWrap: true,
+                        SizedBox(width: m.px(10)),
+                        SkinButton(
+                          key: const ValueKey<String>('dialog-button:Browse...'),
+                          label: 'Browse...',
+                          minWidth: 80,
+                          heightPx: m.px(22),
+                          onTap: pickFolder == null ? null : browse,
+                        ),
+                      ],
                     ),
-                  ),
-                  SizedBox(height: m.px(10)),
+                    SizedBox(height: m.px(4)),
+                    ConstrainedBox(
+                      constraints: BoxConstraints(minHeight: m.px(15)),
+                      child: PText(
+                        note.isNotEmpty ? note : free(path.text.trim()),
+                        key: const ValueKey<String>('official:note'),
+                        style: t.secondary.copyWith(color: note.isNotEmpty ? c.danger : c.textMuted),
+                        softWrap: true,
+                      ),
+                    ),
+                    SizedBox(height: m.px(10)),
+                  ],
                   PText(headingText('Options', hs), style: t.bodyBold.copyWith(color: c.textSecondary), softWrap: true),
                   SizedBox(height: m.px(4)),
                 ],
@@ -1057,8 +1077,10 @@ Future<String?> showOfficialInstall(
                   if (hasDownloads) ...<Widget>[
                     SizedBox(height: m.px(8)),
                     PText(plan.downloadLine(), key: const ValueKey<String>('official:download'), style: t.body.copyWith(color: c.textSecondary), softWrap: true),
-                    SizedBox(height: m.px(2)),
-                    PText(plan.diskLine(), key: const ValueKey<String>('official:disk'), style: t.body.copyWith(color: c.textSecondary), softWrap: true),
+                    if (diskText.isNotEmpty) ...<Widget>[
+                      SizedBox(height: m.px(2)),
+                      PText(diskText, key: const ValueKey<String>('official:disk'), style: t.body.copyWith(color: c.textSecondary), softWrap: true),
+                    ],
                   ],
                   if (dataSpec != null) ...<Widget>[
                     SizedBox(height: m.px(6)),

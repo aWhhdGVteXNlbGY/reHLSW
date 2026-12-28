@@ -169,7 +169,10 @@ void main() {
   test('a farm that claims two milliard players a server is still too busy to be real', () {
     final items = [for (var i = 0; i < 40; i++) FakeItem('8.8.4.4', 27015 + i, 'Server $i', 0x7FFFFFFF, 0x7FFFFFFF, 0, false, false)];
     final notes = FarmNotes()..set('8.8.4.4', 'sample: generated names');
-    expect(judgeFakes(items, farms: notes).whereType<String>().where((r) => r.startsWith('farm: 40 servers with')), hasLength(40));
+    expect(
+      judgeFakes(items, farms: notes).whereType<String>().where((r) => r.startsWith('farm (sample: generated names): 40 servers with')),
+      hasLength(40),
+    );
   });
 
   test('MD5 and SHA-256 of known texts', () {

@@ -262,8 +262,9 @@ void main() {
       final encoded = encodeFeedRow(a2s);
       expect(encoded?['s'], 1);
       final decoded = decodeFeedRow(hllCatalogDef, encoded);
-      expect(decoded?.raw?['eac'], '1');
+      expect(decoded?.raw?['secure'], '1');
       expect(decoded?.raw?['vac'], isNull);
+      expect(antiCheatOf(hllCatalogDef, info: decoded), 'Easy Anti-Cheat');
       expect(hllModeFromMap('Foy_Warfare'), 'Warfare');
     });
   });
@@ -286,10 +287,10 @@ void main() {
         'LowPing',
         'SameLowLater',
         'HighPing',
-        'Silent',
         'Pending',
         'FewerLow',
         'FewerHigh',
+        'Silent',
       ]);
 
       final asc = sortRows(rows, 'players', true, cat);
@@ -299,8 +300,8 @@ void main() {
         'LowPing',
         'SameLowLater',
         'HighPing',
-        'Silent',
         'Pending',
+        'Silent',
       ]);
 
       final flipped = reverseSortedByRows<ServerRow>(desc, (r) => r, 'players', cat);

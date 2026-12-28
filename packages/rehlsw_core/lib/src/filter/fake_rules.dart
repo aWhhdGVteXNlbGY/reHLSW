@@ -8,6 +8,7 @@ import '../masters/lists.dart' show randomToken;
 import '../query/q3.dart';
 import '../query/record.dart';
 import '../query/transport.dart';
+import '../servers/server_rows.dart' show computeOccupancy;
 import 'farm_check.dart';
 
 export 'farm_check.dart';
@@ -30,7 +31,8 @@ class FakeItem {
       this.softMax = false,
       this.kf2 = false,
       this.rtcw = false,
-      this.version = ''});
+      this.version = '',
+      this.playersExcludeBots = false});
   final String host;
 
   /// The numbers come from the server's own answer (F1a: they judge a farm-size address without a further packet).
@@ -84,6 +86,18 @@ class FakeItem {
 
   /// Server version string trimmed for spoofed-version checks (e.g. "9.99.9.9").
   final String version;
+
+  /// True when [players] reports humans only (Steam Web API or static feed) instead of A2S inclusive totals.
+  final bool playersExcludeBots;
+
+  /// Canonical human player count matching [computeOccupancy].
+  int get humanPlayers => computeOccupancy(
+        players: players,
+        bots: bots,
+        max: max,
+        certainBots: true,
+        playersExcludeBots: playersExcludeBots,
+      ).humans;
 
   Map<String, Object?> toJson() => {
         'host': host, 'port': port, 'name': name, 'players': players, 'max': max, 'bots': bots, 'goldsrc': goldSrc,
@@ -154,7 +168,7 @@ bool isCs2SpoofedVersion(String ver) {
 bool _isSpoofedSourceCsVersion(FakeItem it) {
   if (it.version.isEmpty) return false;
   if (it.csgo) return isCsgoSpoofedVersion(it.version);
-  if (it.cs2 || it.sourceCs) return isCs2SpoofedVersion(it.version);
+  if (it.cs2) return isCs2SpoofedVersion(it.version);
   return false;
 }
 
@@ -229,7 +243,7 @@ bool _isRtcw(String gameKey, String game) =>
     game.trim() == 'Return to Castle Wolfenstein';
 
 /// The item of an answer or a list record (F10).
-FakeItem fakeItemOf(ServerRecord f, {String family = '', bool? isGoldSrc}) {
+FakeItem fakeItemOf(ServerRecord f, {String family = '', bool? isGoldSrc, bool playersExcludeBots = false}) {
   final goldSrc = _isGoldSrcEngine(f.game, f.proto, f.appId, family: family, isGoldSrc: isGoldSrc);
   return FakeItem(
     f.host, f.port, Q3Text.plain(f.name), f.players, f.max, f.bots,
@@ -247,6 +261,7 @@ FakeItem fakeItemOf(ServerRecord f, {String family = '', bool? isGoldSrc}) {
     kf2: _isKf2(f.gameKey, f.game, f.appId),
     rtcw: _isRtcw(f.gameKey, f.game),
     version: _bareVersion(f.version),
+    playersExcludeBots: playersExcludeBots || f.playersExcludeBots,
   );
 }
 
@@ -269,6 +284,7 @@ FakeItem fakeItemOfRow(
   final isInfoOnly = infoOnly ||
       (!goldSrc && !noEngine && proto == 0 && !game.startsWith('Half-Life') && _bareProtoVersionRx.hasMatch(version.trim()));
   return FakeItem(host, port, Q3Text.plain(name), total, max, bots < 0 ? 0 : bots, goldSrc, noEngine,
+      answered: pingMs > 0,
       map: map.trim().toLowerCase(), infoOnly: isInfoOnly, rosterHash: rosterHash, pingMs: pingMs,
       protocol: _itemProtocol(proto, version),
       sourceCs: _isSourceCs(game, 0),
@@ -290,6 +306,8 @@ const int fakeDayzMaxPlayers = 240, fakeGoldSrcOver32Min = 3;
 const int fakeKf2MutatorMaxPlayers = 64, fakeRtcwMaxSlots = 64;
 const int _valveDefaultPort = 27015, _q3DefaultPort = 27960, _ephemeralPortMin = 49152;
 const int fakeOverSlots = 4, fakePlayerClaim = 8, mirrorNotesMax = 50000, mirrorWindowMs = 180000;
+const int mirrorVerdictTtlMs = 30 * 60 * 1000;
+const int _frozenZeroRosterMinPlayers = 16, _frozenZeroRosterMinSeconds = 10800;
 const String mirrorReason = 'answers as other servers (name and map change at every query)';
 const String emptyResponseReason = 'empty server response (no name, map, or slots)';
 final RegExp _tv = RegExp(r'HLTV|\bAGTV\b|SourceTV|\bGOTV\b', caseSensitive: false);
@@ -315,7 +333,9 @@ int? parseA2sPlayTimeSeconds(String raw) {
 /// I2-safe synthetic A2S_PLAYER roster detector over `(name, score, durationSeconds)` tuples.
 /// Flags when >= 10 non-blank players have >= 80% sharing the same non-zero duration (>= 60s, within <= 2s)
 /// AND (>= 80% match `^Player\d+$` OR scores form strictly monotonic sequential steps such as 99, 98, 97...).
-bool hasSyntheticPlayerRows(Iterable<(String, int, int?)> players) {
+/// When `!tv && bots == 0`, also flags frozen zero-score bot rosters with >= 16 named players where >= 90%
+/// share a duration within <= 2s at >= 3 hours (10800s) and 100% of clustered players have score == 0.
+bool hasSyntheticPlayerRows(Iterable<(String, int, int?)> players, {bool tv = false, int bots = 0}) {
   final named = <(String, int, int?)>[];
   for (final p in players) {
     final nm = p.$1.trim();
@@ -324,25 +344,40 @@ bool hasSyntheticPlayerRows(Iterable<(String, int, int?)> players) {
   final n = named.length;
   if (n < 10) return false;
 
-  final durations = <int>[];
+  final timed = <(int, int)>[];
   var numberedNames = 0;
-  for (final (nm, _, secs) in named) {
-    if (secs != null && secs >= 60) durations.add(secs);
+  for (final (nm, score, secs) in named) {
+    if (secs != null && secs >= 60) timed.add((secs, score));
     if (_syntheticPlayerNameRx.hasMatch(nm)) numberedNames++;
   }
-  if (durations.length * 5 < n * 4) return false;
+  if (timed.length * 5 < n * 4) return false;
 
-  durations.sort();
+  timed.sort((a, b) => a.$1.compareTo(b.$1));
   var maxCluster = 0;
+  var frozenZeroCluster = false;
   var left = 0;
-  for (var right = 0; right < durations.length; right++) {
-    while (durations[right] - durations[left] > 2) {
+  var nonZeroInWindow = 0;
+  for (var right = 0; right < timed.length; right++) {
+    if (timed[right].$2 != 0) nonZeroInWindow++;
+    while (timed[right].$1 - timed[left].$1 > 2) {
+      if (timed[left].$2 != 0) nonZeroInWindow--;
       left++;
     }
     final span = right - left + 1;
     if (span > maxCluster) maxCluster = span;
+    final isMaximal = right == timed.length - 1 || timed[right + 1].$1 - timed[left].$1 > 2;
+    if (isMaximal &&
+        !tv &&
+        bots == 0 &&
+        n >= _frozenZeroRosterMinPlayers &&
+        span * 10 >= n * 9 &&
+        timed[left].$1 >= _frozenZeroRosterMinSeconds &&
+        nonZeroInWindow == 0) {
+      frozenZeroCluster = true;
+    }
   }
   if (maxCluster * 5 < n * 4) return false;
+  if (frozenZeroCluster) return true;
 
   if (numberedNames * 5 >= n * 4) return true;
 
@@ -371,22 +406,29 @@ bool hasSyntheticPlayerRows(Iterable<(String, int, int?)> players) {
 const String syntheticRosterReason = 'synthetic player roster (identical play times)';
 
 /// I2-safe synthetic A2S_PLAYER roster detector for [PlayerInfo] lists.
-bool hasSyntheticPlayerRoster(List<PlayerInfo> players) => hasSyntheticPlayerRows([
-      for (final p in players) (p.name, p.score, parseA2sPlayTimeSeconds(p.ping)),
-    ]);
+bool hasSyntheticPlayerRoster(List<PlayerInfo> players, {bool tv = false, int bots = 0}) => hasSyntheticPlayerRows(
+      [
+        for (final p in players) (p.name, p.score, parseA2sPlayTimeSeconds(p.ping)),
+      ],
+      tv: tv,
+      bots: bots,
+    );
 
 /// Returns a fake reason for a live A2S_PLAYER roster, or null when believable.
-/// Synthetic rosters are I2-safe across all A2S games; F9 count mismatch is checked only when [checkCountMismatch] is true.
+/// Synthetic rosters are I2-safe across all A2S games, and F9 count mismatch is checked only when [checkCountMismatch] is true.
 String? livePlayerRosterFakeReason(
   int claimed,
   List<PlayerInfo> players, {
   bool playersReceived = true,
   bool checkCountMismatch = false,
+  bool tv = false,
+  int bots = 0,
 }) {
-  if (hasSyntheticPlayerRoster(players)) {
+  if (!playersReceived) return null;
+  if (hasSyntheticPlayerRoster(players, tv: tv, bots: bots)) {
     return syntheticRosterReason;
   }
-  if (checkCountMismatch && playersReceived && playersNotBelievable(claimed, players.length)) {
+  if (checkCountMismatch && playersNotBelievable(claimed, players.length)) {
     return 'claims $claimed players, player list has ${players.length}';
   }
   return null;
@@ -538,7 +580,8 @@ class MirrorNotes {
       return;
     }
     final was = o.changes >= 2;
-    final next = o.name != name && o.map != map && nowMs - o.at < mirrorWindowMs ? o.changes + 1 : 0;
+    final elapsed = nowMs - o.at;
+    final next = o.name != name && o.map != map && elapsed >= 0 && elapsed < mirrorWindowMs ? o.changes + 1 : 0;
     o
       ..name = name
       ..map = map
@@ -550,7 +593,19 @@ class MirrorNotes {
     }
   }
 
-  bool mirrors(String host, int port) => _mirrorCount > 0 && (_a[_k(host, port)]?.changes ?? 0) >= 2;
+  bool mirrors(String host, int port) {
+    if (_mirrorCount <= 0) return false;
+    final k = _k(host, port);
+    final o = _a[k];
+    if (o == null || o.changes < 2) return false;
+    final age = clock.nowMs() - o.at;
+    if (age < 0 || age >= mirrorVerdictTtlMs) {
+      _a.remove(k);
+      _mirrorCount--;
+      return false;
+    }
+    return true;
+  }
 
   /// A recheck saw another name and map: a mirror at once.
   void markMirror(String host, int port, String name, String map) {
@@ -575,16 +630,19 @@ class MirrorNotes {
 
 bool _isTvExempt(FakeItem it) => it.tv || (!it.answered && _tv.hasMatch(it.name));
 
-bool _sameLiveClone(FakeItem a, FakeItem b) =>
-    (a.players == b.players && a.bots == b.bots) ||
-    (a.rosterHash.isNotEmpty && a.rosterHash == b.rosterHash);
+bool _sameLiveClone(FakeItem a, FakeItem b) {
+  if (a.rosterHash.isNotEmpty || b.rosterHash.isNotEmpty) {
+    return a.rosterHash == b.rosterHash;
+  }
+  return a.players == b.players && a.bots == b.bots;
+}
 
 bool _isEmptyResponse(FakeItem it) => it.answered && it.name.trim().isEmpty && _normMap(it.map).isEmpty && it.max <= 0;
 
 /// The last rules of one server, the same for a live answer and a list row: DayZ with only bots or more than 240
 /// players, players on zero slots (GoldSrc, Source CS, DayZ), players > max + 4. A TV relay passes.
 String? _countFake(FakeItem it) {
-  final botFarm = it.dayz && it.bots > 0 && it.bots >= it.players;
+  final botFarm = it.dayz && it.bots > 0 && it.humanPlayers == 0;
   final dayzOver = it.dayz && it.players > fakeDayzMaxPlayers;
   final noSlots = it.max <= 0 && it.players > 0 && (it.goldSrc || it.sourceCs || it.dayz);
   final overSlots = !it.softMax &&
@@ -600,7 +658,7 @@ String? _countFake(FakeItem it) {
 }
 
 /// O(1) single-server fake rules (mirror, empty response, dummy name, GoldSrc > 32 slots, Source/CS2 impossible slots
-/// or spoofed 9.99.9.9 version, RtCW > 64 slots/players, DayZ bot farm, players on zero slots, players > max + 4); null when not fake.
+/// or spoofed 9.99.9.9 version, RtCW > 64 slots/players, DayZ bot farm, players on zero slots, players > max + 4).
 String? judgeSingleFake(FakeItem it, {MirrorNotes? mirrors}) {
   if (mirrors != null && mirrors.hasAny && mirrors.mirrors(it.host, it.port)) {
     return mirrorReason;
@@ -618,7 +676,7 @@ String? judgeSingleFake(FakeItem it, {MirrorNotes? mirrors}) {
         ? '${it.max} slots (more than GoldSrc can have)'
         : '${it.players} players (more than GoldSrc can have)';
   }
-  final humanPlayers = it.players - it.bots;
+  final humanPlayers = it.humanPlayers;
   if (it.sourceCs &&
       (it.max >= fakeSourceCsImpossibleSlots || humanPlayers > fakeSourceCsMaxPlayers) &&
       !_isTvExempt(it)) {
@@ -672,7 +730,7 @@ List<String?> judgeFakes(
     itemIp[i] = id;
     final cnt = ipCount[id] + 1;
     ipCount[id] = cnt;
-    final human = it.players - it.bots;
+    final human = it.humanPlayers;
     if (human > 0) {
       // stops at the 32 bit limit: claimed counts of 2 milliard each must not wrap below the farm size
       final sum = ipPlayers[id] + human;
@@ -721,9 +779,21 @@ List<String?> judgeFakes(
       }
     }
   }
-  // F1a: a farm-size address is a farm only by the verdict of its sample (or of its own answers); unsampled it stays
+  // Build per-name host index lazily in one pass reusing hosts[i] for both F1a fallback and F5 same-name checks.
+  Map<String, Set<String>>? nameHosts;
+  Map<String, Set<String>> getNameHosts() {
+    var m = nameHosts;
+    if (m != null) return m;
+    m = <String, Set<String>>{};
+    for (var i = 0; i < nItems; i++) {
+      (m[items[i].name.trim()] ??= <String>{}).add(hosts[i]);
+    }
+    return nameHosts = m;
+  }
+
+  // F1a: a farm-size address is a farm only by the verdict of its sample (or of its own answers), unsampled it stays.
   final notes = farms ?? mirrors?.farms;
-  final verdict = <String, bool>{};
+  final verdict = <String, String>{};
   final storedCleanHost = <String>{};
   if (farm && anyFarmCandidate) {
     final suspects = <String>{
@@ -734,13 +804,25 @@ List<String?> judgeFakes(
     };
     if (suspects.isNotEmpty) {
       final at = <String, List<int>>{};
-      final elsewhere = farmElsewhere([
-        for (var i = 0; i < nItems; i++)
-          if (!suspects.contains(hosts[i])) (hosts[i], items[i].name),
-      ]);
       for (var i = 0; i < nItems; i++) {
         if (suspects.contains(hosts[i])) (at[hosts[i]] ??= []).add(i);
       }
+      Map<String, int>? elsewhere;
+      Map<String, int> getElsewhere() {
+        var m = elsewhere;
+        if (m != null) return m;
+        final nh = getNameHosts();
+        m = <String, int>{};
+        nh.forEach((name, hs) {
+          var count = 0;
+          for (final h in hs) {
+            if (!suspects.contains(h)) count++;
+          }
+          if (count > 0) m![name] = count;
+        });
+        return elsewhere = m;
+      }
+
       for (final h in suspects) {
         var v = notes?.of(h, gameKey: gameKey);
         if (v != null && v.isEmpty) storedCleanHost.add(h);
@@ -757,10 +839,11 @@ List<String?> judgeFakes(
                   version: items[i].version,
                 )
           ];
-          if (looks.length >= farmSampleAnswers) v = farmVerdict(looks, elsewhere, gameId: gameKey);
-          if (v != null && persistFarms) notes?.set(h, v, gameKey: gameKey);
+          if (looks.length >= farmSampleAnswers) v = farmVerdict(looks, getElsewhere(), gameId: gameKey);
+          // Do not persist '' (clean) from live-only looks that lack feed listName/listPlayers/listVersion.
+          if (v != null && v.isNotEmpty && persistFarms) notes?.set(h, v, gameKey: gameKey);
         }
-        verdict[h] = v != null && v.isNotEmpty;
+        verdict[h] = (v != null && v.isNotEmpty) ? v : '';
       }
     }
   }
@@ -773,10 +856,12 @@ List<String?> judgeFakes(
     final id = itemIp[i];
     final n = ipCount[id];
     final players = ipPlayers[id];
-    final isFarm = hasVerdict && (verdict[h] ?? false);
+    final farmProof = hasVerdict ? (verdict[h] ?? '') : '';
+    final isFarm = farmProof.isNotEmpty;
     // 33 to 100 slots count on a busy address only when at least 3 rows and half of its rows have them
     final over32 = ipOver32[id];
     final manyOver32 = n >= fakeCloneFlood && over32 >= fakeGoldSrcOver32Min && over32 * 2 >= n;
+    final sourceCsHumans = it.humanPlayers;
     // the TV pattern only where a slot rule needs it
     if (checkMirrors && mirrors.mirrors(it.host, it.port)) {
       res[i] = mirrorReason;
@@ -785,9 +870,9 @@ List<String?> judgeFakes(
     } else if (_maybeDummy(it.name)) {
       res[i] = 'calls itself a dummy server';
     } else if (isFarm && h.isNotEmpty && n > fakeFarmSize) {
-      res[i] = 'farm: $n servers on one address';
+      res[i] = 'farm ($farmProof): $n servers on one address';
     } else if (isFarm && h.isNotEmpty && n > fakeBusySize && players >= fakeBusyAverage * n) {
-      res[i] = 'farm: $n servers with $players players on one address';
+      res[i] = 'farm ($farmProof): $n servers with $players players on one address';
     } else if (hasRandomNameFarm && h.isNotEmpty && randomNameFarm.contains(h) && isRandomRow![i] != 0) {
       res[i] = 'farm: random names ($n servers on one address)';
     } else if (it.goldSrc &&
@@ -799,11 +884,11 @@ List<String?> judgeFakes(
           ? '${it.max} slots (more than GoldSrc can have)'
           : '${it.players} players (more than GoldSrc can have)';
     } else if (it.sourceCs &&
-        (it.max >= fakeSourceCsImpossibleSlots || (it.players - it.bots) > fakeSourceCsMaxPlayers) &&
+        (it.max >= fakeSourceCsImpossibleSlots || sourceCsHumans > fakeSourceCsMaxPlayers) &&
         !_isTvExempt(it)) {
       res[i] = it.max >= fakeSourceCsImpossibleSlots
           ? '${it.max} slots (more than Source/CS2 can have)'
-          : '${it.players - it.bots} players (more than Source/CS2 can have)';
+          : '$sourceCsHumans players (more than Source/CS2 can have)';
     } else if (it.rtcw && (it.max > fakeRtcwMaxSlots || it.players > fakeRtcwMaxSlots) && !_isTvExempt(it)) {
       res[i] = it.max > fakeRtcwMaxSlots
           ? '${it.max} slots (more than RtCW can have)'
@@ -823,13 +908,7 @@ List<String?> judgeFakes(
         sameNameHosts.add(hosts[g.idxs.first]);
       }
     }
-    Map<String, int>? sameNameElsewhere;
-    if (sameNameHosts.isNotEmpty) {
-      sameNameElsewhere = farmElsewhere([
-        for (var i = 0; i < nItems; i++)
-          if (!sameNameHosts.contains(hosts[i])) (hosts[i], items[i].name),
-      ]);
-    }
+    final nh = sameNameHosts.isNotEmpty ? getNameHosts() : null;
     for (final g in groups.values) {
       if (g.count < fakeSameName || g.empty * 2 < g.count) continue;
       final eligible = <int>[
@@ -844,8 +923,17 @@ List<String?> judgeFakes(
         if (storedVerdict != null && storedVerdict.isEmpty) continue;
       }
       final rawName = items[eligible.first].name.trim();
-      if ((sameNameElsewhere?[rawName] ?? 0) > farmCopyHolders) continue;
-      final hostIsFarm = hasVerdict && (verdict[host] ?? false);
+      final holders = nh?[rawName];
+      var otherHolders = 0;
+      if (holders != null) {
+        for (final otherHost in holders) {
+          if (!sameNameHosts.contains(otherHost) && ++otherHolders > farmCopyHolders) {
+            break;
+          }
+        }
+      }
+      if (otherHolders > farmCopyHolders) continue;
+      final hostIsFarm = hasVerdict && (verdict[host]?.isNotEmpty ?? false);
       final keep = hostIsFarm ? -1 : _pickSameNameCanonical(eligible, items);
       final reason = 'same name ${g.count} times on one address, mostly empty';
       for (final i in eligible) {
@@ -918,38 +1006,25 @@ List<String?> judgeFakes(
         applyCloneGroup(idxs);
         continue;
       }
-      // On answered, non-infoOnly rows, require equal (players, bots) or equal non-empty rosterHash to cluster as clones.
-      final firstLive = items[liveTruthful.first];
-      var allLiveMatch = true;
-      for (var k = 1; k < liveTruthful.length; k++) {
-        if (!_sameLiveClone(firstLive, items[liveTruthful[k]])) {
-          allLiveMatch = false;
-          break;
+      // On answered, non-infoOnly rows, partition non-empty rosterHashes strictly and cluster empty-roster rows by (players, bots).
+      final byHash = <String, List<int>>{};
+      final byCounts = <(int, int), List<int>>{};
+      for (final i in liveTruthful) {
+        final it = items[i];
+        if (it.rosterHash.isNotEmpty) {
+          (byHash[it.rosterHash] ??= <int>[]).add(i);
+        } else {
+          (byCounts[(it.players, it.bots)] ??= <int>[]).add(i);
         }
       }
-      if (allLiveMatch) {
+      if (byHash.length + byCounts.length == 1) {
         applyCloneGroup(idxs);
         continue;
       }
-      final m = liveTruthful.length;
-      final visited = List<bool>.filled(m, false);
-      for (var start = 0; start < m; start++) {
-        if (visited[start]) continue;
-        visited[start] = true;
-        final comp = <int>[liveTruthful[start]];
-        final queue = <int>[start];
-        while (queue.isNotEmpty) {
-          final u = queue.removeLast();
-          final iu = items[liveTruthful[u]];
-          for (var v = 0; v < m; v++) {
-            if (visited[v]) continue;
-            if (_sameLiveClone(iu, items[liveTruthful[v]])) {
-              visited[v] = true;
-              comp.add(liveTruthful[v]);
-              queue.add(v);
-            }
-          }
-        }
+      for (final comp in byHash.values) {
+        applyCloneGroup(comp);
+      }
+      for (final comp in byCounts.values) {
         applyCloneGroup(comp);
       }
       applyCloneGroup(other);
@@ -1066,7 +1141,7 @@ List<String?> judgeFakes(
       final m = idxs.length;
       if (m < 2) continue;
       final normNames = [for (final i in idxs) cachedNormNames[i]!];
-      final humans = [for (final i in idxs) items[i].players - items[i].bots];
+      final humans = [for (final i in idxs) items[i].humanPlayers];
       final visited = List<bool>.filled(m, false);
       var remaining = m;
       for (var start = 0; start < m && remaining > 0; start++) {
@@ -1122,7 +1197,7 @@ Set<String> farmSuspects(Iterable<FakeItem> items) {
   for (final it in items) {
     final h = it.host.toLowerCase();
     final c = perIp[h] ?? (0, 0);
-    final human = it.players - it.bots;
+    final human = it.humanPlayers;
     perIp[h] = (c.$1 + 1, c.$2 + (human < 0 ? 0 : human));
   }
   return _suspects(perIp);
@@ -1301,18 +1376,23 @@ bool hideFakeUntickRescans(int leftOut) => false;
   if (log == null || log.isEmpty) {
     return ('Hidden servers', '$fakeCount servers were left out of this list.\nThe reasons are kept after a scan: press Refresh all, then click again.');
   }
-  String kind(String r) => r.startsWith('farm')
-      ? 'farm (too many servers on one address)'
-      : r.startsWith('clone flood')
-          ? 'clone flood (duplicate servers on one address)'
-          : r.startsWith('same name')
-              ? 'same name many times on one address'
-              : r.contains('players on')
-                  ? 'more players than slots'
-                  : r;
+  String kind(String r) {
+    if (r.startsWith('farm')) return 'farm (too many servers on one address)';
+    if (r.startsWith('clone flood')) return 'clone flood (duplicate servers on one address)';
+    if (r.startsWith('same name')) return 'same name many times on one address';
+    if (r.startsWith('duplicate mirror on')) return 'duplicate mirror';
+    if (r.startsWith('spoofed server version')) return 'spoofed server version';
+    if (r.startsWith('fake DayZ bot farm')) return 'fake DayZ bot farm';
+    if (r.startsWith('claims ') && r.contains('player list has')) return 'player count mismatch';
+    if (r.contains('slots (more than ')) return 'impossible slot count';
+    if (r.contains('players (more than ') || r.contains('players on')) return 'more players than slots';
+    return r;
+  }
+
   final counts = <String, int>{};
   for (final x in log) {
-    counts[kind(x.reason)] = (counts[kind(x.reason)] ?? 0) + 1;
+    final k = kind(x.reason);
+    counts[k] = (counts[k] ?? 0) + 1;
   }
   final perHost = <String, int>{};
   for (final x in log) {
@@ -1327,8 +1407,22 @@ bool hideFakeUntickRescans(int leftOut) => false;
       return h != 0 ? h : a.item.port.compareTo(b.item.port);
     });
   final sb = StringBuffer('${log.length} servers hidden in $game\n');
-  for (final k in kinds.take(6)) {
-    sb.write('${k.value}  ${k.key}\n');
+  if (kinds.length <= 6) {
+    for (final k in kinds) {
+      sb.write('${k.value}  ${k.key}\n');
+    }
+  } else {
+    for (final k in kinds.take(6)) {
+      sb.write('${k.value}  ${k.key}\n');
+    }
+    var restSum = 0;
+    for (final k in kinds.skip(6)) {
+      restSum += k.value;
+    }
+    sb.write('$restSum  other reasons\n');
+  }
+  if (rows.length > 5000) {
+    sb.write('Showing first 5000 of ${rows.length} servers\n');
   }
   for (final x in rows.take(5000)) {
     final it = x.item;

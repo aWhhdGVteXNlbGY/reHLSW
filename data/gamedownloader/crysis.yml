@@ -29,8 +29,8 @@ extras:
   - name: Crysis on Steam
     manual: yes
     page: https://store.steampowered.com/app/17300/
-    group: Game data
+    group: Store
   - name: Crysis on GOG
     manual: yes
     page: https://www.gog.com/en/game/crysis
-    group: Game data
+    group: Store

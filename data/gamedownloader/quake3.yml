@@ -149,8 +149,8 @@ extras:
   - name: Quake III Arena on Steam
     manual: yes
     page: https://store.steampowered.com/app/2200/
-    group: Game data
+    group: Store
   - name: Quake III Arena on GOG
     manual: yes
     page: https://www.gog.com/en/game/quake_iii_arena
-    group: Game data
+    group: Store

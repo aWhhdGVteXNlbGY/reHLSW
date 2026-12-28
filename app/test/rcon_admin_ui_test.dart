@@ -902,10 +902,11 @@ void main() {
       expect(find.descendant(of: find.byKey(const ValueKey<String>('table:players')), matching: find.text('Alice')), findsOneWidget);
       expect(find.textContaining('(RCON)'), findsOneWidget);
 
-      // Server meta rows (gamedir, steamid, game_id) appear in Cvars table AND are counted in the Cvars header (3 real + 3 meta = 6).
+      // Server meta rows (gamedir, steamid, game_id) appear in Cvars table while Cvars header counts only real cvars (3).
       expect(find.descendant(of: find.byKey(const ValueKey<String>('table:cvars')), matching: find.text('gamedir')), findsOneWidget);
       expect(find.descendant(of: find.byKey(const ValueKey<String>('table:cvars')), matching: find.text('game_id')), findsOneWidget);
-      expect(find.descendant(of: find.byType(DetailsBand), matching: find.text('6')), findsWidgets);
+      expect(find.descendant(of: find.byType(DetailsBand), matching: find.text('3')), findsWidgets);
+      expect(find.descendant(of: find.byType(DetailsBand), matching: find.text('6')), findsNothing);
       expect(find.text('6 cvars'), findsNothing);
 
       // Right-click sv_hostname -> CVAR editor preserves colour codes (^1Red ^7CS2 Arena).
@@ -1268,6 +1269,37 @@ void main() {
       await tester.pump();
       expect(find.byKey(const ValueKey<String>('rcon-undocked-window')), findsNothing);
       expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('DetailsBand.build does not mutate rconJoinRowHook and ServersWindow wires RconBand onConnectServer directly', (tester) async {
+      tester.view.physicalSize = const Size(1100, 760);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+
+      rconJoinRowHook = null;
+      addTearDown(() => rconJoinRowHook = null);
+
+      final m = model();
+      final ui = UiSettings(m.settings)
+        ..setInfo(true)
+        ..setRcon(true);
+      await tester.pumpWidget(
+        RehlswHost(
+          child: ServersWindow(
+            model: m,
+            ui: ui,
+            launcher: FakeLauncher(),
+            store: MemStore(),
+            rconOpen: (_, _, _, _, {user = ''}) => _AdminFakeLink(),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      expect(rconJoinRowHook, isNull, reason: 'DetailsBand.build must never mutate global rconJoinRowHook');
+      final rconBand = tester.widget<RconBand>(find.byType(RconBand));
+      expect(rconBand.onConnectServer, isNotNull, reason: 'ServersWindow passes onConnectServer directly to RconBand');
+      await tester.pumpWidget(const SizedBox());
     });
   });
 }

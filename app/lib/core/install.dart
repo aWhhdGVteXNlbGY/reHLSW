@@ -1,6 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io' show Directory, File, FileStat, FileSystemEntity, FileSystemEntityType, FileSystemException, Link, Platform, Process, ProcessResult;
+import 'dart:io' show Directory, File, FileStat, FileSystemEntity, FileSystemEntityType, FileSystemException, Link, Platform, Process;
 import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart' show ChangeNotifier, visibleForTesting;
@@ -324,7 +324,6 @@ String displayReleaseLink(String url) => url.startsWith('https://') ? url.substr
       }
       final a = assets[e.spec];
       final dead = failed.containsKey(e.spec);
-      final d = disk[e.spec];
       final extraPage = resolveReleasePageUrl(page: e.page, spec: e.spec);
       out.add(
         InstallRow(
@@ -333,7 +332,7 @@ String displayReleaseLink(String url) => url.startsWith('https://') ? url.substr
           index: i,
           checked: ticked.contains(i) && !dead,
           enabled: !dead && !e.noBox,
-          size: dead ? 'not available' : (a == null ? '...' : formatSize(d ?? a.size)),
+          size: dead ? 'not available' : (a == null ? '...' : formatSize(a.size)),
           page: extraPage,
         ),
       );
@@ -374,15 +373,24 @@ String displayReleaseLink(String url) => url.startsWith('https://') ? url.substr
       }
       final d = disk[e.spec];
       if (d == null) {
-        return 'On disk: not known';
+        return '';
       }
       sum += d;
     }
     return pending ? 'On disk: reading the sizes ...' : 'On disk: ${formatSize(sum)}';
   }
 
-  /// The notes under the list (3 at most, links kept as parts).
-  List<String> get notes => manifest.notes;
+  static const String _rollingDigestNote = 'Rolling GitHub builds verified by GitHub Releases API SHA-256 digest';
+
+  /// The notes under the list (links kept as parts), with a dynamic rolling SHA-256 note when any chosen build is rolling.
+  List<String> get notes {
+    final base = manifest.notes;
+    final hasRolling = (manifest.client?.rolling ?? false) || chosen.any((i) => i.rolling);
+    if (!hasRolling || base.contains(_rollingDigestNote)) {
+      return base;
+    }
+    return <String>[...base, _rollingDigestNote];
+  }
 
   /// Looks up the selected client, its extras, and any zero-API or cached unselected clients.
   /// Uncached rolling lookups for unselected clients are deferred until selected via [chooseClient].
@@ -694,6 +702,7 @@ class InstallEnv {
     required this.library,
     required this.downloader,
     required this.resolve,
+    this.invalidateRelease,
     required this.downloadDir,
     required this.inflate,
     required this.newId,
@@ -715,6 +724,7 @@ class InstallEnv {
   final Library library;
   final Downloader downloader;
   final Future<ReleaseAsset> Function(String spec) resolve;
+  final void Function(String spec)? invalidateRelease;
   final String downloadDir;
 
   /// Optional folder for verified shared extra archives; defaults to `<library>/cache/extras` when null.
@@ -871,8 +881,19 @@ Future<LibraryEntry?> runInstall(
     job.finish(problem: '${plan.game.name.replaceFirst(versionTailRx, '')} is being installed already. Wait until it is done.');
     return null;
   }
+  if (DebugLog.enabled) {
+    DebugLog.log('install', 'start game=${plan.game.key} client=${DebugLog.safeVal('client', plan.manifest.name, maxLen: 48)}');
+  }
   try {
-    return await _install(plan, target, env, job, existing, gameDataSource: gameDataSource);
+    final res = await _install(plan, target, env, job, existing, gameDataSource: gameDataSource);
+    if (DebugLog.enabled) {
+      final err = job.problem;
+      DebugLog.log(
+        'install',
+        'done game=${plan.game.key} ok=${res != null && err == null}${err != null ? ' err=${DebugLog.safeVal('err', err, maxLen: 64)}' : ''}',
+      );
+    }
+    return res;
   } finally {
     RunningJobs.release(env.library, jobs);
   }
@@ -933,6 +954,7 @@ Future<LibraryEntry?> _install(
       job.say('The folder had files already: Uninstall will not delete it.');
     }
     await deleteTreeAsync(fs, '$target.part');
+    await deleteTreeAsync(fs, '$target.part.7z');
     staged = StagedFiles(fs, target);
     final assets = <ClientItem, ReleaseAsset>{};
     final itemUsedFallback = <ClientItem>{};
@@ -1057,33 +1079,69 @@ Future<LibraryEntry?> _install(
         try {
           check = await downloadAsset(a, file);
         } on Object catch (e) {
-          if (job.cancelled || itemUsedFallback.contains(it) || !it.hasFallback || !isRemoteUnavailableError(e)) {
-            rethrow;
-          }
-          job.say('${it.name}: primary download unavailable (${plainReason(e)}), trying fallback ...');
-          final fbAsset = await env.resolve(it.fallbackSpec);
-          if (job.cancelled) {
-            throw const DownloadRefused('Cancelled.', kind: DownloadFailureKind.cancelled);
-          }
-          if (!it.copy && it.keepAs.isEmpty) {
-            if (isSevenZipName(fbAsset.name)) {
-              if (findSevenZipTool() == null) {
-                throw DownloadRefused('${fbAsset.name}: 7-Zip is required to unpack .7z archives. Download from the release page instead.');
-              }
-            } else if (!unpackable(fbAsset.name)) {
-              throw DownloadRefused('${fbAsset.name}: this archive format cannot be unpacked. Nothing was downloaded.');
+          final rollingSpec = !itemUsedFallback.contains(it) && (it.rolling || isRollingGithubSpec(it.spec));
+          if (!job.cancelled && rollingSpec && e is DownloadRefused && e.kind == DownloadFailureKind.checksumMismatch) {
+            if (DebugLog.enabled) {
+              DebugLog.log('install', 'rolling_retry spec=${DebugLog.safeVal('spec', it.spec, maxLen: 80)}');
             }
+            job.say('${it.name}: rolling build changed, checking the newest release ...');
+            env.invalidateRelease?.call(it.spec);
+            plan.assets.remove(it.spec);
+            final freshAsset = await env.resolve(it.spec);
+            if (job.cancelled) {
+              throw const DownloadRefused('Cancelled.', kind: DownloadFailureKind.cancelled);
+            }
+            if (freshAsset.sha256.toLowerCase() == a.sha256.toLowerCase()) {
+              rethrow;
+            }
+            if (!it.copy && it.keepAs.isEmpty) {
+              if (isSevenZipName(freshAsset.name)) {
+                if (findSevenZipTool() == null) {
+                  throw DownloadRefused('${freshAsset.name}: 7-Zip is required to unpack .7z archives. Download from the release page instead.');
+                }
+              } else if (!unpackable(freshAsset.name)) {
+                throw DownloadRefused('${freshAsset.name}: this archive format cannot be unpacked. Nothing was downloaded.');
+              }
+            }
+            a = freshAsset;
+            assets[it] = freshAsset;
+            plan.assets[it.spec] = freshAsset;
+            if (it.required) {
+              clientAsset = freshAsset;
+            }
+            file = pjoin(env.downloadDir, '${plan.game.key}-${freshAsset.name}');
+            cacheName = cacheDir.isNotEmpty ? _extraCacheName(it, freshAsset, maxItemBytes: env.extraCacheMaxItemBytes) : null;
+            cachePath = cacheName == null ? null : pjoin(cacheDir, cacheName);
+            check = await downloadAsset(freshAsset, file);
+          } else {
+            if (job.cancelled || itemUsedFallback.contains(it) || !it.hasFallback || !isRemoteUnavailableError(e)) {
+              rethrow;
+            }
+            job.say('${it.name}: primary download unavailable (${plainReason(e)}), trying fallback ...');
+            final fbAsset = await env.resolve(it.fallbackSpec);
+            if (job.cancelled) {
+              throw const DownloadRefused('Cancelled.', kind: DownloadFailureKind.cancelled);
+            }
+            if (!it.copy && it.keepAs.isEmpty) {
+              if (isSevenZipName(fbAsset.name)) {
+                if (findSevenZipTool() == null) {
+                  throw DownloadRefused('${fbAsset.name}: 7-Zip is required to unpack .7z archives. Download from the release page instead.');
+                }
+              } else if (!unpackable(fbAsset.name)) {
+                throw DownloadRefused('${fbAsset.name}: this archive format cannot be unpacked. Nothing was downloaded.');
+              }
+            }
+            itemUsedFallback.add(it);
+            a = fbAsset;
+            assets[it] = fbAsset;
+            if (it.required) {
+              clientAsset = fbAsset;
+            }
+            file = pjoin(env.downloadDir, '${plan.game.key}-${fbAsset.name}');
+            cacheName = cacheDir.isNotEmpty ? _extraCacheName(it, fbAsset, maxItemBytes: env.extraCacheMaxItemBytes) : null;
+            cachePath = cacheName == null ? null : pjoin(cacheDir, cacheName);
+            check = await downloadAsset(fbAsset, file);
           }
-          itemUsedFallback.add(it);
-          a = fbAsset;
-          assets[it] = fbAsset;
-          if (it.required) {
-            clientAsset = fbAsset;
-          }
-          file = pjoin(env.downloadDir, '${plan.game.key}-${fbAsset.name}');
-          cacheName = cacheDir.isNotEmpty ? _extraCacheName(it, fbAsset, maxItemBytes: env.extraCacheMaxItemBytes) : null;
-          cachePath = cacheName == null ? null : pjoin(cacheDir, cacheName);
-          check = await downloadAsset(fbAsset, file);
         }
         fs.markDownloaded(file, hostUrl: a.url);
         before += a.size;
@@ -1203,6 +1261,12 @@ Future<LibraryEntry?> _install(
             allowPrograms: it.required,
             allowLibraries: it.allowLibraries,
             isCancelled: () => job.cancelled,
+            cancel: job.onCancel,
+            onProgress: (files, bytes) {
+              if (!job.cancelled) {
+                job.step('Unpacking ${it.name} ...', progressFrac, detail: '$files files (${formatSize(bytes)})');
+              }
+            },
           );
           job.say('${it.name} ($n files, ${formatSize(a.size)})');
         } else {
@@ -1418,6 +1482,11 @@ Future<LibraryEntry?> _install(
       } on Object {
         // best-effort staging cleanup
       }
+      try {
+        await deleteTreeAsync(fs, '${staged.stage}.7z');
+      } on Object {
+        // best-effort .7z staging cleanup
+      }
     }
     if (!committed && existing == null && !hadFiles && fs.dirExists(target)) {
       try {
@@ -1623,13 +1692,11 @@ class SevenZipTool {
 @visibleForTesting
 SevenZipTool? Function()? debugFindSevenZipTool;
 
-bool _sevenZipChecked = false;
 SevenZipTool? _cachedSevenZipTool;
 
 /// Resets the cached result of [findSevenZipTool] (for tests).
 @visibleForTesting
 void resetSevenZipToolCache() {
-  _sevenZipChecked = false;
   _cachedSevenZipTool = null;
 }
 
@@ -1680,7 +1747,7 @@ String? _findOnPath(List<String> names, {required bool windows}) {
     return null;
   }
   final sep = windows ? ';' : ':';
-  final dirs = rawPath.split(sep).map((d) => d.trim().replaceAll('"', '')).where((d) => d.isNotEmpty);
+  final dirs = rawPath.split(sep).map((d) => d.trim().replaceAll('"', '')).where((d) => d.isNotEmpty && isRooted(d));
   for (final name in names) {
     for (final dir in dirs) {
       final candidate = pjoin(dir, name);
@@ -1697,9 +1764,14 @@ String? _findOnPath(List<String> names, {required bool windows}) {
 }
 
 String? _findWindowsRegistrySevenZip() {
+  final sysRoot = Platform.environment['SystemRoot'] ?? r'C:\Windows';
+  final regExe = pjoin(pjoin(sysRoot, 'System32'), 'reg.exe');
+  if (!File(regExe).existsSync()) {
+    return null;
+  }
   for (final regKey in const <String>[r'HKLM\SOFTWARE\7-Zip', r'HKCU\SOFTWARE\7-Zip']) {
     try {
-      final res = Process.runSync('reg', <String>['query', regKey]);
+      final res = Process.runSync(regExe, <String>['query', regKey]);
       if (res.exitCode != 0) {
         continue;
       }
@@ -1720,7 +1792,7 @@ String? _findWindowsRegistrySevenZip() {
 
 /// Finds a system `.7z` extractor:
 /// - Windows: 7-Zip (registry, Program Files, PATH), then System32 `tar.exe` with libarchive >= 3.6.
-/// - Linux: `7zz`, `7z`, `7za`, then `bsdtar` on PATH.
+/// - Linux: `7zz`, `7z`, `7za`, then `bsdtar` (libarchive >= 3.6) on PATH.
 SevenZipTool? findSevenZipTool() {
   final override = debugFindSevenZipTool;
   if (override != null) {
@@ -1729,10 +1801,10 @@ SevenZipTool? findSevenZipTool() {
   if (CheckRun.current.on) {
     return null;
   }
-  if (_sevenZipChecked) {
-    return _cachedSevenZipTool;
+  final cached = _cachedSevenZipTool;
+  if (cached != null) {
+    return cached;
   }
-  _sevenZipChecked = true;
   if (Platform.isWindows) {
     final regExe = _findWindowsRegistrySevenZip();
     if (regExe != null) {
@@ -1759,7 +1831,7 @@ SevenZipTool? findSevenZipTool() {
         // ignore tar probe failure
       }
     }
-    return _cachedSevenZipTool = null;
+    return null;
   }
   final sevenOnPath = _findOnPath(const <String>['7zz', '7z', '7za'], windows: false);
   if (sevenOnPath != null) {
@@ -1767,12 +1839,19 @@ SevenZipTool? findSevenZipTool() {
   }
   final bsdtar = _findOnPath(const <String>['bsdtar'], windows: false);
   if (bsdtar != null) {
-    return _cachedSevenZipTool = SevenZipTool(SevenZipToolKind.bsdtar, bsdtar);
+    try {
+      final res = Process.runSync(bsdtar, const <String>['--version']);
+      if (res.exitCode == 0 && parseLibarchiveSupportsSevenZip('${res.stdout}\n${res.stderr}')) {
+        return _cachedSevenZipTool = SevenZipTool(SevenZipToolKind.bsdtar, bsdtar);
+      }
+    } on Object {
+      // ignore bsdtar probe failure
+    }
   }
-  return _cachedSevenZipTool = null;
+  return null;
 }
 
-/// Validates a raw archive entry path before extraction: rejects traversal, rooted paths, drive letters, and control chars.
+/// Validates a raw archive entry path before extraction, delegating segment checks to [safeRelative].
 void validateRawArchiveEntryPath(String rawPath) {
   if (rawPath.isEmpty || rawPath.codeUnits.any((c) => c < 0x20 || c == 0x7F)) {
     throw DownloadRefused('Path not safe: $rawPath');
@@ -1780,11 +1859,15 @@ void validateRawArchiveEntryPath(String rawPath) {
   if (rawPath.startsWith('/') || rawPath.startsWith(r'\') || rawPath.contains(':')) {
     throw DownloadRefused('Path not safe: $rawPath');
   }
-  final norm = rawPath.replaceAll(r'\', '/');
-  for (final seg in norm.split('/')) {
-    if (seg == '..') {
-      throw DownloadRefused('Path not safe: $rawPath');
-    }
+  var norm = rawPath.replaceAll(r'\', '/');
+  if (norm.endsWith('/')) {
+    norm = norm.substring(0, norm.length - 1);
+  }
+  if (norm.startsWith('./')) {
+    norm = norm.substring(2);
+  }
+  if (norm.isEmpty || !safeRelative(norm)) {
+    throw DownloadRefused('Path not safe: $rawPath');
   }
 }
 
@@ -1827,6 +1910,10 @@ int validateSevenZipSltListing(
         attrs.split(' ').first.contains('D') ||
         rawPath.endsWith('/') ||
         rawPath.endsWith(r'\');
+    entries++;
+    if (entries > maxUnpackedFiles) {
+      throw const DownloadRefused('Too many files.');
+    }
     if (!isDir) {
       final sizeStr = (current['Size'] ?? '').trim();
       final size = sizeStr.isEmpty ? 0 : int.tryParse(sizeStr);
@@ -1836,11 +1923,7 @@ int validateSevenZipSltListing(
       if (size > maxZipEntryBytes) {
         throw DownloadRefused('${item.name}: an entry is bigger than allowed.');
       }
-      entries++;
       totalBytes += size;
-      if (entries > maxUnpackedFiles) {
-        throw const DownloadRefused('Too many files.');
-      }
       if (totalBytes > maxUnpackedBytes) {
         throw const DownloadRefused('The packages are bigger than allowed.');
       }
@@ -1873,6 +1956,40 @@ int validateSevenZipSltListing(
   return fileCount;
 }
 
+final RegExp _bsdtarMonthRx = RegExp(r'^(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)$', caseSensitive: false);
+final RegExp _bsdtarIsoDateRx = RegExp(r'^\d{4}-\d{2}-\d{2}$');
+final RegExp _bsdtarDayRx = RegExp(r'^\d{1,2}$');
+final RegExp _bsdtarTimeOrYearRx = RegExp(r'^(?:\d{1,2}:\d{2}|\d{4})$');
+
+/// Parses the byte size token preceding the date field on a `bsdtar -tvf` listing line.
+int? parseBsdtarLineSize(List<String> parts) {
+  for (var i = 5; i < parts.length; i++) {
+    if (_bsdtarIsoDateRx.hasMatch(parts[i])) {
+      final sz = int.tryParse(parts[i - 1]);
+      if (sz != null && sz >= 0) {
+        return sz;
+      }
+    }
+    if (_bsdtarMonthRx.hasMatch(parts[i])) {
+      // Standard "Mon DD HH:MM" / "Mon DD YYYY"
+      if (i + 2 < parts.length && _bsdtarDayRx.hasMatch(parts[i + 1]) && _bsdtarTimeOrYearRx.hasMatch(parts[i + 2])) {
+        final sz = int.tryParse(parts[i - 1]);
+        if (sz != null && sz >= 0) {
+          return sz;
+        }
+      }
+      // Alternate "DD Mon HH:MM" / "DD Mon YYYY"
+      if (i >= 6 && _bsdtarDayRx.hasMatch(parts[i - 1]) && i + 1 < parts.length && _bsdtarTimeOrYearRx.hasMatch(parts[i + 1])) {
+        final sz = int.tryParse(parts[i - 2]);
+        if (sz != null && sz >= 0) {
+          return sz;
+        }
+      }
+    }
+  }
+  return parts.length >= 5 ? int.tryParse(parts[4]) : null;
+}
+
 /// Validates `bsdtar -tvf` and `-tf` outputs before extraction, checking path traversal, symlinks, and safety caps.
 int validateBsdtarListing(
   String tvfOutput,
@@ -1900,19 +2017,19 @@ int validateBsdtarListing(
     if (parts.length < 5) {
       throw DownloadRefused('${item.name}: unreadable .7z listing line.');
     }
+    entries++;
+    if (entries > maxUnpackedFiles) {
+      throw const DownloadRefused('Too many files.');
+    }
     if (typeChar == '-') {
-      final size = int.tryParse(parts[4]);
+      final size = parseBsdtarLineSize(parts);
       if (size == null || size < 0) {
         throw DownloadRefused('${item.name}: unreadable .7z entry size.');
       }
       if (size > maxZipEntryBytes) {
         throw DownloadRefused('${item.name}: an entry is bigger than allowed.');
       }
-      entries++;
       totalBytes += size;
-      if (entries > maxUnpackedFiles) {
-        throw const DownloadRefused('Too many files.');
-      }
       if (totalBytes > maxUnpackedBytes) {
         throw const DownloadRefused('The packages are bigger than allowed.');
       }
@@ -1936,6 +2053,142 @@ int validateBsdtarListing(
   return fileCount;
 }
 
+const int _maxExternalOutputBytes = 16 * 1024 * 1024;
+const int _maxExternalErrorBytes = 256 * 1024;
+const Duration _sevenZipListTimeout = Duration(seconds: 30);
+const Duration _sevenZipExtractTimeout = Duration(minutes: 5);
+
+Future<({int exitCode, String stdout, String stderr})> _runExternalProcess(
+  String executable,
+  List<String> args, {
+  required Duration timeout,
+  Future<void>? cancel,
+  bool Function()? isCancelled,
+  bool captureStdout = true,
+}) async {
+  if (CheckRun.current.on) {
+    throw const DownloadRefused(checkRunNote);
+  }
+  if (isCancelled?.call() ?? false) {
+    throw const DownloadRefused('Cancelled.', kind: DownloadFailureKind.cancelled);
+  }
+  final proc = await Process.start(executable, args);
+  unawaited(proc.stdin.close().catchError((Object _) {}));
+
+  final outBuf = BytesBuilder(copy: false);
+  final errBuf = BytesBuilder(copy: false);
+  var outLen = 0;
+  var errLen = 0;
+  var overflow = false;
+  var wasCancelled = false;
+  var timedOut = false;
+
+  void killProc() {
+    try {
+      proc.kill();
+    } on Object {
+      // process already exited
+    }
+  }
+
+  final outDone = Completer<void>();
+  final errDone = Completer<void>();
+  final outSub = proc.stdout.listen(
+    (chunk) {
+      if (!captureStdout || overflow) {
+        return;
+      }
+      if (outLen + chunk.length > _maxExternalOutputBytes) {
+        overflow = true;
+        killProc();
+        return;
+      }
+      outLen += chunk.length;
+      outBuf.add(chunk);
+    },
+    onDone: () {
+      if (!outDone.isCompleted) {
+        outDone.complete();
+      }
+    },
+    onError: (Object _) {
+      if (!outDone.isCompleted) {
+        outDone.complete();
+      }
+    },
+    cancelOnError: true,
+  );
+  final errSub = proc.stderr.listen(
+    (chunk) {
+      if (errLen >= _maxExternalErrorBytes) {
+        return;
+      }
+      final take = errLen + chunk.length > _maxExternalErrorBytes ? _maxExternalErrorBytes - errLen : chunk.length;
+      if (take > 0) {
+        errLen += take;
+        errBuf.add(take == chunk.length ? chunk : chunk.sublist(0, take));
+      }
+    },
+    onDone: () {
+      if (!errDone.isCompleted) {
+        errDone.complete();
+      }
+    },
+    onError: (Object _) {
+      if (!errDone.isCompleted) {
+        errDone.complete();
+      }
+    },
+    cancelOnError: true,
+  );
+
+  final timer = Timer(timeout, () {
+    timedOut = true;
+    killProc();
+  });
+  Timer? cancelPoll;
+  if (cancel != null) {
+    unawaited(
+      cancel.then((_) {
+        wasCancelled = true;
+        killProc();
+      }),
+    );
+  } else if (isCancelled != null) {
+    cancelPoll = Timer.periodic(const Duration(milliseconds: 100), (t) {
+      if (isCancelled()) {
+        wasCancelled = true;
+        t.cancel();
+        killProc();
+      }
+    });
+  }
+
+  try {
+    final code = await proc.exitCode;
+    await Future.wait(<Future<void>>[outDone.future, errDone.future]);
+    if (wasCancelled || (isCancelled?.call() ?? false)) {
+      throw const DownloadRefused('Cancelled.', kind: DownloadFailureKind.cancelled);
+    }
+    if (overflow) {
+      throw const DownloadRefused('Archive listing is larger than allowed.');
+    }
+    if (timedOut) {
+      throw const DownloadRefused('Archive tool timed out.');
+    }
+    return (
+      exitCode: code,
+      stdout: captureStdout ? utf8.decode(outBuf.takeBytes(), allowMalformed: true) : '',
+      stderr: utf8.decode(errBuf.takeBytes(), allowMalformed: true),
+    );
+  } finally {
+    timer.cancel();
+    cancelPoll?.cancel();
+    unawaited(outSub.cancel());
+    unawaited(errSub.cancel());
+  }
+}
+
 /// Inspects and unpacks a `.7z` archive into [staged] using [tool], enforcing all path, symlink, and size caps.
 Future<int> extractSevenZip({
   required SevenZipTool tool,
@@ -1946,6 +2199,8 @@ Future<int> extractSevenZip({
   bool allowPrograms = false,
   bool allowLibraries = false,
   bool Function()? isCancelled,
+  Future<void>? cancel,
+  void Function(int files, int bytes)? onProgress,
 }) async {
   if (isCancelled?.call() ?? false) {
     throw const DownloadRefused('Cancelled.', kind: DownloadFailureKind.cancelled);
@@ -1954,15 +2209,18 @@ Future<int> extractSevenZip({
     throw const DownloadRefused(checkRunNote);
   }
   if (tool.kind == SevenZipToolKind.sevenZip) {
-    final listRes = await Process.run(tool.executable, <String>['l', '-slt', '-ba', '--', archivePath]);
-    if (isCancelled?.call() ?? false) {
-      throw const DownloadRefused('Cancelled.', kind: DownloadFailureKind.cancelled);
-    }
+    final listRes = await _runExternalProcess(
+      tool.executable,
+      <String>['l', '-slt', '-ba', '-p', '-sccUTF-8', '--', archivePath],
+      timeout: _sevenZipListTimeout,
+      cancel: cancel,
+      isCancelled: isCancelled,
+    );
     if (listRes.exitCode != 0) {
       throw DownloadRefused('${item.name}: could not inspect .7z archive.');
     }
     validateSevenZipSltListing(
-      '${listRes.stdout}',
+      listRes.stdout,
       item,
       allowPrograms: allowPrograms,
       allowLibraries: allowLibraries,
@@ -1970,24 +2228,33 @@ Future<int> extractSevenZip({
       existingBytes: staged.bytes,
     );
   } else {
-    final tvfRes = await Process.run(tool.executable, <String>['-tvf', archivePath]);
-    if (isCancelled?.call() ?? false) {
-      throw const DownloadRefused('Cancelled.', kind: DownloadFailureKind.cancelled);
-    }
+    final tvfRes = await _runExternalProcess(
+      tool.executable,
+      <String>['-tvf', archivePath],
+      timeout: _sevenZipListTimeout,
+      cancel: cancel,
+      isCancelled: isCancelled,
+    );
     if (tvfRes.exitCode != 0) {
-      final err = '${tvfRes.stderr}'.toLowerCase();
+      final err = tvfRes.stderr.toLowerCase();
       if (err.contains('lzma') || err.contains('unsupported')) {
         throw DownloadRefused('${item.name}: system tar cannot unpack this .7z codec. Install 7-Zip or download manually.');
       }
       throw DownloadRefused('${item.name}: could not inspect .7z archive.');
     }
-    final tfRes = await Process.run(tool.executable, <String>['-tf', archivePath]);
+    final tfRes = await _runExternalProcess(
+      tool.executable,
+      <String>['-tf', archivePath],
+      timeout: _sevenZipListTimeout,
+      cancel: cancel,
+      isCancelled: isCancelled,
+    );
     if (tfRes.exitCode != 0) {
       throw DownloadRefused('${item.name}: could not inspect .7z archive.');
     }
     validateBsdtarListing(
-      '${tvfRes.stdout}',
-      '${tfRes.stdout}',
+      tvfRes.stdout,
+      tfRes.stdout,
       item,
       allowPrograms: allowPrograms,
       allowLibraries: allowLibraries,
@@ -1998,22 +2265,46 @@ Future<int> extractSevenZip({
 
   final extractDir = '${staged.stage}.7z';
   final extractDirectory = Directory(extractDir);
-  if (extractDirectory.existsSync()) {
+  final existingType = FileSystemEntity.typeSync(extractDir, followLinks: false);
+  if (existingType == FileSystemEntityType.link) {
+    throw DownloadRefused('Path leaves the install folder: $extractDir');
+  }
+  if (existingType == FileSystemEntityType.file) {
+    throw DownloadRefused('Path is not a folder: $extractDir');
+  }
+  if (existingType == FileSystemEntityType.directory) {
     extractDirectory.deleteSync(recursive: true);
   }
   extractDirectory.createSync(recursive: true);
+  final parent = pdir(staged.target);
+  if (parent.isNotEmpty && fs.dirExists(parent)) {
+    final parentReal = pnorm(fs.realPath(parent));
+    final parentPrefix = parentReal.endsWith('/') ? parentReal : '$parentReal/';
+    final dirReal = pnorm(fs.realPath(extractDir));
+    if (dirReal == parentReal || !dirReal.startsWith(parentPrefix)) {
+      throw DownloadRefused('Path leaves the install folder: $extractDir');
+    }
+  }
   try {
-    final ProcessResult extractRes;
-    if (tool.kind == SevenZipToolKind.sevenZip) {
-      extractRes = await Process.run(tool.executable, <String>['x', '-y', '-bd', '-o$extractDir', '--', archivePath]);
-    } else {
-      extractRes = await Process.run(tool.executable, <String>['-xf', archivePath, '-C', extractDir]);
-    }
-    if (isCancelled?.call() ?? false) {
-      throw const DownloadRefused('Cancelled.', kind: DownloadFailureKind.cancelled);
-    }
+    final extractRes = tool.kind == SevenZipToolKind.sevenZip
+        ? await _runExternalProcess(
+            tool.executable,
+            <String>['x', '-y', '-bd', '-p', '-sccUTF-8', '-o$extractDir', '--', archivePath],
+            timeout: _sevenZipExtractTimeout,
+            cancel: cancel,
+            isCancelled: isCancelled,
+            captureStdout: false,
+          )
+        : await _runExternalProcess(
+            tool.executable,
+            <String>['-xf', archivePath, '-C', extractDir],
+            timeout: _sevenZipExtractTimeout,
+            cancel: cancel,
+            isCancelled: isCancelled,
+            captureStdout: false,
+          );
     if (extractRes.exitCode != 0) {
-      final err = '${extractRes.stderr}'.toLowerCase();
+      final err = extractRes.stderr.toLowerCase();
       if (tool.kind == SevenZipToolKind.bsdtar && (err.contains('lzma') || err.contains('unsupported'))) {
         throw DownloadRefused('${item.name}: system tar cannot unpack this .7z codec. Install 7-Zip or download manually.');
       }
@@ -2022,9 +2313,11 @@ Future<int> extractSevenZip({
 
     final baseNorm = pnorm(extractDir);
     final basePrefix = baseNorm.endsWith('/') ? baseNorm : '$baseNorm/';
+    final baseSlash = extractDir.replaceAll(r'\', '/');
+    final baseRawPrefix = baseSlash.endsWith('/') ? baseSlash : '$baseSlash/';
     final libs = allowLibraries || item.allowLibraries;
     var count = 0;
-    for (final entity in extractDirectory.listSync(recursive: true, followLinks: false)) {
+    await for (final entity in extractDirectory.list(recursive: true, followLinks: false)) {
       if (isCancelled?.call() ?? false) {
         throw const DownloadRefused('Cancelled.', kind: DownloadFailureKind.cancelled);
       }
@@ -2039,7 +2332,11 @@ Future<int> extractSevenZip({
       if (!normPath.startsWith(basePrefix)) {
         throw DownloadRefused('Path not safe: ${entity.path}');
       }
-      final rawRel = normPath.substring(basePrefix.length);
+      final entitySlash = entity.path.replaceAll(r'\', '/');
+      final rawRel = entitySlash.length > baseRawPrefix.length &&
+              entitySlash.substring(0, baseRawPrefix.length).toLowerCase() == baseRawPrefix.toLowerCase()
+          ? entitySlash.substring(baseRawPrefix.length)
+          : normPath.substring(basePrefix.length);
       validateRawArchiveEntryPath(rawRel);
       final rel = placeEntry(item, rawRel, allowPrograms: allowPrograms, allowLibraries: libs);
       if (rel == null) {
@@ -2053,7 +2350,17 @@ Future<int> extractSevenZip({
         throw DownloadRefused('${item.name}: could not read unpacked file $rawRel.');
       }
       try {
-        staged.addFileFrom(rel, src, allowPrograms: allowPrograms, allowLibraries: libs);
+        if (!allowPrograms && !(libs && isSharedLibraryName(rel)) && looksLikeProgram(src.read(0, 4))) {
+          continue;
+        }
+        await staged.addFileFromAsync(
+          rel,
+          src,
+          allowPrograms: allowPrograms,
+          allowLibraries: libs,
+          cancelled: isCancelled,
+          onProgress: onProgress,
+        );
       } finally {
         src.close();
       }
@@ -2071,8 +2378,8 @@ Future<int> extractSevenZip({
     return count;
   } finally {
     try {
-      if (extractDirectory.existsSync()) {
-        extractDirectory.deleteSync(recursive: true);
+      if (FileSystemEntity.typeSync(extractDir, followLinks: false) == FileSystemEntityType.directory) {
+        await extractDirectory.delete(recursive: true);
       }
     } on Object {
       // best-effort temp cleanup

@@ -12,8 +12,41 @@ import 'goldsrc.dart' show ff4;
 import 'record.dart';
 
 final Uint8List qwStatus = concatBytes([ff4, latin1Bytes('status 23\n')]);
-final RegExp _countLine = RegExp(r'^\d+ -?\d+ \d+ \d+ "');
 final RegExp _playerLine = RegExp(r'^(\d+) (-?\d+) (\d+) (\d+) "(.*?)"');
+
+String _qwText(String s) => decodeQuakeCharset(rawText(s, RawText.quake));
+Map<String, String> _qwKeyVals(String s) => keyVals(s)..updateAll((_, v) => _qwText(v));
+
+bool _isQwBotName(String name) {
+  final t = name.trim().toUpperCase();
+  return t.startsWith('BOT:') || t.startsWith('[BOT]');
+}
+
+({List<PlayerInfo> players, int bots, bool botsByServer}) _parseQwPlayers(
+  Iterable<String> lines, {
+  required int pingMs,
+  required String host,
+}) {
+  final players = <PlayerInfo>[];
+  var bots = 0;
+  var namedBots = 0;
+  for (final ln in lines.take(1024)) {
+    final m = _playerLine.firstMatch(ln);
+    if (m == null) continue;
+    final name = _qwText(m.group(5)!);
+    final score = TextSafe.toInt(m.group(2));
+    final ping = m.group(4)!;
+    players.add(PlayerInfo(name, score, ping));
+    final isNamedBot = _isQwBotName(name);
+    if (ping == '0' || isNamedBot) {
+      bots++;
+      if (isNamedBot) namedBots++;
+    }
+  }
+  final remote = pingMs > 0 && host != '127.0.0.1' && host != '::1';
+  final botsByServer = bots > 0 && (namedBots == bots || (bots == players.length && remote));
+  return (players: players, bots: bots, botsByServer: botsByServer);
+}
 
 class QuakeWorldFamily extends QueryFamily {
   @override
@@ -25,15 +58,12 @@ class QuakeWorldFamily extends QueryFamily {
   ServerRecord? parse(GameDef d, Uint8List r, Endpoint from, int pingMs) {
     if (r.length < 8 || r[4] != 0x6E) return null;
     final ls = latin1Of(r, 5).split('\n');
-    final kq = rawKeyVals(ls[0], RawText.quake);
-    var np = 0;
-    for (final ln in ls.skip(1).take(1024)) {
-      if (_countLine.hasMatch(ln)) np++;
-    }
+    final kq = _qwKeyVals(ls[0]);
+    final parsed = _parseQwPlayers(ls.skip(1), pingMs: pingMs, host: from.host);
     return ServerRecord(
       name: sOf(kq, 'hostname'),
       game: d.name,
-      players: np,
+      players: parsed.players.length,
       max: iOf(kq, 'maxclients'),
       map: sOf(kq, 'map'),
       pingMs: pingMs,
@@ -41,6 +71,8 @@ class QuakeWorldFamily extends QueryFamily {
       port: from.port,
       password: iOf(kq, 'needpass') > 0,
       mode: sOf(kq, 'mode'),
+      bots: parsed.bots,
+      botsByServer: parsed.botsByServer,
       version: sOf(kq, '*version'),
       desc: sOf(kq, '*gamedir'),
     );
@@ -68,19 +100,18 @@ class QuakeWorldFamily extends QueryFamily {
     }
     if (t == null) return;
     final ls = latin1Of(t, 5).split('\n');
-    final kq = rawKeyVals(ls[0], RawText.quake);
+    final kq = _qwKeyVals(ls[0]);
     final parts = ls[0].split(r'\');
     for (var i = 1; i + 1 < parts.length; i += 2) {
-      res.rules.add((parts[i], rawText(parts[i + 1], RawText.quake)));
+      res.rules.add((parts[i], _qwText(parts[i + 1])));
     }
-    for (final ln in ls.skip(1).take(1024)) {
-      final m = _playerLine.firstMatch(ln);
-      if (m != null) res.players.add(PlayerInfo(rawText(m.group(5)!, RawText.quake), TextSafe.toInt(m.group(2)), m.group(4)!));
-    }
+    final parsed = _parseQwPlayers(ls.skip(1), pingMs: fa[0], host: c.ip);
+    res.players.addAll(parsed.players);
+    res.playersReceived = true;
     res.info = ServerRecord(
       name: sOf(kq, 'hostname'),
       game: c.d.name,
-      players: res.players.length,
+      players: parsed.players.length,
       max: iOf(kq, 'maxclients'),
       map: sOf(kq, 'map'),
       pingMs: fa[0],
@@ -89,6 +120,8 @@ class QuakeWorldFamily extends QueryFamily {
       password: iOf(kq, 'needpass') > 0,
       // rule 38: `mode` as in the list, else the folder
       mode: sOf(kq, 'mode').isNotEmpty ? sOf(kq, 'mode') : sOf(kq, '*gamedir'),
+      bots: parsed.bots,
+      botsByServer: parsed.botsByServer,
       queryPort: c.qport,
     );
   }

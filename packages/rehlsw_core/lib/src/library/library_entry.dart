@@ -615,12 +615,60 @@ class Library {
             ? (entry: r.entry, title: r.title, note: versionNote(r.entry, shown, modOf: modOf, clean: false))
             : r,
     ];
+    // Disambiguate entries that still share an identical (title, note) by shortest distinguishing folder name.
+    final groups = <String, List<int>>{};
+    for (var i = 0; i < rows.length; i++) {
+      final r = rows[i];
+      if (r.entry.showVersion == false) continue;
+      (groups['${r.title.toLowerCase()}\n${r.note.toLowerCase()}'] ??= <int>[]).add(i);
+    }
+    for (final idxs in groups.values) {
+      if (idxs.length < 2) continue;
+      final tags = _distinctEntryTags([for (final i in idxs) rows[i].entry]);
+      for (var j = 0; j < idxs.length; j++) {
+        final tag = tags[j];
+        if (tag.isEmpty) continue;
+        final cur = rows[idxs[j]];
+        final nextNote = cur.note.isEmpty ? tag : '${cur.note} ($tag)';
+        rows[idxs[j]] = (entry: cur.entry, title: cur.title, note: nextNote);
+      }
+    }
     rows.sort((a, b) {
       // list order of game names (05 L14, letters folded L15a): Doom II before Doom 3
       final t = compareGameNames(a.title, b.title);
       return t != 0 ? t : a.note.toLowerCase().compareTo(b.note.toLowerCase());
     });
     return rows;
+  }
+
+  /// Shortest distinguishing folder label (falling back to mod folder or exe filename) for colliding library rows.
+  List<String> _distinctEntryTags(List<LibraryEntry> entries) {
+    final segs = <List<String>>[
+      for (final e in entries)
+        (() {
+          final rawDir = e.path.trim().isNotEmpty ? e.path.trim() : pdir(e.exePath.trim());
+          final clean = rawDir.replaceAll(r'\', '/').replaceFirst(RegExp(r'/+$'), '');
+          return [for (final s in clean.split('/')) if (s.isNotEmpty) s];
+        })(),
+    ];
+    final maxDepth = segs.fold<int>(0, (m, l) => l.length > m ? l.length : m);
+    for (var depth = 1; depth <= maxDepth; depth++) {
+      final labels = <String>[
+        for (final l in segs) l.isEmpty ? '' : l.sublist(l.length > depth ? l.length - depth : 0).join('/'),
+      ];
+      if (labels.every((s) => s.isNotEmpty) && {for (final s in labels) s.toLowerCase()}.length == labels.length) {
+        return labels;
+      }
+    }
+    final mods = <String>[for (final e in entries) modOf(e).trim()];
+    if (mods.every((s) => s.isNotEmpty) && {for (final s in mods) s.toLowerCase()}.length == mods.length) {
+      return mods;
+    }
+    final exes = <String>[for (final e in entries) pname(e.exePath).trim()];
+    if (exes.every((s) => s.isNotEmpty) && {for (final s in exes) s.toLowerCase()}.length == exes.length) {
+      return exes;
+    }
+    return [for (final l in segs) l.isEmpty ? '' : l.last];
   }
 
   LibraryEntry? byId(String id) {

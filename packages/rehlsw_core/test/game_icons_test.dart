@@ -102,4 +102,19 @@ void main() {
       expect(exists(icon), isTrue, reason: '$icon.png');
     }
   });
+
+  test('TrackMania editions share trackmania_nf and orphaned tf2.png is absent', () {
+    for (final game in const <String>[
+      'TrackMania Nations Forever',
+      'TrackMania Nations ESWC',
+      'TrackMania United Forever',
+    ]) {
+      expect(icons.of(game), 'trackmania_nf', reason: game);
+      expect(icons.shown(game, '', exists), 'trackmania_nf', reason: game);
+    }
+    expect(exists('trackmania_nf'), isTrue);
+    expect(exists('teamfortress2'), isTrue);
+    expect(exists('hl2_tf2'), isTrue);
+    expect(exists('tf2'), isFalse);
+  });
 }

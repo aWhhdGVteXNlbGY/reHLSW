@@ -59,15 +59,32 @@ String q3ModeName(int n, String raw) {
   };
 }
 
+/// True when [d] uses Quake-style caret color codes (`^0`..`^9`, `^xRGB`, `^cRGB`).
+bool usesCaretColorCodes(GameDef? d) {
+  if (d == null) return false;
+  final fam = d.family;
+  if (fam == 'q3' || fam == 'd3' || fam == 'qw' || fam == 'q2') return true;
+  return d.key == 'quakelive' || d.steamApp == 282440 || d.key == 'halflife_xash3d';
+}
+
 /// The mode through the game's modes table, else the Quake 3 names; a word stays.
 String q3ModeFor(GameDef d, Map<String, String> kv) {
   var raw = sOf(kv, 'g_gametype').isNotEmpty ? sOf(kv, 'g_gametype') : sOf(kv, 'gametype');
   // DarkPlaces (Xonotic) sends no g_gametype, its game type leads qcstatus (without it every server would be Free For All)
   if (raw.isEmpty) raw = _qcModeRx.firstMatch(sOf(kv, 'qcstatus'))?.group(1)?.toLowerCase() ?? '';
+  raw = Q3Text.plain(raw).trim();
   if (raw.isEmpty) return '';
   final n = tryInt(raw) ?? 0;
   // rule 35b: a word not in the table stays (a mod's own game type), a number not in it gives none
-  if (d.modes != null) return d.modes![raw] ?? (tryInt(raw) == null ? raw : '');
+  if (d.modes != null) {
+    final mapped = tableMode(d, raw);
+    if (mapped != raw) return mapped;
+    final low = raw.toLowerCase();
+    for (final e in d.modes!.entries) {
+      if (e.key.toLowerCase() == low) return e.value;
+    }
+    return tryInt(raw) == null ? raw : '';
+  }
   return q3ModeName(n, raw);
 }
 
@@ -123,6 +140,9 @@ abstract final class Q3Text {
         sb.write(t.substring(from, i));
         i += n - 1;
         from = i + 1;
+      } else if (i == t.length - 1 && t.length > 1 && t.codeUnitAt(i - 1) != 0x5E) {
+        sb.write(t.substring(from, i));
+        from = t.length;
       }
     }
     if (from == 0) return t;
@@ -208,6 +228,17 @@ bool _isEmptyStatus(Map<String, String> kv, int players) =>
 
 bool _isWarforkSpec(GameDef d, int score) => (d.key == 'warfork' || d.key == 'warsow') && score == -9999;
 
+final RegExp _codBotNameRx = RegExp(r'^bot\d+$', caseSensitive: false);
+
+bool _isQ3BotPlayer(GameDef d, {required String name, required int score, required String ping}) {
+  if (_isWarforkSpec(d, score)) return false;
+  if (ping == '0') return true;
+  if (d.key.startsWith('callofduty') && ping == '999') {
+    return _codBotNameRx.hasMatch(Q3Text.plain(name).trim());
+  }
+  return false;
+}
+
 ({int bots, bool botsByServer}) _q3BotCount(
   Map<String, String> kv, {
   required int clients,
@@ -268,8 +299,9 @@ class Quake3Family extends QueryFamily {
         final pl = parseQ3PlayerLine(ln);
         if (pl != null) {
           cl++;
-          if (pl.$3 == '0' && !_isWarforkSpec(d, pl.$2)) bo++;
-          roster.add((pl.$2, rawText(pl.$1, RawText.q3)));
+          final rawName = rawText(pl.$1, RawText.q3);
+          if (_isQ3BotPlayer(d, name: rawName, score: pl.$2, ping: pl.$3)) bo++;
+          roster.add((pl.$2, rawName));
         }
       }
       if (_isEmptyStatus(sk, cl)) return null;
@@ -433,7 +465,9 @@ class Quake3Family extends QueryFamily {
     }
     res.players.addAll(pls);
     res.playersReceived = true;
-    final ping0Bots = res.players.where((x) => x.ping == '0' && !_isWarforkSpec(d, x.score)).length;
+    final ping0Bots = res.players
+        .where((x) => _isQ3BotPlayer(d, name: x.name, score: x.score, ping: x.ping))
+        .length;
     final bc = _q3BotCount(kv, clients: res.players.length, ping0Bots: ping0Bots, isStatus: true, pingMs: ping, host: c.ip);
     res.info = ServerRecord(
       name: sOf(kv, 'sv_hostname').isNotEmpty ? sOf(kv, 'sv_hostname') : sOf(kv, 'hostname'),

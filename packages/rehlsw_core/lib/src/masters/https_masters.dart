@@ -501,6 +501,8 @@ List<DdnetServer> parseDdnet(String json, String gameName) {
     int n(Object? v) => v is int && v >= 0 && v <= 1024 ? v : 0;
     final map = info['map'] is Map ? s((info['map'] as Map)['name'], 64) : '';
     final clients = info['clients'] is List ? (info['clients'] as List).length : 0;
+    final rawMode = s(info['game_type'], 32);
+    final mode = RegExp(r'^\d+$').hasMatch(rawMode) ? '' : rawMode;
     out.add(DdnetServer(
         ep,
         six != null,
@@ -514,7 +516,7 @@ List<DdnetServer> parseDdnet(String json, String gameName) {
           host: ep.host,
           port: ep.port,
           password: info['passworded'] == true,
-          mode: s(info['game_type'], 32),
+          mode: mode,
           version: s(info['version'], 32),
           queryPort: ep.port,
         )));
@@ -580,14 +582,16 @@ List<ServerRecord> parseOpenMp(String json, String gameName) {
     if (addr == null || v4Bytes(addr.$1) == null || !publicV4(addr.$1) || addr.$2 < 1 || addr.$2 > 65535) continue;
     if (!have.add('${addr.$1}:${addr.$2}')) continue;
     String s(Object? v, int max) => v is String ? TextSafe.clean(v, max) : '';
+    String sColor(Object? v, int max) =>
+        v is String ? TextSafe.clean(stripSampColorTags(rawText(v, RawText.latin1)), max) : '';
     int n(Object? v) => v is int && v >= 0 && v <= 10000 ? v : 0;
     out.add(ServerRecord(
-      name: s(core['hn'], 128),
+      name: sColor(core['hn'], 128),
       game: gameName,
       players: n(core['pc']),
       max: n(core['pm']),
-      map: s(core['la'], 64),
-      mode: s(core['gm'], 64),
+      map: sColor(core['la'], 64),
+      mode: sColor(core['gm'], 64),
       password: core['pa'] == true,
       version: s(core['vn'], 32),
       pingMs: 0,
@@ -636,6 +640,9 @@ List<ServerRecord> parseSoldat(String json, String gameName) {
     String s(Object? v, int max) => v is String ? TextSafe.clean(v, max).trim() : '';
     int n(Object? v) => v is int && v >= 0 && v <= 1000 ? v : 0;
     final name = s(item['Name'], 128);
+    final acRaw = item['AC'];
+    final acStr = acRaw is bool ? '$acRaw' : s(acRaw, 16);
+    final raw = acStr.isEmpty ? null : (ciMap<String>()..['anticheat'] = acStr);
     out.add(ServerRecord(
       name: name.isNotEmpty ? name : '$ip:$port',
       game: gameName,
@@ -651,6 +658,7 @@ List<ServerRecord> parseSoldat(String json, String gameName) {
       host: ip,
       port: port,
       queryPort: port,
+      raw: raw,
     ));
   }
   return out;
@@ -1947,6 +1955,9 @@ List<ServerRecord> parseLuanti(String json, String gameName) {
     if (!_luantiHostOk(addr)) continue;
     if (!have.add('${addr.toLowerCase()}:$port')) continue;
     final name = s(item['name'], 120);
+    final gameId = s(item['gameid'], 64);
+    final gameIdLow = gameId.toLowerCase();
+    final mode = (gameIdLow == 'luanti' || gameIdLow == 'minetest') ? '' : gameId;
     out.add(ServerRecord(
       name: name.isNotEmpty ? name : '$addr:$port',
       game: gameName,
@@ -1954,7 +1965,7 @@ List<ServerRecord> parseLuanti(String json, String gameName) {
       players: n(item['clients'], 10000),
       max: n(item['clients_max'], 10000),
       map: s(item['mapgen'], 64),
-      mode: s(item['gameid'], 64),
+      mode: mode,
       password: item['password'] == true,
       version: s(item['version'], 40),
       desc: s(item['description'], 200),

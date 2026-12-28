@@ -349,7 +349,14 @@ class FakeNet implements ServerNet {
   }
 
   @override
-  ServerTracker? tracker(GameDef d, String host, int port, int qport, {void Function(LiveResult partial)? onPartial}) => null;
+  ServerTracker? tracker(
+    GameDef d,
+    String host,
+    int port,
+    int qport, {
+    void Function(LiveResult partial)? onPartial,
+    String carrierHint = '',
+  }) => null;
 
   /// Cancellation predicate of the last [lanSearch] call (for tests verifying Stop refresh).
   bool Function()? lastLanCancelled;

@@ -214,6 +214,242 @@ void main() {
     expect(m2.view.map((r) => r.rec.host).toList(), ['8.8.4.10']);
     m2.dispose();
   });
+
+  test('mid-scan _streamFlush judges pending feed rows, mirrors.farms, protects shared-IP tenants, and supports mid-scan untick', () async {
+    const css = 'Counter-Strike: Source';
+    final bans = BanList(null, now: () => DateTime.utc(2026, 12, 28))
+      ..loadRemoteText('$banListV3Version\n'
+          'cs_source\t8.8.4.10\t27015\t$mirrorBan\t2026-12-20T00:00:00Z\t2026-12-28T00:00:00Z\n');
+    expect(bans.remoteCount, 1);
+    final net = _MidScanFakeNet(bans);
+    final m = ServersModel(
+      catalog: catalog,
+      net: net,
+      settings: plat.Settings()
+        ..setBool('srv.hideDead', false)
+        ..setBool('srv.hideFake', true),
+      fs: plat.MemFs(),
+      userDir: '/user',
+    );
+    addTearDown(m.dispose);
+
+    m.chooseGame(css);
+    await net.started.future;
+
+    // Pending feed rows arrive: 1 banned, 1 clean, 8 clone-flood duplicates on one IP, and 3 rows on a shared IP.
+    final feedRows = <ServerRecord>[
+      const ServerRecord(name: 'Clean CSS', game: css, players: 12, max: 32, map: 'de_dust2', pingMs: 0, host: '8.8.4.1', port: 27015, appId: 240),
+      const ServerRecord(name: 'Banned CSS', game: css, players: 28, max: 32, map: 'de_dust2', pingMs: 0, host: '8.8.4.10', port: 27015, appId: 240),
+      for (var i = 0; i < 8; i++)
+        ServerRecord(name: 'MIRAGE CLONE', game: css, players: 31, max: 32, map: 'de_mirage', pingMs: 0, host: '8.8.4.20', port: 27015 + i, appId: 240),
+      const ServerRecord(name: 'CUP Marco', game: css, players: 0, max: 30, map: 'de_dust2', pingMs: 0, host: '144.31.85.62', port: 33333, appId: 240),
+      const ServerRecord(name: 'DEATHMATCH DRIVE', game: css, players: 0, max: 32, map: 'de_dust2', pingMs: 0, host: '144.31.85.62', port: 51316, appId: 240),
+      const ServerRecord(name: 'DEATHMATCH DRIVE', game: css, players: 0, max: 32, map: 'de_dust2', pingMs: 0, host: '144.31.85.62', port: 51317, appId: 240),
+    ];
+    net.listed!(feedRows);
+    await Future<void>.delayed(ServersModel.streamFlushEvery + const Duration(milliseconds: 60));
+
+    // Pending feed rows are already judged mid-scan: banned row and 7/8 clone flood rows are hidden.
+    expect(m.scanning, isTrue);
+    expect(m.view.any((r) => r.rec.host == '8.8.4.10'), isFalse, reason: 'banned pending feed row hidden immediately');
+    expect(m.view.where((r) => r.rec.host == '8.8.4.20').length, 1, reason: 'pending feed clone flood collapsed to 1');
+
+    // sampleFarms proves 144.31.85.62 inflated mid-scan and triggers onFarmsUpdated.
+    m.mirrors.farms.set('144.31.85.62', 'sample: UDP player count inflated over Steam list', gameKey: 'cs_source');
+    m.onFarmsUpdated();
+    expect(m.view.where((r) => r.rec.host == '144.31.85.62'), isEmpty, reason: 'unanswered ports on proven farm IP hidden immediately');
+
+    // Shared-IP clean tenant :33333 answers UDP with 0/30 proto=17, while fake proxy :51316 answers 26/32 proto=24.
+    net.found!(const ServerRecord(name: 'CUP Marco', game: css, players: 0, max: 30, map: 'de_dust2', pingMs: 22, host: '144.31.85.62', port: 33333, proto: 17, appId: 240));
+    net.found!(const ServerRecord(name: 'DEATHMATCH DRIVE', game: css, players: 26, max: 32, map: 'de_dust2', pingMs: 22, host: '144.31.85.62', port: 51316, proto: 24, appId: 240));
+    await Future<void>.delayed(ServersModel.streamFlushEvery + const Duration(milliseconds: 60));
+
+    expect(m.view.any((r) => r.rec.host == '144.31.85.62' && r.rec.port == 33333), isTrue, reason: 'clean proto=17 tenant protected from inflated-count farm verdict');
+    expect(m.view.any((r) => r.rec.host == '144.31.85.62' && r.rec.port == 51316), isFalse, reason: 'inflated proto=24 proxy stays hidden');
+
+    // Unticking Hide fake servers mid-scan reveals all rows immediately without breaking the scan.
+    m.setFilters(fake: false);
+    expect(m.view.length, feedRows.length);
+    m.setFilters(fake: true);
+    expect(m.view.any((r) => r.rec.host == '144.31.85.62' && r.rec.port == 51316), isFalse);
+
+    net.done.complete(feedRows);
+    await pumpEventQueue();
+    expect(m.scanning, isFalse);
+  });
+
+  test('ClientObserver runs bounded checks on populated farm-suspect CS2 ports even when feedUsed is true', () async {
+    const cs2 = 'Counter-Strike 2';
+    final farmRows = <ServerRecord>[
+      for (var i = 0; i < 55; i++)
+        ServerRecord(
+          name: 'FB-CS.RU $i',
+          game: cs2,
+          players: 63,
+          max: 64,
+          map: 'de_mirage',
+          pingMs: 25,
+          host: '87.252.237.162',
+          port: 10000 + i,
+          proto: 17,
+          appId: 730,
+        ),
+    ];
+    final net = FakeNet(internet: {cs2: farmRows}, feedUsed: true);
+    final m = model(net: net)..hasFeedUrl = () => true;
+    addTearDown(m.dispose);
+    m.chooseGame(cs2);
+    await pumpEventQueue();
+    expect(net.observeCalls, 1, reason: 'bounded CS2 farm suspects run ClientObserver even on feedUsed scans');
+  });
+
+  test('ListRow.answer clears stale listed when A2S_INFO players or map differ, and fakeReport deduplicates g.log + g.rows', () async {
+    const base = ServerRecord(name: 'S', game: 'Counter-Strike 1.6', players: 30, max: 32, map: 'de_dust2', pingMs: 20, host: '198.51.100.5', port: 27015, listed: 3);
+    final row = ListRow(base, query: const Endpoint('198.51.100.5', 27015));
+    // Identical players + map keeps prior listed.
+    row.answer(base.copyWith(listed: -1));
+    expect(row.rec.listed, 3);
+    // Changed player count clears stale listed.
+    row.answer(base.copyWith(players: 12, listed: -1));
+    expect(row.rec.listed, -1);
+    // Changed map clears stale listed.
+    row.answer(base.copyWith(listed: 3));
+    expect(row.rec.listed, 3);
+    row.answer(base.copyWith(map: 'de_inferno', listed: -1));
+    expect(row.rec.listed, -1);
+
+    // fakeReport deduplicates entries present in both g.log and g.rows by host:port.
+    const dupRec = ServerRecord(name: 'Dup Fake', game: 'Quake 3 Arena', players: 40, max: 32, map: 'q3dm6', pingMs: 25, host: '203.0.113.77', port: 27960);
+    final net = FakeNet(internet: {'Quake 3 Arena': [dupRec]});
+    final m = model(net: net);
+    addTearDown(m.dispose);
+    m.chooseGame('Quake 3 Arena');
+    await pumpEventQueue();
+    final g = m.internetList!;
+    g.log = <FakeEntry>[FakeEntry(fakeItemOf(dupRec), '40 players on 32 slots')];
+    expect(g.rows.single.fake, isNotNull);
+    final (_, report) = m.fakeReport();
+    expect(report, startsWith('1 servers hidden in Quake 3 Arena\n'));
+    expect('203.0.113.77:27960'.allMatches(report).length, 1);
+  });
+
+  test('recordFromJson preserves playersExcludeBots across cache round-trip and avoids DayZ bot-farm false positive', () {
+    const dayzRec = ServerRecord(
+      name: 'DayZ EU Feed',
+      game: 'DayZ',
+      gameKey: 'dayz',
+      players: 5,
+      max: 60,
+      bots: 5,
+      playersExcludeBots: true,
+      map: 'chernarusplus',
+      pingMs: 0,
+      host: '198.51.100.88',
+      port: 2302,
+      queryPort: 27016,
+      appId: 221100,
+    );
+    final cacheJson = <String, Object?>{'game': 'DayZ', ...dayzRec.toCacheJson()};
+    final restored = recordFromJson(cacheJson)!;
+    expect(restored.playersExcludeBots, isTrue);
+    expect(serverOccupancy(restored).humans, 5);
+    expect(playersText(restored), '5 (10) / 60');
+    final row = ListRow(restored, query: const Endpoint('198.51.100.88', 27016));
+    expect(row.humans, 5);
+    expect(row.fakeItem(family: 'goldsrc').humanPlayers, 5);
+    expect(judgeFakes([row.fakeItem(family: 'goldsrc')], gameKey: 'dayz'), [isNull]);
+  });
+
+  test('delayed follow-up with stale players/listed does not merge onto a live-refreshed row', () async {
+    const cs = 'Counter-Strike 1.6';
+    const initial = ServerRecord(
+      name: 'Growing Pub',
+      game: cs,
+      players: 8,
+      max: 32,
+      map: 'de_dust2',
+      pingMs: 22,
+      host: '198.51.100.90',
+      port: 27015,
+      proto: 48,
+      appId: 10,
+    );
+    final followUpDone = Completer<List<ServerRecord>>();
+    final net = _DelayedFollowUpNet(cs, [initial], followUpDone.future);
+    final m = model(net: net);
+    addTearDown(m.dispose);
+    m.chooseGame(cs);
+    await pumpEventQueue();
+
+    final row = m.internetList!.rows.single;
+    // Live refresh updates the row from 8 players to 24 players before the scan follow-up returns.
+    row.answer(initial.copyWith(players: 24, pingMs: 20));
+    expect(row.rec.players, 24);
+    expect(row.rec.listed, -1);
+
+    // Delayed follow-up arrives with stale players=8, listed=8.
+    followUpDone.complete([initial.copyWith(players: 8, listed: 8)]);
+    await pumpEventQueue();
+
+    expect(row.rec.listed, -1, reason: 'stale listed=8 must not merge onto live-refreshed players=24 row');
+    expect(row.fake, isNull, reason: 'live-refreshed server must not be flagged for stale listed mismatch');
+  });
+}
+
+class _DelayedFollowUpNet extends FakeNet {
+  _DelayedFollowUpNet(this._game, this._rows, this._later);
+  final String _game;
+  final List<ServerRecord> _rows;
+  final Future<List<ServerRecord>> _later;
+
+  @override
+  Future<InternetResult> scan(
+    GameDef d, {
+    void Function(String)? status,
+    ProbeProgress? progress,
+    Set<String> off = const {},
+    bool dropFakes = true,
+    ListSink? listed,
+    RowSink? found,
+    SourcesSink? sources,
+    bool Function(String host)? probeHost,
+    bool Function()? cancelled,
+  }) async {
+    if (d.name != _game) return InternetResult(const <ServerRecord>[]);
+    return InternetResult(_rows, later: _later);
+  }
+}
+
+class _MidScanFakeNet extends FakeNet {
+  _MidScanFakeNet(this._bans);
+  final BanList _bans;
+  ListSink? listed;
+  RowSink? found;
+  final Completer<void> started = Completer<void>();
+  final Completer<List<ServerRecord>> done = Completer<List<ServerRecord>>();
+
+  @override
+  BanList? get bans => _bans;
+
+  @override
+  Future<InternetResult> scan(
+    GameDef d, {
+    void Function(String)? status,
+    ProbeProgress? progress,
+    Set<String> off = const {},
+    bool dropFakes = true,
+    ListSink? listed,
+    RowSink? found,
+    SourcesSink? sources,
+    bool Function(String host)? probeHost,
+    bool Function()? cancelled,
+  }) async {
+    this.listed = listed;
+    this.found = found;
+    if (!started.isCompleted) started.complete();
+    final rows = await done.future;
+    return InternetResult(rows);
+  }
 }
 
 class _BannedFakeNet extends FakeNet {

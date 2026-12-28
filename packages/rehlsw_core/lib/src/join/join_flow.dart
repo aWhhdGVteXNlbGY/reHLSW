@@ -928,6 +928,11 @@ class JoinFlow {
           log.log('Join (Steam, already running): ${e.title} $warmUrl -> ${err ?? 'started'}');
           return err == null ? JoinOutcome('steam', warmUrl, e.exe) : JoinOutcome('failed', err);
         }
+        if (ip == null) {
+          const msg = 'Could not resolve server address for Steam connect.';
+          log.log('Join (Steam, already running): ${e.title} ${r.host}:$sport -> $msg');
+          return const JoinOutcome('failed', msg);
+        }
       }
     }
     final isVrising = ld?.key == 'vrising';

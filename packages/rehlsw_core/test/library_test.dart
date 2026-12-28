@@ -165,12 +165,48 @@ void main() {
       expect(g.joinParams, ['-iwad doom2.wad']);
     });
 
-    test('the disk size of an item from two exact range parts', () async {
+    test('the disk size of an item from two exact range parts and skips non-ZIP archives', () async {
       final zip = makeZip([('a/x.pk3', List.filled(100, 1), false), ('a/y.exe', List.filled(50, 1), false)]);
       final d = Downloader(_RangeTransport(zip));
-      final a = ReleaseAsset(url: 'https://github.com/z', size: zip.length, sha256: 'x', name: 'z');
+      final a = ReleaseAsset(url: 'https://github.com/z.zip', size: zip.length, sha256: 'x', name: 'z.zip');
       expect(await diskSizeOf(d, ClientItem(name: 'i'), a), 100);
       expect(await diskSizeOf(d, ClientItem(name: 'i'), a, allowPrograms: true), 150);
+
+      var hits = 0;
+      final countDl = Downloader(MemTransport({'https://github.com/x': (_) {
+        hits++;
+        return answer(206, Uint8List(0));
+      }}));
+      for (final nonZip in const ['xash3d.7z', 'client.tar.gz', 'client.tar.xz', 'game.AppImage']) {
+        final asset = ReleaseAsset(url: 'https://github.com/x', size: 100000, sha256: 'x', name: nonZip);
+        expect(await diskSizeOf(countDl, ClientItem(name: 'i'), asset), isNull, reason: nonZip);
+      }
+      expect(hits, 0, reason: 'non-ZIP assets must not issue Range GET requests');
+    });
+
+    test('Library.listRows disambiguates identical (title, note) installs by shortest distinguishing folder', () {
+      final fs = MemLibFs();
+      final lib = Library(fs, 'C:/user')
+        ..entries.addAll([
+          LibraryEntry(id: '11111111-0000-4000-8000-000000000001')
+            ..title = 'Quake 3 Arena'
+            ..gameKey = 'quake3'
+            ..path = r'C:\Games\Quake3Arena'
+            ..exePath = r'C:\Games\Quake3Arena\ioquake3\ioquake3.x86_64.exe'
+            ..clientName = 'ioquake3',
+          LibraryEntry(id: '11111111-0000-4000-8000-000000000002')
+            ..title = 'Quake 3 Arena'
+            ..gameKey = 'quake3'
+            ..path = r'C:\Games\Quake-3'
+            ..exePath = r'C:\Games\Quake-3\ioquake3.x86_64.exe'
+            ..clientName = 'ioquake3',
+        ]);
+      final rows = lib.listRows();
+      expect(rows.length, 2);
+      expect(rows.map((r) => '${r.title} | ${r.note}').toList(), [
+        'Quake 3 Arena | ioquake3 (Quake-3)',
+        'Quake 3 Arena | ioquake3 (Quake3Arena)',
+      ]);
     });
   });
 

@@ -44,8 +44,8 @@ extras:
   - name: Jedi Knight 2 on Steam
     manual: yes
     page: https://store.steampowered.com/app/6030/
-    group: Game data
+    group: Store
   - name: Jedi Knight 2 on GOG
     manual: yes
     page: https://www.gog.com/en/game/star_wars_jedi_knight_ii_jedi_outcast
-    group: Game data
+    group: Store

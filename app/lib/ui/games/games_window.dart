@@ -5,7 +5,7 @@ import 'package:flutter/gestures.dart' show kPrimaryMouseButton, kSecondaryMouse
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:rehlsw_core/rehlsw_core.dart'
-    show counted, GameAct, GameDef, LibraryEntry, ProcessLauncher;
+    show counted, DebugLog, GameAct, GameDef, LibraryEntry, ProcessLauncher, versionTailRx;
 
 import '../../core/add_game.dart' show AddGameSys;
 import '../../core/desktop.dart';
@@ -36,6 +36,26 @@ import 'game_options.dart';
 import 'games_flows.dart';
 
 export 'game_icon_of.dart';
+
+/// Resolves the client-manifest game key for [r], mapping Steam Half-Life mods
+/// (such as CS 1.6 under `halflife_steam` with `-game cstrike`) and base Half-Life
+/// entries to their open-source client manifests when [r.gameKey] has no direct manifest.
+String clientGameKeyFor(AppLibrary lib, GameRow r) {
+  if (lib.clientsOf(r.gameKey).any((m) => m.steamApp == 0)) {
+    return r.gameKey;
+  }
+  if (r.gameKey == 'halflife_steam' && r.mod.toLowerCase() == 'cstrike') {
+    if (lib.clientsOf('counterstrike16').any((m) => m.steamApp == 0)) {
+      return 'counterstrike16';
+    }
+  }
+  if ((r.gameKey == 'halflife_steam' || r.gameKey == 'halflife_won') && r.mod.isEmpty) {
+    if (lib.clientsOf('halflife_xash3d').any((m) => m.steamApp == 0)) {
+      return 'halflife_xash3d';
+    }
+  }
+  return r.gameKey;
+}
 
 /// The size the Games window opens at (13 S50): its kept visible size, else the old window's 287 x 636 in the Original
 /// looks (13 S97d, S98d) and the design's 290 x 640 elsewhere.
@@ -378,15 +398,20 @@ class _GamesWindowState extends State<GamesWindow> {
 
   /// The install windows of a game (menu, double click on an available game), in their own window.
   void _install(GameRow r, {LibraryEntry? existing}) => unawaited(() async {
+    final resolvedKey = clientGameKeyFor(widget.library, r);
+    final dialogTitle = 'Install - ${r.title.replaceFirst(versionTailRx, '')}';
+    if (DebugLog.enabled) {
+      DebugLog.log('install', 'open game=$resolvedKey title=${DebugLog.safeVal('title', r.title, maxLen: 48)}');
+    }
     LibraryEntry? toLaunch;
     await runInDialogWindow(
       context,
-      title: 'Install',
+      title: dialogTitle,
       size: const Size(440, 556),
       run: (host) async {
         await _flows.install(
           host,
-          r.gameKey,
+          resolvedKey,
           existing: existing,
           onLaunch: widget.actions.launch == null
               ? null
@@ -589,7 +614,8 @@ class _GamesWindowState extends State<GamesWindow> {
     }
     final a = widget.actions;
     final e = r.entry;
-    final installable = widget.library.clientsOf(r.gameKey).any((m) => m.steamApp == 0);
+    final resolvedKey = clientGameKeyFor(widget.library, r);
+    final installable = widget.library.clientsOf(resolvedKey).any((m) => m.steamApp == 0);
     final config = e == null ? '' : configProgramOf(widget.library, e);
     final own = _own.isOwn(r.gameKey);
     final gameName = widget.library.catalog.byKey(r.gameKey)?.name ?? r.title;
@@ -708,7 +734,7 @@ class _GamesWindowState extends State<GamesWindow> {
   /// A double click or Enter on a row: my game starts, an install that did not finish resumes (08 G8a, never
   /// started), an available game with a free client installs.
   void _open(GameRow r) {
-    final free = widget.library.clientsOf(r.gameKey).any((m) => m.steamApp == 0);
+    final free = widget.library.clientsOf(clientGameKeyFor(widget.library, r)).any((m) => m.steamApp == 0);
     if (r.entry?.incomplete ?? false) {
       if (free) {
         _install(r, existing: r.entry);
@@ -1168,6 +1194,7 @@ class _GamesWindowState extends State<GamesWindow> {
           );
 
           final interactive = Listener(
+            key: r.incompatible ? null : ValueKey<String>('game-item:${r.id}'),
             behavior: HitTestBehavior.opaque,
             onPointerDown: (e) => _rowDown(r, e),
             child: MouseRegion(
@@ -1181,7 +1208,7 @@ class _GamesWindowState extends State<GamesWindow> {
             ),
           );
           if (r.incompatible) {
-            return HoverTip(message: () => r.incompatReason, child: interactive);
+            return HoverTip(key: ValueKey<String>('game-item:${r.id}'), message: () => r.incompatReason, child: interactive);
           }
           return interactive;
         }

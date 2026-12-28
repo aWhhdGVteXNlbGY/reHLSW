@@ -32,7 +32,7 @@
     {
       "text": "x^",
       "has": false,
-      "strip": "x^"
+      "strip": "x"
     },
     {
       "text": "^ space",

@@ -83,8 +83,8 @@ extras:
   - name: Quake on Steam
     manual: yes
     page: https://store.steampowered.com/app/2310/
-    group: Game data
+    group: Store
   - name: Quake on GOG
     manual: yes
     page: https://www.gog.com/en/game/quake_the_offering
-    group: Game data
+    group: Store

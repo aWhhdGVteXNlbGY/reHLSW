@@ -344,6 +344,9 @@ void main() {
       expect(shouldSkipGameDataFile('cstrike/dlls/libfoo.so.1', skip), isTrue);
       expect(shouldSkipGameDataFile('cstrike/extras.pk3', skip), isTrue);
       expect(shouldSkipGameDataFile('.rehlsw-game', skip), isTrue);
+      for (final unsafe in const ['a.com', 'a.scr', 'a.lnk', 'a.url', 'a.hta', 'a.js', 'a.py', 'a.jar', 'a.reg', 'a.run']) {
+        expect(shouldSkipGameDataFile('valve/$unsafe', skip), isTrue, reason: unsafe);
+      }
 
       expect(shouldSkipGameDataFile('valve/halflife.wad', skip), isFalse);
       expect(shouldSkipGameDataFile('cstrike/liblist.gam', skip), isFalse);

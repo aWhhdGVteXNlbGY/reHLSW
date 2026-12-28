@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:rehlsw/core/clean_exit.dart';
 import 'package:rehlsw/core/desktop.dart';
 import 'package:rehlsw/core/game_actions.dart';
 import 'package:rehlsw/core/library.dart';
@@ -667,7 +668,253 @@ void main() {
       expect(parsed, isNotNull);
       expect(parsed!.listed, 3);
     });
+
+    test('cancelling an in-progress scan via chooseGame retains sidebar count without persisting incomplete cache', () async {
+      const q3 = 'Quake 3 Arena';
+      const ut = 'Unreal Tournament';
+      final hold = Completer<void>();
+      final net = _StreamHoldNet(
+        holdGame: q3,
+        scanHold: hold,
+        internet: <String, List<ServerRecord>>{
+          ut: <ServerRecord>[rec('UT Deck', '203.0.113.1', 7777, game: ut, ping: 25)],
+        },
+      );
+      final fs = plat.MemFs();
+      final m = model(net: net, fs: fs);
+      addTearDown(m.dispose);
+
+      m.chooseGame(q3);
+      await pumpEventQueue();
+      expect(m.scanning, isTrue);
+      net.listedSink?.call(<ServerRecord>[
+        rec('Q3 Alpha', '198.51.100.1', 27960, game: q3, ping: 18),
+        rec('Q3 Bravo', '198.51.100.2', 27960, game: q3, ping: 22),
+      ]);
+      net.foundSink?.call(rec('Q3 Alpha', '198.51.100.1', 27960, game: q3, ping: 18));
+      await Future<void>.delayed(ServersModel.streamFlushEvery + const Duration(milliseconds: 50));
+
+      // Switch away before Q3 scan finishes: sidebar count must remain visible (non-null).
+      m.chooseGame(ut);
+      await pumpEventQueue();
+      expect(m.countOf(q3), '2');
+      expect(m.countOf(ut), '1');
+
+      // Incomplete abandoned scan must NOT be written to servers.cache.json.
+      m.flushCache();
+      final decoded = jsonDecode(utf8.decode(fs.read('/user/servers.cache.json')!)) as Map<String, Object?>;
+      final lists = decoded['Lists']! as List<Object?>;
+      expect(lists.map((e) => (e! as Map<String, Object?>)['Game']), <String>[ut]);
+
+      hold.complete();
+      await pumpEventQueue();
+    });
+
+    test('0-row uncached game skips cache write while 0-row previously cached game updates cache', () async {
+      const q3 = 'Quake 3 Arena';
+      const cod4 = 'Call of Duty 4';
+      var cacheWrites = 0;
+      final fs = _WriteCountingFs((p) {
+        if (p.replaceAll(r'\', '/').endsWith('/servers.cache.json')) {
+          cacheWrites++;
+        }
+      });
+      final net = FakeNet(
+        internet: <String, List<ServerRecord>>{
+          q3: <ServerRecord>[rec('Q3 Live', '198.51.100.1', 27960, game: q3, ping: 20)],
+          cod4: const <ServerRecord>[],
+        },
+      );
+      final m = model(net: net, fs: fs);
+      addTearDown(m.dispose);
+
+      // Scan Q3 -> writes cache once.
+      m.chooseGame(q3);
+      await pumpEventQueue();
+      expect(cacheWrites, 1);
+
+      // Scan uncached CoD4 with 0 rows -> must NOT rewrite servers.cache.json.
+      m.chooseGame(cod4);
+      await pumpEventQueue();
+      expect(cacheWrites, 1);
+
+      // Re-scanning previously cached Q3 when it returns 0 rows -> updates cache to drop stale Q3.
+      net.internet[q3] = const <ServerRecord>[];
+      m.chooseGame(q3);
+      await m.refreshAll();
+      expect(cacheWrites, 2);
+    });
+
+    test('debounced cache save coalesces and flushes cleanly on CleanExit with ok=true sync=true log', () async {
+      const q3 = 'Quake 3 Arena';
+      const ut = 'Unreal Tournament';
+      var cacheWrites = 0;
+      final fs = _WriteCountingFs((p) {
+        if (p.replaceAll(r'\', '/').endsWith('/servers.cache.json')) {
+          cacheWrites++;
+        }
+      });
+      final debugLines = <String>[];
+      final prevSink = DebugLog.sink;
+      DebugLog.sink = (tag, msg) => debugLines.add('[$tag] $msg');
+      addTearDown(() => DebugLog.sink = prevSink);
+
+      final net = FakeNet(
+        internet: <String, List<ServerRecord>>{
+          q3: <ServerRecord>[rec('Q3 One', '198.51.100.1', 27960, game: q3, ping: 20)],
+          ut: <ServerRecord>[rec('UT One', '203.0.113.1', 7777, game: ut, ping: 25)],
+        },
+      );
+      final m = model(net: net, fs: fs)..cacheSaveDebounce = const Duration(seconds: 10);
+      addTearDown(m.dispose);
+
+      m.chooseGame(q3);
+      await pumpEventQueue();
+      m.chooseGame(ut);
+      await pumpEventQueue();
+      expect(cacheWrites, 0, reason: 'debounced saves must wait before writing');
+      expect(m.hasPendingDebouncedCacheSave, isTrue);
+
+      final cleanExit = CleanExit(
+        stopServices: () {},
+        flushFiles: m.flushCache,
+        saveNow: () {},
+        releaseLock: () {},
+      );
+      await cleanExit.run();
+
+      expect(cacheWrites, 1);
+      expect(m.hasPendingDebouncedCacheSave, isFalse);
+      final decoded = jsonDecode(utf8.decode(fs.read('/user/servers.cache.json')!)) as Map<String, Object?>;
+      expect(decoded['Schema'], 2);
+      final savedGames = <String>[
+        for (final e in decoded['Lists']! as List<Object?>) (e! as Map<String, Object?>)['Game']! as String,
+      ];
+      expect(savedGames.toSet(), <String>{q3, ut});
+      expect(
+        debugLines.any((l) => l.startsWith('[cache] save ') && l.contains('ok=true') && l.contains('sync=true')),
+        isTrue,
+      );
+    });
+
+    test('per-game serialized slice cache reuses unchanged games without re-encoding their rows', () async {
+      const q3 = 'Quake 3 Arena';
+      const ut = 'Unreal Tournament';
+      final fs = plat.MemFs();
+      final net = FakeNet(
+        internet: <String, List<ServerRecord>>{
+          q3: <ServerRecord>[
+            for (var i = 0; i < 60; i++) rec('Q3 $i', '198.51.100.${i + 1}', 27960, game: q3, ping: 20),
+          ],
+          ut: <ServerRecord>[
+            for (var i = 0; i < 5; i++) rec('UT $i', '203.0.113.${i + 1}', 7777, game: ut, ping: 25),
+          ],
+        },
+      );
+      final m = model(net: net, fs: fs);
+      addTearDown(() {
+        ServersModel.cacheTurns = null;
+        m.dispose();
+      });
+
+      m.chooseGame(q3);
+      await pumpEventQueue();
+      expect(m.serializedCacheSliceCount, 1);
+
+      ServersModel.cacheTurns = <int>[];
+      m.chooseGame(ut);
+      await pumpEventQueue();
+      // Only the 5 new UT rows were JSON-encoded; the 60 Q3 rows reused their pre-serialized UTF-8 slice.
+      expect(ServersModel.cacheTurns, <int>[5]);
+      expect(m.serializedCacheSliceCount, 2);
+
+      // Output remains exact Schema 2 JSON readable by a fresh model.
+      final reloaded = model(net: FakeNet(), fs: fs);
+      addTearDown(reloaded.dispose);
+      await reloaded.pendingCacheLoad;
+      expect(reloaded.countOf(q3), '60');
+      expect(reloaded.countOf(ut), '5');
+    });
+
+    test('setViewport suppresses automatic reanchor shift cascades after viewport refresh while keeping user scroll', () async {
+      const q3 = 'Quake 3 Arena';
+      var clock = DateTime(2026, 12, 28, 12, 0, 0);
+      final rows = <ServerRecord>[
+        for (var i = 0; i < 60; i++)
+          rec('Srv $i', '198.51.100.${i + 1}', 27960, game: q3, players: 2, max: 16, ping: 20 + i),
+      ];
+      final answers = <String, ServerRecord>{
+        for (final r in rows) '${r.host}:${r.port}': r.copyWith(players: 9, pingMs: 15),
+      };
+      final net = FakeNet(internet: <String, List<ServerRecord>>{q3: rows}, answers: answers);
+      final m = model(net: net, now: () => clock);
+      addTearDown(m.dispose);
+
+      m.chooseGame(q3);
+      await pumpEventQueue();
+      m.setScroll(8);
+      m.setViewport(8, 10);
+
+      // Trigger a viewport refresh that re-sorts rows and arms the reanchor guard.
+      clock = clock.add(const Duration(seconds: 70));
+      await m.refreshViewportIfStale(trigger: 'open');
+      final vpAfterOpen = net.viewportRequeries;
+
+      // Automatic reanchor shifts firstRow without updating model.scroll first -> must NOT schedule scroll refresh.
+      m.setViewport(10, 10);
+      await Future<void>.delayed(const Duration(milliseconds: 580));
+      expect(net.viewportRequeries, vpAfterOpen);
+
+      // Real user scroll updates setScroll(f) then setViewport(f, v) -> DOES schedule scroll refresh.
+      clock = clock.add(const Duration(seconds: 70));
+      m.setScroll(30);
+      m.setViewport(30, 10);
+      await Future<void>.delayed(const Duration(milliseconds: 580));
+      expect(net.viewportRequeries, vpAfterOpen + 1);
+    });
   });
+}
+
+class _StreamHoldNet extends FakeNet {
+  _StreamHoldNet({required this.holdGame, required this.scanHold, super.internet});
+
+  final String holdGame;
+  final Completer<void> scanHold;
+  ListSink? listedSink;
+  RowSink? foundSink;
+
+  @override
+  Future<InternetResult> scan(
+    GameDef d, {
+    void Function(String)? status,
+    ProbeProgress? progress,
+    Set<String> off = const {},
+    ListSink? listed,
+    RowSink? found,
+    SourcesSink? sources,
+    bool dropFakes = true,
+    bool Function(String host)? probeHost,
+    bool Function()? cancelled,
+  }) async {
+    if (d.name == holdGame) {
+      listedSink = listed;
+      foundSink = found;
+      await scanHold.future;
+      return InternetResult(const <ServerRecord>[]);
+    }
+    return super.scan(
+      d,
+      status: status,
+      progress: progress,
+      off: off,
+      listed: listed,
+      found: found,
+      sources: sources,
+      dropFakes: dropFakes,
+      probeHost: probeHost,
+      cancelled: cancelled,
+    );
+  }
 }
 
 class _ProgressTestNet extends FakeNet {

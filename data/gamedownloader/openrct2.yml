@@ -27,4 +27,4 @@ clients:
       - name: RollerCoaster Tycoon 2 on Steam
         manual: yes
         page: https://store.steampowered.com/app/285330/
-        group: Game data
+        group: Store

@@ -76,11 +76,11 @@ extras:
   - name: Return to Castle Wolfenstein on Steam
     manual: yes
     page: https://store.steampowered.com/app/9010/
-    group: Game data
+    group: Store
   - name: Return to Castle Wolfenstein on GOG
     manual: yes
     page: https://www.gog.com/en/game/return_to_castle_wolfenstein
-    group: Game data
+    group: Store
   - name: RealRTCW realism mod (ModDB page)
     manual: yes
     page: https://www.moddb.com/mods/realrtcw-realism-mod

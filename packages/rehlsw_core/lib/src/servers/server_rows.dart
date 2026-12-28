@@ -26,6 +26,8 @@ import '../query/record.dart';
 import '../query/rehldswon.dart';
 
 final RegExp _slotsRx = RegExp(r'^\s*(-?\d+)(?:\s*\((\d+)\))?\s*/\s*(\d+)');
+final RegExp _doom3MapPrefixRx = RegExp(r'^(?:maps/)?game/mp/', caseSensitive: false);
+final RegExp _openRaHexHashRx = RegExp(r'^(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{40})$');
 
 /// The players text as [playersText] writes it ("12 / 16", "10 (12) / 16"; at most 9 digits a number): the three numbers
 /// (-1 for no total), else null and [_slotsRx] decides. Same numbers as the pattern, without its cost per row (05 L0).
@@ -233,6 +235,12 @@ class ServerRow {
   /// True when this row represents a Hell Let Loose server.
   bool get isHllRow => isHllServer(game, gamedir: folder);
 
+  /// True when this row represents an OpenRA or OpenHV server.
+  bool get isOpenRaRow => gameLower.startsWith('openra') || gameLower == 'openhv';
+
+  /// True when this row represents a Doom 3 server.
+  bool get isDoom3Row => gameLower == 'doom 3' || gameLower == 'doom3';
+
   /// Formatted WARDOGS region label (`EU Central`, `NA East`, ...) or empty.
   String get effectiveWardogsRegion {
     if (region.isNotEmpty) return formatWardogsRegion(region);
@@ -344,12 +352,22 @@ class ServerRow {
   late final String searchHaystack = title.isEmpty ? plainLower : '$plainLower ${Q3Text.plain(title).toLowerCase()}';
   late final String mapLower = map.toLowerCase();
 
-  /// User-facing map name (`Dark Carnival 1/5` for L4D2, `No Mercy 1/5` for L4D1, `Lake Balaton (Dawn)` for HLL, workshop-stripped otherwise).
-  late final String displayMap = isL4d2Row
-      ? (l4d2MapLabel(map) ?? stripWorkshopPrefix(map))
-      : (isL4d1Row
-          ? (l4d1MapLabel(map) ?? stripWorkshopPrefix(map))
-          : (isHllRow ? (hllMapLabel(map) ?? stripWorkshopPrefix(map)) : stripWorkshopPrefix(map)));
+  /// User-facing map name (`Dark Carnival 1/5` for L4D2, `No Mercy 1/5` for L4D1, `Lake Balaton (Dawn)` for HLL,
+  /// `d3dm3` for Doom 3 `game/mp/d3dm3`, hidden bare SHA-1 hashes for OpenRA, workshop-stripped otherwise).
+  late final String displayMap = _computeDisplayMap();
+
+  String _computeDisplayMap() {
+    if (isL4d2Row) return l4d2MapLabel(map) ?? stripWorkshopPrefix(map);
+    if (isL4d1Row) return l4d1MapLabel(map) ?? stripWorkshopPrefix(map);
+    if (isHllRow) return hllMapLabel(map) ?? stripWorkshopPrefix(map);
+    if (isOpenRaRow && _openRaHexHashRx.hasMatch(map.trim())) return '';
+    final cleaned = stripWorkshopPrefix(map);
+    if (isDoom3Row) {
+      final stripped = cleaned.replaceFirst(_doom3MapPrefixRx, '');
+      if (stripped.isNotEmpty) return stripped;
+    }
+    return cleaned;
+  }
 
   /// Lowercase map search text covering both raw map code and user-facing label.
   late final String mapSearchHaystack = _computeMapSearchHaystack();
@@ -484,28 +502,40 @@ String euSubRegionLabelOf(String raw) {
 /// The server reported its bot count itself (A2S of a Steam app, the WON details tail): a certain count, not a ping guess.
 bool botsCertain(ServerRecord f) => f.bots > 0 && (f.botsByServer || f.appId > 0);
 
-/// Canonical `(humans, bots, total, full)` occupancy derived from [f], matching [playersText] and [ServerRow].
-({int humans, int bots, int total, bool full}) serverOccupancy(ServerRecord f, {bool online = true}) {
-  final p = f.players < 0 ? 0 : f.players;
-  final bRaw = f.bots < 0 ? 0 : f.bots;
-  final mx = f.max < 0 ? 0 : f.max;
+/// Shared occupancy computation for raw `(players, bots, max)` counts.
+/// When [playersExcludeBots] is true (Steam Web API or static feed rows where `players` counts humans only),
+/// `humans` is `players` and `total` is `players + bots`.
+/// Otherwise (`A2S_INFO` inclusive totals), when `bots > players`, `players` is treated as humans and `total` is
+/// `players + bots`, and when `0 < bots < players` or (`bots == players` and [certainBots]), `humans` is
+/// `players - bots`.
+({int humans, int bots, int total, bool full}) computeOccupancy({
+  required int players,
+  required int bots,
+  required int max,
+  bool certainBots = false,
+  bool playersExcludeBots = false,
+  bool online = true,
+}) {
+  final p = players < 0 ? 0 : players;
+  final bRaw = bots < 0 ? 0 : bots;
+  final mx = max < 0 ? 0 : max;
   final int humans;
-  final int bots;
+  final int botCount;
   final int total;
   final bool hasBots;
-  if (bRaw > p) {
+  if (bRaw > 0 && (playersExcludeBots || bRaw > p)) {
     humans = p;
-    bots = bRaw;
+    botCount = bRaw;
     total = p + bRaw;
     hasBots = true;
-  } else if (bRaw > 0 && (bRaw < p || botsCertain(f))) {
+  } else if (bRaw > 0 && (bRaw < p || certainBots)) {
     humans = p - bRaw;
-    bots = bRaw;
+    botCount = bRaw;
     total = p;
     hasBots = true;
   } else {
     humans = p;
-    bots = 0;
+    botCount = 0;
     total = p;
     hasBots = false;
   }
@@ -513,12 +543,29 @@ bool botsCertain(ServerRecord f) => f.bots > 0 && (f.botsByServer || f.appId > 0
       mx > 0 &&
       total >= mx &&
       !(hasBots && humans < mx && (total > mx || humans == 0));
-  return (humans: humans, bots: bots, total: total, full: full);
+  return (humans: humans, bots: botCount, total: total, full: full);
 }
 
+/// Canonical `(humans, bots, total, full)` occupancy derived from [f], matching [playersText] and [ServerRow].
+({int humans, int bots, int total, bool full}) serverOccupancy(
+  ServerRecord f, {
+  bool online = true,
+  bool playersExcludeBots = false,
+}) =>
+    computeOccupancy(
+      players: f.players,
+      bots: f.bots,
+      max: f.max,
+      certainBots: botsCertain(f),
+      playersExcludeBots: playersExcludeBots || f.playersExcludeBots,
+      online: online,
+    );
+
 /// The players text of an answer (L12).
-String playersText(ServerRecord f) {
-  if (f.bots > f.players) return '${f.players} (${f.players + f.bots}) / ${f.max}';
+String playersText(ServerRecord f, {bool playersExcludeBots = false}) {
+  if (f.bots > 0 && (playersExcludeBots || f.playersExcludeBots || f.bots > f.players)) {
+    return '${f.players} (${f.players + f.bots}) / ${f.max}';
+  }
   if (f.bots > 0 && (f.bots < f.players || botsCertain(f))) return '${f.players - f.bots} (${f.players}) / ${f.max}';
   return '${f.players} / ${f.max}';
 }
@@ -1293,30 +1340,34 @@ int _comparePingAsc(ServerRow a, ServerRow b) {
   return 0;
 }
 
-/// O(N) counting sort for players (humans 0..255) with total-players, latency-ascending, and arrival tie-breakers.
+/// O(N) counting sort for players (online first, then humans 0..255) with total-players, latency-ascending, and arrival tie-breakers.
 List<T> _sortPlayers<T>(List<T> items, ServerRow Function(T) rowOf, bool asc) {
   const int maxFastPlayers = 255;
+  const int bucketStride = maxFastPlayers + 1;
   final n = items.length;
   final sign = asc ? 1 : -1;
   final no = Float64List(n);
   final k = Float64List(n);
   final total = Float64List(n);
+  final online = Uint8List(n);
   final pingRank = Uint8List(n);
   final ping = Float64List(n);
-  final counts = Int32List(maxFastPlayers + 1);
+  final counts = Int32List(bucketStride * 2);
   var anyOutside = false;
   for (var i = 0; i < n; i++) {
     final r = rowOf(items[i]);
     final v = r.humans;
     final tot = r.slots.$1;
     final p = r.ping;
+    final on = r.online;
     no[i] = r.no.toDouble();
     k[i] = v.toDouble();
     total[i] = tot.toDouble();
+    online[i] = on ? 1 : 0;
     ping[i] = p.toDouble();
-    pingRank[i] = p >= 0 ? 0 : (r.online ? 2 : 1);
+    pingRank[i] = p >= 0 ? 0 : (on ? 2 : 1);
     if (v >= 0 && v <= maxFastPlayers) {
-      counts[v]++;
+      counts[(on ? 0 : bucketStride) + v]++;
     } else {
       anyOutside = true;
     }
@@ -1337,33 +1388,38 @@ List<T> _sortPlayers<T>(List<T> items, ServerRow Function(T) rowOf, bool asc) {
   if (anyOutside) {
     final idx = List<int>.generate(n, (i) => i, growable: false);
     idx.sort((i, j) {
+      if (online[i] != online[j]) return online[i] > online[j] ? -1 : 1;
       final v = _cmp(k[i], k[j]) * sign;
       return v != 0 ? v : cmpTie(i, j);
     });
     return List<T>.generate(n, (i) => items[idx[i]]);
   }
-  final offsets = Int32List(maxFastPlayers + 1);
+  final offsets = Int32List(bucketStride * 2);
   var pos = 0;
-  if (asc) {
-    for (var v = 0; v <= maxFastPlayers; v++) {
-      offsets[v] = pos;
-      pos += counts[v];
-    }
-  } else {
-    for (var v = maxFastPlayers; v >= 0; v--) {
-      offsets[v] = pos;
-      pos += counts[v];
+  for (var group = 0; group < 2; group++) {
+    final base = group * bucketStride;
+    if (asc) {
+      for (var v = 0; v <= maxFastPlayers; v++) {
+        offsets[base + v] = pos;
+        pos += counts[base + v];
+      }
+    } else {
+      for (var v = maxFastPlayers; v >= 0; v--) {
+        offsets[base + v] = pos;
+        pos += counts[base + v];
+      }
     }
   }
   final cur = Int32List.fromList(offsets);
   final outIdx = Int32List(n);
   for (var i = 0; i < n; i++) {
-    outIdx[cur[k[i].toInt()]++] = i;
+    final bucket = (online[i] == 1 ? 0 : bucketStride) + k[i].toInt();
+    outIdx[cur[bucket]++] = i;
   }
-  for (var v = 0; v <= maxFastPlayers; v++) {
-    final cnt = counts[v];
+  for (var b = 0; b < bucketStride * 2; b++) {
+    final cnt = counts[b];
     if (cnt > 1) {
-      final start = offsets[v];
+      final start = offsets[b];
       final end = start + cnt;
       var ordered = true;
       for (var i = start + 1; i < end; i++) {
@@ -1528,26 +1584,37 @@ List<T> reverseSortedByRows<T>(
     if (end - runStart > 1) _reverseRange(out, runStart, end);
     return out;
   }
-  _reverseRange(out, 0, n);
   if (column == 'players') {
-    var runStart = 0;
-    final r0 = rowOf(out[0]);
-    var runHumans = r0.humans;
-    var runTotal = r0.slots.$1;
-    for (var i = 1; i < n; i++) {
-      final ri = rowOf(out[i]);
-      final h = ri.humans;
-      final t = ri.slots.$1;
-      if (h != runHumans || t != runTotal) {
-        if (i - runStart > 1) _reverseRange(out, runStart, i);
-        runStart = i;
-        runHumans = h;
-        runTotal = t;
+    void flipPlayersRange(int start, int end) {
+      if (end - start <= 1) return;
+      _reverseRange(out, start, end);
+      var runStart = start;
+      final r0 = rowOf(out[start]);
+      var runHumans = r0.humans;
+      var runTotal = r0.slots.$1;
+      for (var i = start + 1; i < end; i++) {
+        final ri = rowOf(out[i]);
+        final h = ri.humans;
+        final t = ri.slots.$1;
+        if (h != runHumans || t != runTotal) {
+          if (i - runStart > 1) _reverseRange(out, runStart, i);
+          runStart = i;
+          runHumans = h;
+          runTotal = t;
+        }
       }
+      if (end - runStart > 1) _reverseRange(out, runStart, end);
     }
-    if (n - runStart > 1) _reverseRange(out, runStart, n);
+
+    var split = 0;
+    while (split < n && rowOf(out[split]).online) {
+      split++;
+    }
+    flipPlayersRange(0, split);
+    flipPlayersRange(split, n);
     return out;
   }
+  _reverseRange(out, 0, n);
   if (column == 'ip') {
     var runStart = 0;
     var runKey = rowOf(out[0]).ipSortKey;
@@ -1694,6 +1761,7 @@ int Function(ServerRow a, ServerRow b) rowComparator(
       };
     case 'players':
       return (a, b) {
+        if (a.online != b.online) return a.online ? -1 : 1;
         final hv = a.humans.compareTo(b.humans) * sign;
         if (hv != 0) return hv;
         final tv = a.slots.$1.compareTo(b.slots.$1) * sign;
@@ -1819,12 +1887,16 @@ int compareRows(
       final rb = pb >= 0 ? 0 : (b.online ? 2 : 1);
       v = ra != rb ? ra - rb : (ra == 0 ? (pa - pb) * sign : 0);
     case 'players':
-      final hv = a.humans.compareTo(b.humans) * sign;
-      if (hv != 0) {
-        v = hv;
+      if (a.online != b.online) {
+        v = a.online ? -1 : 1;
       } else {
-        final tv = a.slots.$1.compareTo(b.slots.$1) * sign;
-        v = tv != 0 ? tv : _comparePingAsc(a, b);
+        final hv = a.humans.compareTo(b.humans) * sign;
+        if (hv != 0) {
+          v = hv;
+        } else {
+          final tv = a.slots.$1.compareTo(b.slots.$1) * sign;
+          v = tv != 0 ? tv : _comparePingAsc(a, b);
+        }
       }
     case 'ip':
       final ipCmp = a.ipSortKey.compareTo(b.ipSortKey) * sign;

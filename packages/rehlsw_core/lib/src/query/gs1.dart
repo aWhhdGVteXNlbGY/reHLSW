@@ -316,6 +316,25 @@ class Gamespy1Family extends QueryFamily {
     );
   }
 
+  /// Extracts ServerVersion and GamePassword from a single native UT2004 rules packet (0x80, type 1).
+  static (String version, bool password, bool sawPassword) parseUtRulesMeta(Uint8List b) {
+    var ver = '';
+    var pw = false;
+    var sawPw = false;
+    if (b.length <= 7 || b[0] != 0x80 || b[4] != 1) return (ver, pw, sawPw);
+    for (final (rawK, rawV) in parseUtRules(b)) {
+      final k = cleanUtName(rawK).toLowerCase();
+      final v = cleanUtName(rawV).trim();
+      if (k == 'serverversion' && v.isNotEmpty) {
+        ver = v;
+      } else if (k == 'gamepassword') {
+        sawPw = true;
+        if (gs1Password(v)) pw = true;
+      }
+    }
+    return (ver, pw, sawPw);
+  }
+
   /// Sends native UT2004 rules request on [udp] and reads up to 4 rule packets for ServerVersion and GamePassword.
   static Future<(String, bool)> _utNativeVersionAndPassword(UdpLink udp) async {
     var ver = '';
@@ -325,17 +344,11 @@ class Gamespy1Family extends QueryFamily {
     for (var i = 0; i < 4; i++) {
       final b = await udp.receive(i == 0 ? 350 : 90);
       if (b == null) break;
-      if (b.length <= 7 || b[0] != 0x80 || b[4] != 1) continue;
-      for (final (rawK, rawV) in parseUtRules(b)) {
-        final k = cleanUtName(rawK).toLowerCase();
-        final v = cleanUtName(rawV).trim();
-        if (k == 'serverversion' && v.isNotEmpty) {
-          ver = v;
-        } else if (k == 'gamepassword') {
-          sawPw = true;
-          final vl = v.toLowerCase();
-          if (vl == 'true' || vl == '1') pw = true;
-        }
+      final (v, p, sp) = parseUtRulesMeta(b);
+      if (v.isNotEmpty) ver = v;
+      if (sp) {
+        sawPw = true;
+        if (p) pw = true;
       }
       if (ver.isNotEmpty && sawPw) break;
     }
@@ -440,15 +453,24 @@ class Gamespy1Family extends QueryFamily {
     }
     var pwFromAny = false;
     final seen = <String>{};
+    final seenMut = <String>{};
     for (final t in texts) {
       final parts = t.split(r'\');
       for (var i = 1; i + 1 < parts.length; i += 2) {
         final k = parts[i];
         final kl = k.toLowerCase();
-        if (kl == 'password' && gs1Password(gs1Field(parts[i + 1]))) pwFromAny = true;
+        final v = gs1Field(parts[i + 1]);
+        if (kl == 'password' && gs1Password(v)) pwFromAny = true;
         if (!c.rules || res.rules.length >= 512) continue;
-        if (kl == 'queryid' || kl == 'final' || kl == 'statusresponse' || kl == 'eof' || _perPlayer.hasMatch(k) || !seen.add(kl)) continue;
-        res.rules.add((k, gs1Field(parts[i + 1])));
+        if (kl == 'queryid' || kl == 'final' || kl == 'statusresponse' || kl == 'eof' || _perPlayer.hasMatch(k)) continue;
+        if (kl == 'mutator') {
+          final vt = v.trim();
+          if (vt.isEmpty || !seenMut.add(vt.toLowerCase())) continue;
+          res.rules.add((k, vt));
+          continue;
+        }
+        if (!seen.add(kl)) continue;
+        res.rules.add((k, v));
       }
     }
     final dict = <int, ({String name, int score, String ping, String team, int? deaths})>{};
@@ -525,7 +547,7 @@ class Gamespy1Family extends QueryFamily {
     if (nat == null) return;
     final unreg = c.cancel?.onCancel(nat.close);
     try {
-      if (c.qport != c.port + 1 && c.queryPortArg > 0) {
+      if (c.rules && c.qport != c.port + 1 && c.queryPortArg > 0) {
         await c.udp.send(gs1Status);
         final statusTracker = _Gs1Tracker(1);
         final gk = await collect(c.udp, 500, cancel: c.cancel, isLast: statusTracker.add);
@@ -578,50 +600,65 @@ class Gamespy1Family extends QueryFamily {
           mode: cleanUtName(type),
           queryPort: c.qport,
         );
-        if (!res.rules.any((kv) => kv.$1 == 'gametype')) res.rules.add(('gametype', cleanUtName(type)));
+        if (c.rules && !res.rules.any((kv) => kv.$1 == 'gametype')) res.rules.add(('gametype', cleanUtName(type)));
       } on PacketError {
         return;
       }
       if (c.isCancelled) return;
-      await nat.send(utRulesRequest);
-      final rk = await collect(nat, 600, cancel: c.cancel);
-      final kvs = <(String, String)>[];
-      final seenRule = <String>{};
-      final muts = <String>[];
-      final seenMut = <String>{};
-      for (final x in rk) {
-        if (x.length <= 7 || x[0] != 0x80 || x[4] != 1) continue;
-        for (final pair in parseUtRules(x)) {
-          final k = cleanUtName(pair.$1), v = cleanUtName(pair.$2);
-          if (k.toLowerCase() == 'mutator') {
-            if (v.isNotEmpty && seenMut.add(v.toLowerCase())) {
+      final onPartial = c.onPartial;
+      if (onPartial != null) {
+        final snap = LiveResult()
+          ..info = res.info
+          ..rules = List<(String, String)>.of(res.rules)
+          ..playersReceived = res.info!.players == 0;
+        snap.clean();
+        onPartial(snap);
+      }
+      if (c.rules && !c.isCancelled) {
+        await nat.send(utRulesRequest);
+        final rk = await collect(nat, 200, firstMs: 800, cancel: c.cancel);
+        final kvs = <(String, String)>[];
+        final seenRule = <String>{};
+        final muts = <String>[];
+        final seenMut = <String>{};
+        for (final x in rk) {
+          if (x.length <= 7 || x[0] != 0x80 || x[4] != 1) continue;
+          for (final pair in parseUtRules(x)) {
+            final k = cleanUtName(pair.$1), v = cleanUtName(pair.$2);
+            if (k.toLowerCase() == 'mutator') {
+              if (v.isNotEmpty && seenMut.add(v.toLowerCase())) {
+                kvs.add((k, v));
+                muts.add(v);
+              }
+            } else if (seenRule.add(k.toLowerCase())) {
               kvs.add((k, v));
-              muts.add(v);
             }
-          } else if (seenRule.add(k.toLowerCase())) {
-            kvs.add((k, v));
           }
         }
-      }
-      if (kvs.isNotEmpty) {
-        res.rules.addAll(kvs);
-        final sv = kvs.where((kv) => kv.$1.toLowerCase() == 'serverversion').map((kv) => kv.$2).firstOrNull;
-        if (sv != null && sv.isNotEmpty) res.info = res.info!.copyWith(version: sv);
-        // the lock as in the list (a real UT2004 3369 server sends it)
-        final gp = kvs.where((kv) => kv.$1.toLowerCase() == 'gamepassword').map((kv) => kv.$2).firstOrNull;
-        if (gp != null && gs1Password(gp)) res.info = res.info!.copyWith(password: true);
-        final upperMuts = kvs.where((kv) => kv.$1 == 'Mutator').map((kv) => kv.$2).toList();
-        if (upperMuts.isNotEmpty) res.rules.add(('mutators', upperMuts.join(', ')));
+        if (kvs.isNotEmpty) {
+          res.rules.addAll(kvs);
+          final sv = kvs.where((kv) => kv.$1.toLowerCase() == 'serverversion').map((kv) => kv.$2).firstOrNull;
+          if (sv != null && sv.isNotEmpty) res.info = res.info!.copyWith(version: sv);
+          // the lock as in the list (a real UT2004 3369 server sends it)
+          final gp = kvs.where((kv) => kv.$1.toLowerCase() == 'gamepassword').map((kv) => kv.$2).firstOrNull;
+          if (gp != null && gs1Password(gp)) res.info = res.info!.copyWith(password: true);
+          final upperMuts = kvs.where((kv) => kv.$1 == 'Mutator').map((kv) => kv.$2).toList();
+          if (upperMuts.isNotEmpty) res.rules.add(('mutators', upperMuts.join(', ')));
+        }
       }
       if (c.isCancelled) return;
-      // the players (the native answer, several packets)
-      await nat.send(utPlayersRequest);
-      final seen = <String>{};
-      final plPkts = await collect(nat, 600, cancel: c.cancel);
-      if (plPkts.isNotEmpty) res.playersReceived = true;
-      for (final x in plPkts) {
-        for (final p in parseUtPlayers(x)) {
-          if (res.players.length < utMaxPlayers && seen.add('${p.$1}|${p.$2}|${p.$3}')) res.players.add(PlayerInfo(p.$1, p.$2, '${p.$3}'));
+      if (res.info!.players == 0) {
+        res.playersReceived = true;
+      } else {
+        // the players (the native answer, several packets)
+        await nat.send(utPlayersRequest);
+        final seen = <String>{};
+        final plPkts = await collect(nat, 200, firstMs: 800, cancel: c.cancel);
+        if (plPkts.isNotEmpty) res.playersReceived = true;
+        for (final x in plPkts) {
+          for (final p in parseUtPlayers(x)) {
+            if (res.players.length < utMaxPlayers && seen.add('${p.$1}|${p.$2}|${p.$3}')) res.players.add(PlayerInfo(p.$1, p.$2, '${p.$3}'));
+          }
         }
       }
     } finally {

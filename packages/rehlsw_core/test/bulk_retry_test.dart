@@ -1,11 +1,79 @@
 // 02 rule 9a: the second round of a list pass also asks a server whose answer to our challenge reply was lost (MV15).
 import 'dart:async';
+import 'dart:typed_data';
 
 import 'package:rehlsw_core/rehlsw_core.dart';
 import 'package:test/test.dart';
 
 import 'budget_test.dart' show Rig;
 import 'uncovered_paths_test.dart' show a2sInfo, ff4, infoReq;
+
+class _TrackingUdp implements UdpLink, TimedUdpLink, ReusableUdpLink {
+  _TrackingUdp(this._inner, this._onClose);
+  final UdpLink _inner;
+  final void Function() _onClose;
+  bool _closed = false;
+
+  @override
+  bool get isAlive => !_closed && (_inner is ReusableUdpLink ? (_inner as ReusableUdpLink).isAlive : true);
+
+  @override
+  void drain() {
+    if (_inner is ReusableUdpLink) (_inner as ReusableUdpLink).drain();
+  }
+
+  @override
+  Future<void> send(List<int> b) => _inner.send(b);
+
+  @override
+  Future<Uint8List?> receive(int timeoutMs) => _inner.receive(timeoutMs);
+
+  @override
+  Future<(Uint8List, int)?> receiveTimed(int timeoutMs) async {
+    final inner = _inner;
+    if (inner is TimedUdpLink) return (inner as TimedUdpLink).receiveTimed(timeoutMs);
+    final b = await inner.receive(timeoutMs);
+    return b == null ? null : (b, 0);
+  }
+
+  @override
+  void close() {
+    if (_closed) return;
+    _closed = true;
+    _inner.close();
+    _onClose();
+  }
+}
+
+class _TrackingNet implements Network {
+  _TrackingNet(this.inner);
+  final Network inner;
+  int openUdp = 0;
+  int peakOpenUdp = 0;
+
+  @override
+  Future<String?> resolve(String host, int timeoutMs) => inner.resolve(host, timeoutMs);
+
+  @override
+  Future<UdpLink?> udp(String host, int port) async {
+    final l = await inner.udp(host, port);
+    if (l == null) return null;
+    openUdp++;
+    if (openUdp > peakOpenUdp) peakOpenUdp = openUdp;
+    return _TrackingUdp(l, () => openUdp--);
+  }
+
+  @override
+  Future<BulkUdp?> bulkUdp() => inner.bulkUdp();
+  @override
+  Future<TcpLink?> tcp(String host, int port, int timeoutMs) => inner.tcp(host, port, timeoutMs);
+  @override
+  Future<HttpAnswer?> getUrl(String url, {required int maxBytes, required int timeoutMs, Map<String, String>? headers}) =>
+      inner.getUrl(url, maxBytes: maxBytes, timeoutMs: timeoutMs, headers: headers);
+  @override
+  Future<HttpAnswer?> httpGet(String host, int port, String path, {required int maxBytes, required int timeoutMs}) =>
+      inner.httpGet(host, port, path, maxBytes: maxBytes, timeoutMs: timeoutMs);
+}
 
 class _CapturingBulkNet implements Network {
   _CapturingBulkNet(this.inner);
@@ -398,5 +466,105 @@ void main() {
     expect(vpRes, isEmpty);
     expect(isBulkClosed(capNet.lastBulk!), isTrue);
     expect(r.clock.nowMs() - vpStart, lessThan(500));
+  });
+
+  test('_single closes all in-flight UDP sockets immediately on cancel and emits no post-finish ticks', () async {
+    final logs = <String>[];
+    final prevSink = DebugLog.sink;
+    DebugLog.sink = (tag, msg) {
+      if (tag == 'probe') logs.add(msg);
+    };
+    addTearDown(() => DebugLog.sink = prevSink);
+
+    final r = Rig();
+    final trackNet = _TrackingNet(r.fake);
+    final env = QueryEnv(catalog: r.env.catalog, net: trackNet, clock: r.clock);
+    final q = Queries(env);
+    final d = r.game('Unreal Tournament').copyWith(folders: null, strict: false, onlineSource: '');
+    // 40 silent UT99 endpoints (< bulkMinList 64 -> runs directly through _single with up to 32 parallel UDP sockets).
+    final eps = [for (var i = 1; i <= 40; i++) Endpoint('9.50.0.$i', 7778)];
+
+    var cancelled = false;
+    final t0 = r.clock.nowMs();
+    final res = await r.clock.run(() async {
+      unawaited(r.clock.delay(100).then((_) => cancelled = true));
+      final rows = await probeList(q, d, eps, cancelled: () => cancelled);
+      expect(trackNet.openUdp, 0, reason: 'every in-flight _single UDP socket must close on cancel');
+      final logsAtFinish = logs.length;
+      await r.clock.delay(5000);
+      final lateTicks = logs.sublist(logsAtFinish).where((l) => l.startsWith('tick mode=single')).toList();
+      expect(lateTicks, isEmpty, reason: 'no post-finish _single ticks may fire after cancel');
+      return rows;
+    }, limitMs: 20000);
+
+    expect(res, isEmpty);
+    expect(trackNet.peakOpenUdp, greaterThanOrEqualTo(16));
+    expect(trackNet.openUdp, 0);
+    expect(r.clock.nowMs() - t0, lessThan(6000));
+  });
+
+  test('_single cancels dead probes cleanly on budget expiry without overrunning into 5-6s tails', () async {
+    final r = Rig(replyDelayMs: 10);
+    final trackNet = _TrackingNet(r.fake);
+    final env = QueryEnv(catalog: r.env.catalog, net: trackNet, clock: r.clock);
+    final q = Queries(env);
+    final d = r.game('Counter-Strike 2').copyWith(folders: null, strict: false, onlineSource: '');
+
+    final eps = <Endpoint>[];
+    // > 1000 endpoints so probeList uses massive quick rest cap (restMassiveQuickBudgetMaxMs = 2500 ms).
+    for (var i = 0; i < 1000; i++) {
+      final ep = Endpoint('9.${60 + i ~/ 250}.${1 + i % 250}.1', 27015);
+      r.fake.udpServer(ep.host, ep.port).on(infoReq, [a2sInfo('Live $i', 'de_dust2', 4, 16, proto: 17)]);
+      eps.add(ep);
+    }
+    // 10 live IPs that each also have 4 completely silent ports (<= restSilentIpCap), sending 40 dead ports into _single.
+    for (var i = 0; i < 10; i++) {
+      final host = '9.60.1.${i + 1}';
+      for (var p = 1; p <= 4; p++) {
+        eps.add(Endpoint(host, 27015 + p));
+      }
+    }
+
+    final t0 = r.clock.nowMs();
+    final rows = await r.clock.run(() => probeList(q, d, eps), limitMs: 60000);
+    final totalMs = r.clock.nowMs() - t0;
+    expect(rows.length, 1000);
+    expect(trackNet.openUdp, 0, reason: 'all _single sockets closed on budget expiry');
+    // Without budget cancellation, dead _single probes wait 3000-3600 ms past the 2500 ms cap.
+    expect(totalMs, lessThan(9000));
+  });
+
+  test('bulkProbe notes game key for WireGate wait logs and logs alive= for alive-only families', () async {
+    final gateLogs = <String>[];
+    final probeLogs = <String>[];
+    final prevSink = DebugLog.sink;
+    DebugLog.sink = (tag, msg) {
+      if (tag == 'gate') gateLogs.add(msg);
+      if (tag == 'probe') probeLogs.add(msg);
+    };
+    addTearDown(() => DebugLog.sink = prevSink);
+
+    final r = Rig();
+    // 1) Alive-only family (openttd) logs alive= alongside answered=.
+    final ottd = r.game('OpenTTD').copyWith(onlineSource: '');
+    final ottdFam = r.q.families.of(ottd)!;
+    final ottdEps = [for (var i = 1; i <= 65; i++) Endpoint('9.70.0.$i', 3979)];
+    r.fake.udpServer('9.70.0.1', 3979).on(ottdFam.probes(ottd).first, [
+      [0x03, 0x00, 0x01],
+    ]);
+    final ottdRes = await r.clock.run(() => bulkProbe(r.env, ottdFam, ottd, ottdEps));
+    expect(ottdRes.rest, [const Endpoint('9.70.0.1', 3979)]);
+    expect(probeLogs.any((l) => l.contains('mode=bulk game=${ottd.key}') && l.contains('alive=1/65')), isTrue);
+
+    // 2) Multi-port bulk scan triggering WireGate waits includes game= in [gate] wait log.
+    final cs2 = r.game('Counter-Strike 2').copyWith(folders: null, strict: false, onlineSource: '');
+    final cs2Fam = r.q.families.of(cs2)!;
+    final burstEps = [for (var i = 0; i < 30; i++) Endpoint('9.71.0.1', 27015 + i)];
+    // Pre-consume host bucket so WireGate delays by >= 50 ms on bulkProbe sends.
+    for (var i = 0; i < 24; i++) {
+      await r.env.wire.take('9.71.0.1', 26000 + i);
+    }
+    await r.clock.run(() => bulkProbe(r.env, cs2Fam, cs2, burstEps, maxRounds: 1, roundWaitMs: 50, gapAfterMs: 0));
+    expect(gateLogs.any((l) => l.contains('wait 9.71.0.1:') && l.contains('game=${cs2.key}')), isTrue);
   });
 }

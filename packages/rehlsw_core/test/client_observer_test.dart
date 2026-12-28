@@ -76,7 +76,7 @@ void main() {
     expect(store.files['banlist.tsv'], contains('203.0.113.20\t27015'));
   });
 
-  test('Pass B (P4): detects spoofed full farm and escalates to whole-IP ban after 3 proven ports', () async {
+  test('Pass B (P4): detects spoofed full farm ports scoped by game without whole-IP escalation', () async {
     final cat = shippedCatalog();
     final clock = FakeClock();
     final net = FakeNetwork(clock);
@@ -104,11 +104,13 @@ void main() {
       // Rules intentionally unanswered (hidden rules + high-score/high-time fake roster -> P4 proof).
     }
 
-    final res = await clock.run(() => obs.run(rows, steamPlayers: steamPlayers));
+    final res = await clock.run(() => obs.run(rows, game: 'counterstrike16', steamPlayers: steamPlayers));
 
     expect(res.farmPortsBanned, 4);
-    expect(bans.isBanned(ip, 27015), isTrue);
-    expect(bans.isBanned(ip, 27099), isTrue, reason: '3+ proven ports on one IP must escalate to whole-IP ban');
+    expect(bans.isBanned(ip, 27015, game: 'counterstrike16'), isTrue);
+    expect(bans.isBanned(ip, 27015, game: 'counterstrike2'), isFalse, reason: 'local bans stay scoped by game');
+    expect(bans.isBanned(ip, 27099, game: 'counterstrike16'), isFalse,
+        reason: 'farmBan must not auto-escalate into a whole-IP ban');
   });
 
   test('Pass C (P2/P3): proves rotating mirror and spares legitimate 32/32 server', () async {
@@ -184,6 +186,62 @@ void main() {
     expect(res.clocksBanned, 1);
     expect(bans.isBanned(ip, 27015), isTrue);
     expect(bans.why(ip, 27015), clockBan);
+  });
+
+  test('Pass D (P6): seeds bounded clock checks for CS2 farm suspects without countGap and ignores Max Players sentinel', () async {
+    final cat = shippedCatalog();
+    final clock = FakeClock();
+    final net = FakeNetwork(clock);
+    final env = QueryEnv(catalog: cat, net: net, clock: clock);
+    final store = MemoryTextStore();
+    final wall = DateTime.utc(2026, 12, 28, 3, 0);
+    DateTime wallNow() => wall.add(Duration(milliseconds: clock.nowMs()));
+    final bans = BanList(store, now: wallNow);
+    final obs = ClientObserver(env, bans, wallNow: wallNow, clockWaitMs: 25000, maxClockChecks: 4);
+
+    const farmIp = '87.252.237.162';
+    const privacyIp = '87.252.237.190';
+    final frozenRoster = [for (var i = 0; i < 12; i++) ('stoRM_$i', i, 8700.0 + i * 17)];
+    final rows = <ServerRecord>[];
+    for (var i = 0; i < 55; i++) {
+      final p1 = 10000 + i;
+      rows.add(ServerRecord(
+        name: 'FB-CS.RU #$i',
+        game: 'Counter-Strike 2',
+        players: 12,
+        max: 64,
+        map: 'de_mirage',
+        pingMs: i == 0 ? 25 : 0,
+        host: farmIp,
+        port: p1,
+        proto: 17,
+      ));
+      final p2 = 20000 + i;
+      rows.add(ServerRecord(
+        name: 'Privacy Host #$i',
+        game: 'Counter-Strike 2',
+        players: 12,
+        max: 20,
+        map: 'de_mirage',
+        pingMs: i == 0 ? 25 : 0,
+        host: privacyIp,
+        port: p2,
+        proto: 17,
+      ));
+    }
+    net.udpServer(farmIp, 10000)
+      ..on(a2sInfoRequest, [_a2sInfo('FB-CS.RU #0', 'de_mirage', 12, 64, proto: 17)])
+      ..on(_playerReq, [_a2sPlayers(frozenRoster)]);
+    net.udpServer(privacyIp, 20000)
+      ..on(a2sInfoRequest, [_a2sInfo('Privacy Host #0', 'de_mirage', 12, 20, proto: 17)])
+      ..on(_playerReq, [_a2sPlayers([('Max Players', 20, 3692.0)])]);
+
+    final res = await clock.run(() => obs.run(rows, game: 'counterstrike2'));
+    expect(res.clocksBanned, 1);
+    expect(bans.isBanned(farmIp, 10000, game: 'counterstrike2'), isTrue);
+    expect(bans.isBanned(farmIp, 10000, game: 'counterstrike16'), isFalse);
+    expect(bans.isBanned(privacyIp, 20000, game: 'counterstrike2'), isFalse,
+        reason: 'Valve Max Players privacy sentinel must never be banned');
   });
 
   test('listFollowUps captures full Seen player entries for P5 without extra packets', () async {

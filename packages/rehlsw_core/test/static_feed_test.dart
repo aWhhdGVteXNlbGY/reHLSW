@@ -147,6 +147,56 @@ void main() {
       expect(snap.rows[1].players, 0);
     });
 
+    test('StaticFeed.fetch preserves onlineSource, steamApp, and modes across async/isolate decode and steamRow stores neutral secure', () async {
+      final ddd = cat.byKey('dinodday')!;
+      final payload = jsonEncode(<String, Object?>{
+        'v': 1,
+        'game': ddd.key,
+        'updated': '2026-12-22T15:00:00Z',
+        'servers': <Map<String, Object?>>[
+          {
+            'a': '8.8.4.40:27015',
+            'n': 'Dino Pub',
+            'm': 'ddd_anzio',
+            'p': 6,
+            'x': 24,
+            'g': 'dinodday',
+            'i': 70000,
+            't': 'koth',
+            's': 1,
+          },
+        ],
+      });
+      final clock = FakeClock();
+      final net = FakeNetwork(clock)
+        ..web['$_feedBase/${ddd.key}.json.gz'] = (u, h) => HttpAnswer(200, gzipJsonBytes(payload));
+      final env = QueryEnv(catalog: cat, net: net, clock: clock);
+      final feed = StaticFeed(env, wallNow: () => now, useIsolate: false);
+      final rows = await clock.run(() => feed.fetch(_feedBase, ddd));
+      expect(rows, isNotNull);
+      expect(rows, hasLength(1));
+      final row = rows!.single;
+      expect(row.mode, 'King of the Hill');
+      expect(row.raw?['secure'], '1');
+      expect(antiCheatOf(ddd, info: row), 'Valve Anti-Cheat');
+
+      final apiRow = steamRow(cat.byKey('valheim')!, <String, Object?>{
+        'addr': '8.8.4.41:2456',
+        'name': '<i><color=#6a9f53>Miskatonic</color></i>',
+        'map': '<b>Midgard</b>',
+        'players': 3,
+        'max_players': 10,
+        'appid': 892970,
+        'secure': true,
+        'os': 'l',
+      }, '')!;
+      expect(apiRow.name, 'Miskatonic');
+      expect(apiRow.map, 'Midgard');
+      expect(apiRow.raw?['secure'], '1');
+      expect(apiRow.raw?['os'], 'l');
+      expect(antiCheatOf(cat.byKey('valheim'), info: apiRow), isEmpty);
+    });
+
     test('strips poisoned LAN, loopback, link-local, multicast, and invalid port rows via targetOk', () {
       final poisoned = jsonEncode(<String, Object?>{
         'v': 1,
@@ -330,7 +380,8 @@ void main() {
         's': 1,
       })!;
       expect(steamRow.raw?['secure'], '1');
-      expect(steamRow.raw?['vac'], '1');
+      expect(steamRow.raw?['vac'], isNull);
+      expect(antiCheatOf(cs16, info: steamRow), 'Valve Anti-Cheat');
       final steamLive = LiveResult()..info = steamRow;
       expect(addOnsOf(cat, cs16, steamLive)['AntiCheatTool'], contains('Valve Anti-Cheat'));
       expect(detailLines(cat, cs16, steamLive), contains(('Anticheat', 'Valve Anti-Cheat')));
@@ -1290,7 +1341,7 @@ void main() {
     test('client scan performance: cross-game ban scope filters cstrike farms in halflife_steam while keeping valve servers', () async {
       final clock = FakeClock();
       final net = FakeNetwork(clock);
-      final hl = cat.byKey('halflife_steam')!;
+      final hl = cat.byKey('halflife_steam')!.copyWith(onlineSource: 'valve:goldsrc');
       final payload = encodeStaticFeedGzipBytes(
         gameKey: hl.key,
         rows: <ServerRecord>[
@@ -1365,7 +1416,7 @@ void main() {
     test('client scan performance: halflife_steam does not block 50-55 s on multi-filter commSoon MasterGate', () async {
       final clock = FakeClock();
       final net = FakeNetwork(clock);
-      final hl = cat.byKey('halflife_steam')!;
+      final hl = cat.byKey('halflife_steam')!.copyWith(onlineSource: 'valve:goldsrc');
       net.names['ms.example.org'] = '9.9.9.50';
       // Community master answers cstrike filter with one extra server; 11 filters would take 55 s on MasterGate.
       net.udpServer('9.9.9.50', 27010).onPrefix(

@@ -80,6 +80,13 @@ class CubeReader {
   }
 }
 
+/// Formats a Cube 2 protocol number into a display version string.
+String cubeVersionFor(int proto) => switch (proto) {
+      259 => '2013 (P259)',
+      260 => '2020 (P260)',
+      _ => 'P$proto',
+    };
+
 ServerRecord? parseCube(GameDef d, Uint8List raw, Endpoint from, int ping) {
   if (raw.length < 8 || raw.length > cubeMaxPacket || !startsWithBytes(raw, cubeInfoRequest)) return null;
   final r = CubeReader(raw, 3);
@@ -107,6 +114,7 @@ ServerRecord? parseCube(GameDef d, Uint8List raw, Endpoint from, int ping) {
     password: mm == 4,
     proto: proto,
     mode: cubeModeName(mode),
+    version: cubeVersionFor(proto),
     queryPort: from.port,
     raw: raws,
   );

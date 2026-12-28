@@ -33,20 +33,24 @@ void main() {
     m.dispose();
   });
 
-  testWidgets('2003: the Change filters label is gold while filters narrow, bar closed', (t) async {
+  testWidgets('2003: the Change filters label is gold and shows activeFilterSuffix while filters narrow, bar closed', (t) async {
     final m = skinned('2003');
     final ui = UiSettings(m.settings)..setFilters(false);
     await pumpApp(t, m, ui: ui, size: const Size(1300, 900));
     await t.pump();
-    Color label() => t.widget<Label>(find.widgetWithText(Label, 'Change filters')).color;
-    final plain = label();
+    Finder btn() => find.byKey(const ValueKey<String>('button:filters'));
+    Label label() => t.widget<Label>(find.descendant(of: btn(), matching: find.byType(Label)));
+    final plain = label().color;
+    expect(label().text, 'Change filters');
     m.setFilters(name: 'clan');
     await t.pump();
-    expect(label(), isNot(plain));
-    expect(label(), const Color(0xFFC4B550));
+    expect(label().text, 'Change filters (1)');
+    expect(label().color, isNot(plain));
+    expect(label().color, const Color(0xFFC4B550));
     m.setFilters(name: '');
     await t.pump();
-    expect(label(), plain);
+    expect(label().text, 'Change filters');
+    expect(label().color, plain);
   });
 
   testWidgets('05 L2a 2003: on every tab Hide unresponsive on or off and Hide fake servers never make Change filters gold; the open bar pushes it', (t) async {

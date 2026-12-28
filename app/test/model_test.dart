@@ -4,10 +4,11 @@ import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:rehlsw/core/band_data.dart';
+import 'package:rehlsw/core/lang.dart' show Lang;
 import 'package:rehlsw/core/rows.dart' show ListRow, recordFromJson;
 import 'package:rehlsw/core/servers_model.dart';
 import 'package:rehlsw/core/ui_settings.dart';
-import 'package:rehlsw_core/rehlsw_core.dart' show ClientObserveResult, Endpoint, GameDef, InternetResult, ListSink, ObsInfo, PlayerEntry, PlayerInfo, ProbeProgress, RowSink, Seen, ServerRecord, SourcesSink, maxListFile, pendingRows;
+import 'package:rehlsw_core/rehlsw_core.dart' show ClientObserveResult, Endpoint, GameDef, InternetResult, ListSink, LiveResult, ObsInfo, PlayerEntry, PlayerInfo, ProbeProgress, RowSink, Seen, ServerRecord, SourcesSink, maxListFile, pendingRows;
 import 'package:rehlsw_platform/rehlsw_platform.dart' as plat;
 
 import 'support.dart';
@@ -666,6 +667,124 @@ void main() {
     answers['198.51.100.2:27960'] = rec('Busy', '198.51.100.2', 27960, players: 6, max: 16, ping: 30);
     await m.quickRefresh();
     expect(m.view.map((r) => r.rec.name).toList(), <String>['Busy', 'EmptyNow']);
+  });
+
+  test('updateLiveMeta live AddOns None overrides stale baseline and baseline antiCheat/limits use core helpers', () {
+    TestWidgetsFlutterBinding.ensureInitialized();
+    final m = model();
+    addTearDown(m.dispose);
+    addTearDown(() => Lang.use('English', const <String, String>{}));
+
+    final cs = catalog.byKey('counterstrike16')!;
+    final csRec = ServerRecord(
+      name: 'CS Box',
+      game: cs.name,
+      gameKey: cs.key,
+      players: 4,
+      max: 20,
+      map: 'de_dust2',
+      pingMs: 18,
+      host: '198.51.100.70',
+      port: 27015,
+      proto: 48,
+      raw: const <String, String>{
+        'amxmodx_version': '1.9.0',
+        'mp_timelimit': '60',
+        'amx_timeleft': '32:26',
+        'mp_maxrounds': '1',
+        'secure': '1',
+      },
+    );
+    final csRow = ListRow(csRec, query: const Endpoint('198.51.100.70', 27015));
+    expect(m.addonsCellOf(csRow), 'AMXMODX v1.9.0');
+    expect(m.antiCheatCellOf(csRow), 'VAC');
+    expect(m.limitsCellOf(csRow), '60 min (32:26 left), 1 round');
+
+    // Live query returning AddOns: None and Limits: None overrides stale baseline values instead of falling back.
+    final liveNone = LiveResult()
+      ..info = csRec.copyWith(raw: const <String, String>{'secure': '1'})
+      ..protocol = 48
+      ..rules = const <(String, String)>[('mp_friendlyfire', '0')];
+    m.updateLiveMeta(csRow, liveNone, queries: true);
+    expect(m.addonsCellOf(csRow), '');
+    expect(m.limitsCellOf(csRow), '');
+    expect(m.antiCheatCellOf(csRow), 'VAC');
+
+    // Baseline anti-cheat obeys core SteamSecurePolicy (Rust EAC, DayZ BattlEye, KF2 ignoreSecure).
+    final rust = catalog.byKey('rust')!;
+    final rustRow = ListRow(
+      ServerRecord(
+        name: 'Rust Box',
+        game: rust.name,
+        gameKey: rust.key,
+        players: 10,
+        max: 100,
+        map: 'Procedural Map',
+        pingMs: 25,
+        host: '198.51.100.71',
+        port: 28015,
+        raw: const <String, String>{'secure': '1'},
+      ),
+      query: const Endpoint('198.51.100.71', 28015),
+    );
+    expect(m.antiCheatCellOf(rustRow), 'EAC');
+
+    final dayz = catalog.byKey('dayz')!;
+    final dayzRow = ListRow(
+      ServerRecord(
+        name: 'DayZ Box',
+        game: dayz.name,
+        gameKey: dayz.key,
+        players: 12,
+        max: 60,
+        map: 'chernarusplus',
+        pingMs: 30,
+        host: '198.51.100.72',
+        port: 2302,
+        raw: const <String, String>{'secure': '1', 'keywords': 'battleye,1pp'},
+      ),
+      query: const Endpoint('198.51.100.72', 2302),
+    );
+    expect(m.antiCheatCellOf(dayzRow), 'BattlEye');
+
+    final kf2 = catalog.byKey('killingfloor2')!;
+    final kf2Row = ListRow(
+      ServerRecord(
+        name: 'KF2 Box',
+        game: kf2.name,
+        gameKey: kf2.key,
+        players: 3,
+        max: 6,
+        map: 'KF-BurningParis',
+        pingMs: 22,
+        host: '198.51.100.73',
+        port: 7777,
+        raw: const <String, String>{'secure': '1'},
+      ),
+      query: const Endpoint('198.51.100.73', 7777),
+    );
+    expect(m.antiCheatCellOf(kf2Row), '');
+
+    // Baseline limits converts seconds to minutes for Battlefield 2 and localizes via trLimits.
+    final bf2 = catalog.byKey('battlefield2')!;
+    final bf2Row = ListRow(
+      ServerRecord(
+        name: 'BF2 Box',
+        game: bf2.name,
+        gameKey: bf2.key,
+        players: 16,
+        max: 64,
+        map: 'Strike at Karkand',
+        pingMs: 28,
+        host: '198.51.100.74',
+        port: 16567,
+        raw: const <String, String>{'timelimit': '1800', 'roundtime': '1'},
+      ),
+      query: const Endpoint('198.51.100.74', 16567),
+    );
+    expect(m.limitsCellOf(bf2Row), '30 min, 1 round/map');
+    Lang.use('German', const <String, String>{'{n} min': '{n} Min.', '1 round/map': '1 Runde/Karte'});
+    expect(m.limitsCellOf(bf2Row), '30 Min., 1 Runde/Karte');
   });
 }
 

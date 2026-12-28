@@ -7,7 +7,7 @@ games:
       family: goldsrc
       lan-ports: 27010-27030
       protocols: 47-48
-    masters: valve:goldsrc
+    masters: valve:gamedir=valve;valve:appid=70
     join:
       args: +connect <ADDRPORT>
       template: HLSTEAM

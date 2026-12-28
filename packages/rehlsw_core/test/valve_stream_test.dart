@@ -8,7 +8,7 @@ import 'package:test/test.dart';
 import 'budget_test.dart' show Rig, ff4;
 import 'uncovered_paths_test.dart' as up;
 
-/// The filters of valve:goldsrc (11: gearbox and the whole list).
+/// The filters of valve:goldsrc (4: valve, ns, svencoop, and the whole list).
 final int _n = valveFilters('valve:goldsrc').length;
 
 const Endpoint m1 = Endpoint('198.51.100.1', 27010), m2 = Endpoint('198.51.100.2', 27010);
@@ -39,8 +39,8 @@ String _filterOf(Uint8List b) => latin1.decode(b.sublist(2)).split('\x00')[1];
   final v = [for (var i = 1; i <= 20; i++) Endpoint('9.9.3.$i', 27015)];
   final s1 = r.fake.udpServer(m1.host, m1.port), s2 = r.fake.udpServer(m2.host, m2.port);
   for (final fl in valveFilters('valve:goldsrc')) {
-    s1.on(_req(fl), [_page(fl == r'\gamedir\cstrike' ? a : const [])]);
-    s2.on(_req(fl), [_page(fl == r'\gamedir\cstrike' ? b : (fl == r'\gamedir\valve' ? v : const []))]);
+    s1.on(_req(fl), [_page(fl == r'\gamedir\valve' ? a : const [])]);
+    s2.on(_req(fl), [_page(fl == r'\gamedir\valve' ? b : (fl == r'\gamedir\ns' ? v : const []))]);
   }
   final all = {...a, ...b, ...v};
   for (final e in all) {
@@ -48,11 +48,11 @@ String _filterOf(Uint8List b) => latin1.decode(b.sublist(2)).split('\x00')[1];
   }
   final ctx = MasterContext(r.env,
       slotEntries: (slot, l) => slot == 'valve' ? ['ms.example.org/27010', 'master1.example.org/27010', 'gs.example.org/27010'] : l);
-  return (r, ctx, r.game('Half-Life (Steam)'), all);
+  return (r, ctx, r.game('Half-Life (Steam)').copyWith(onlineSource: 'valve:goldsrc'), all);
 }
 
 void main() {
-  test('goldsrc: two names of one master asked once per filter, cstrike first, filters at once, the gate kept (03 7a, 9a, 66)', () async {
+  test('goldsrc: two names of one master asked once per filter, valve first, filters at once, the gate kept (03 7a, 9a, 66)', () async {
     final (r, ctx, d, _) = _world();
     await r.clock.run(() => valveMaster(ctx, d, d.onlineSource));
     for (final m in [m1, m2]) {
@@ -61,7 +61,7 @@ void main() {
       print('$m: ${[for (final p in sent) p.at]} ms; ${filters.first} first');
       expect(sent.length, _n, reason: 'one request per filter');
       expect(filters.toSet().length, _n);
-      expect(filters.first, r'\gamedir\cstrike');
+      expect(filters.first, r'\gamedir\valve');
       for (var i = 1; i < sent.length; i++) {
         expect(sent[i].at - sent[i - 1].at, greaterThanOrEqualTo(5000));
       }

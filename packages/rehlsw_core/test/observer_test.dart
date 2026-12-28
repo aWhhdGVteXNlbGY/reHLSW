@@ -87,5 +87,51 @@ void main() {
       expect(shared, 8);
       expect(bad, 0);
     });
+
+    test('catches CS2 farm with >= 10 named players and zero countGap on unchanged map', () {
+      Seen snap(int step) => Seen(
+        '87.252.237.162',
+        10000,
+        const ObsInfo('FB-CS.RU MIRAGE', 'de_mirage', 12, 64, 0, 'd', 17),
+        t0.add(Duration(seconds: 60 * step)),
+        [
+          for (var i = 0; i < 12; i++) PlayerEntry('FakeNick_$i', i, 8700 + i * 19),
+        ],
+      );
+
+      final proof = obsClockProof([snap(0), snap(1), snap(2)], steamPlayers: 12);
+      expect(proof, isNotNull);
+      expect(proof, contains('12 of 12'));
+    });
+
+    test('rejects zero-countGap proof on map change, bots > 0, or Valve Max Players privacy sentinel', () {
+      Seen snap(int step, {String map = 'de_mirage', int bots = 0}) => Seen(
+        '87.252.237.180',
+        10002,
+        ObsInfo('Server', map, 12, 64, bots, 'd', 17),
+        t0.add(Duration(seconds: 60 * step)),
+        [
+          for (var i = 0; i < 12; i++) PlayerEntry('PlayerNick_$i', i, 8700 + i * 19),
+        ],
+      );
+
+      // Map changed on probe 2 -> must not ban.
+      expect(obsClockProof([snap(0, map: 'de_mirage'), snap(1, map: 'de_mirage'), snap(2, map: 'de_dust2')]), isNull);
+      // Bots present -> must not ban on zero-countGap path.
+      expect(obsClockProof([snap(0, bots: 2), snap(1, bots: 2), snap(2, bots: 2)]), isNull);
+
+      // Valve CS:GO/CS2 host_players_show 1 "Max Players" privacy sentinel.
+      final sentinel = [const PlayerEntry('Max Players', 20, 3692)];
+      expect(obsIsPrivacySentinel(sentinel), isTrue);
+      Seen privacySnap(int step) => Seen(
+        '94.26.255.106',
+        27055,
+        const ObsInfo('FEAR PROJECT', 'de_mirage', 12, 20, 0, 'd', 17),
+        t0.add(Duration(seconds: 60 * step)),
+        sentinel,
+      );
+      expect(obsClockPair(privacySnap(0), privacySnap(1)), (0, 0, ''));
+      expect(obsClockProof([privacySnap(0), privacySnap(1), privacySnap(2)]), isNull);
+    });
   });
 }

@@ -143,13 +143,13 @@ void main() {
     final app = library();
     final qwPlan = InstallPlan(catalog.byKey('quakeworld')!, app.clientsOf('quakeworld'));
     final qwRows = qwPlan.rows();
-    expect([for (final r in qwRows) if (r.kind == 'heading') r.text], ['CLIENT', 'QUAKE DATA']);
+    expect([for (final r in qwRows) if (r.kind == 'heading') r.text], ['CLIENT', 'STORE']);
     expect([for (final r in qwRows) if (r.kind == 'client') '${r.text}:${r.checked}'], ['ezQuake:true', 'nQuake:false', 'unezQuake:false']);
     expect(qwRows.where((r) => r.kind == 'note').first.text, 'Looking up the newest release ...');
 
     final plan = InstallPlan(catalog.byKey('quake3')!, app.clientsOf('quake3'));
     final rows = plan.rows();
-    expect([for (final r in rows) if (r.kind == 'heading') r.text], ['CLIENT', 'GAME DATA', 'DEFRAG']);
+    expect([for (final r in rows) if (r.kind == 'heading') r.text], ['CLIENT', 'GAME DATA', 'DEFRAG', 'STORE']);
     final ticked = [for (final r in rows) if (r.kind == 'extra' && r.checked) r.text];
     expect(ticked, ['Patch data pak1 to pak8 (id Software)']);
     plan.tick(plan.extras.indexWhere((e) => e.name.startsWith('DeFRaG')), true);
@@ -170,6 +170,82 @@ void main() {
     expect(plan.manifest.name, 'CNQ3');
     expect([for (final e in plan.extras) e.name], contains('CPMA 1.53'));
     expect(plan.chosen.map((e) => e.name), isNot(contains('DeFRaG 1.91.31')));
+  });
+
+  test('CS 1.6 Xash3D size math sums download sizes cleanly, hides unknown On disk, and adds dynamic rolling SHA-256 note', () async {
+    final app = library();
+    final csClients = app.clientsOf('counterstrike16').where((m) => m.steamApp == 0).toList();
+    expect(csClients.single.name, 'Xash3D FWGS');
+    final csPlan = InstallPlan(catalog.byKey('counterstrike16')!, csClients, hasSevenZip: () => true);
+    const sz16 = 16 * 1024 * 1024;
+    const sz40 = 40 * 1024 * 1024;
+    const sz31 = 31 * 1024 * 1024;
+    await csPlan.lookUp(
+      (s) async => s.contains('xash3d')
+          ? ReleaseAsset(url: 'https://github.com/FWGS/xash3d-fwgs/releases/download/continuous/xash3d-fwgs-win32-amd64.7z', size: sz16, sha256: 'a' * 64, release: 'continuous', name: 'xash3d-fwgs-win32-amd64.7z')
+          : ReleaseAsset(url: 'https://github.com/FWGS/cs16-client/releases/download/continuous/CS16Client-Windows-x64.zip', size: sz40, sha256: 'b' * 64, release: 'continuous', name: 'CS16Client-Windows-x64.zip'),
+      diskOf: (item, a) async => a.name.endsWith('.zip') ? sz31 : null,
+    );
+    final rows = csPlan.rows();
+    final clientRow = rows.firstWhere((r) => r.kind == 'client');
+    final extraRow = rows.firstWhere((r) => r.kind == 'extra' && r.text == 'CS16Client');
+    expect(clientRow.size, formatSize(sz16));
+    expect(extraRow.size, formatSize(sz40), reason: 'extra row must display download size so rows sum to Download total');
+    expect(csPlan.downloadLine(), 'Download: ${formatSize(sz16 + sz40)}');
+    expect(csPlan.diskLine(), '', reason: 'hide On disk when any chosen archive has unknown unpacked size');
+    expect(csPlan.notes, contains('Rolling GitHub builds verified by GitHub Releases API SHA-256 digest'));
+
+    // Quake 3: static-pinned ioquake3 omits the rolling note, rolling Quake3e includes it dynamically.
+    final q3Clients = app.clientsOf('quake3').where((m) => m.steamApp == 0).toList();
+    final q3Plan = InstallPlan(catalog.byKey('quake3')!, q3Clients);
+    expect(q3Plan.manifest.name, 'ioquake3');
+    expect(q3Plan.notes, isNot(contains('Rolling GitHub builds verified by GitHub Releases API SHA-256 digest')));
+    q3Plan.chooseClient(q3Clients.indexWhere((c) => c.name == 'Quake3e'));
+    expect(q3Plan.notes, contains('Rolling GitHub builds verified by GitHub Releases API SHA-256 digest'));
+  });
+
+  test('rolling GitHub release retries once on checksumMismatch after re-resolving new SHA-256', () async {
+    final freshZip = makeZip([('quake3e.x64.exe', const [0x4D, 0x5A, 0x90, 0x00], false)]);
+    final oldSha = '1' * 64;
+    final newSha = sha(freshZip);
+    const spec = 'github:ec-/Quake3e/quake3e-windows-mingw-x86_64.zip@latest';
+    const dlUrl = 'https://github.com/ec-/Quake3e/releases/download/latest/quake3e-windows-mingw-x86_64.zip';
+
+    final m = ClientManifest()
+      ..game = 'quake3'
+      ..games = const ['quake3']
+      ..name = 'Quake3e'
+      ..exe = 'quake3e.x64.exe'
+      ..items.add(ClientItem(name: 'Quake3e', url: dlUrl, spec: spec, rolling: true, ghSha: true, required: true));
+    final plan = InstallPlan(catalog.byKey('quake3')!, [m]);
+    // Pre-populate stale asset from earlier lookup before upstream rebuild.
+    plan.assets[spec] = ReleaseAsset(url: dlUrl, size: freshZip.length, sha256: oldSha, release: 'latest', name: 'quake3e-windows-mingw-x86_64.zip');
+
+    final dl = FakeDl()..file(dlUrl, freshZip);
+    final fs = MemLibFs();
+    final lib = Library(fs, '/user');
+    final invalidated = <String>[];
+    var resolveCalls = 0;
+    final env = InstallEnv(
+      fs: fs,
+      library: lib,
+      downloader: Downloader(dl),
+      resolve: (s) async {
+        resolveCalls++;
+        return ReleaseAsset(url: dlUrl, size: freshZip.length, sha256: newSha, release: 'latest', name: 'quake3e-windows-mingw-x86_64.zip');
+      },
+      invalidateRelease: invalidated.add,
+      downloadDir: '/dl',
+      inflate: lanInflate,
+      newId: () => '00000000-0000-4000-8000-000000000077',
+    );
+    final job = JobState();
+    final installed = await runInstall(plan, '/games/Quake3e', env, job);
+    expect(job.problem, isNull, reason: job.text);
+    expect(installed, isNotNull);
+    expect(resolveCalls, 1);
+    expect(invalidated, [spec]);
+    expect(fs.exists('/games/Quake3e/quake3e.x64.exe'), isTrue);
   });
 
   test('G29 to G34: the client and a ticked extra downloaded, checked, staged and moved in; marker and entry written', () async {
@@ -1330,8 +1406,8 @@ void _keyboardReach() {
       // every row but the titles: 4 clients, game data, DeFRaG
       expect(rows.evaluate().length, OldOptionList.of(plan.rows()).where((o) => !o.heading).length);
       final before = plan.rows().where((r) => r.kind == 'extra' && r.checked).length;
-      // DeFRaG 1.91.31: the 8th non-heading row (4 clients + Patch data + Steam + GOG + DeFRaG)
-      Focus.of(t.element(find.descendant(of: rows.at(7), matching: find.byType(SizedBox)).first)).requestFocus();
+      // DeFRaG 1.91.31: the 6th non-heading row (4 clients + Patch data + DeFRaG, before Store links)
+      Focus.of(t.element(find.descendant(of: rows.at(5), matching: find.byType(SizedBox)).first)).requestFocus();
       await t.pump();
       await t.sendKeyEvent(LogicalKeyboardKey.space);
       await t.pump();

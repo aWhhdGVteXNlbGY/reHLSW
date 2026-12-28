@@ -199,6 +199,14 @@ class CatalogAdapter extends AreaAdapter {
           final b = m[k]! as Map<String, Object?>;
           b['source'] = (b['source']! as String).replaceFirst(',etmaster.idsoftware.com/27950/83', '');
         }
+      case 'merge-plus-fields' || 'merge-versions-plus':
+        // Half-Life (Steam) uses valve:gamedir=valve;valve:appid=70 instead of valve:goldsrc.
+        final hlSrc = shippedCatalog().byKey('halflife_steam')!.onlineSource;
+        final m = e! as Map<String, Object?>;
+        for (final k in const ['before', 'after']) {
+          final b = m[k]! as Map<String, Object?>;
+          if (b['source'] == 'valve:goldsrc') b['source'] = hlSrc;
+        }
     }
     if (c.id == 'catalog-summary') {
       // games added after the oracle (checked by their own cases): in the shipped order
@@ -250,20 +258,16 @@ class CatalogAdapter extends AreaAdapter {
         'master.gonespy.com',
         'gsm.qtracker.com',
         'master.oldunreal.com',
-        'master.errorist.eu',
-        'ms4u.gs4u.net',
         'master.hypercoop.tk',
       ];
       m['ut2k4'] = [
         'ut2004master.333networks.com',
         'ut2004master.gonespy.com',
-        'ut2004master.errorist.eu',
         'master.frag-net.com',
         'ut2004master.noccer.de',
       ];
       m['powerserver'] = ['master.ofpisnotdead.com'];
       m['w3dhub'] = ['https://gsh.w3dhub.com/listings/getAll/v2?statusLevel=2'];
-      m['gamespy-skip'] = ['ms4u.gs4u.net/unreal']; // rule 26a
       m['gamespy2'] = ['hosthpc.com/28910']; // rule 27h
     }
     return e;
@@ -385,6 +389,7 @@ class CatalogAdapter extends AreaAdapter {
           final hl = cat.byKey('halflife_steam')!;
           g['Titles'] = hl.titles;
           g['Names'] = hl.names;
+          g['OnlineSource'] = hl.onlineSource;
         }
         if (g['Key'] == 'halflife_won') {
           g['Names'] = cat.byKey('halflife_won')!.names;

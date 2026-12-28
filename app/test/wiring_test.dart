@@ -34,6 +34,7 @@ void main() {
 
   test('edited user game files and language files are read again (01 rule 11c, 13 S65)', () {
     expect(src, contains('Timer.periodic(const Duration(seconds: 3), (_) => unawaited(games.watch.tickAsync()))'));
-    expect(src, contains('Timer.periodic(const Duration(milliseconds: 500), (_) => unawaited(langs2.tickAsync()))'));
+    expect(src, contains('Timer.periodic(const Duration(seconds: 4), (_) {'));
+    expect(src, contains('unawaited(langs2.tickAsync());'));
   });
 }

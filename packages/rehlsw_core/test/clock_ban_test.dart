@@ -23,20 +23,25 @@ void main() {
     }
   });
 
-  test('a clock ban proven while the clock ran ahead ends 30 days after the clock is right (F18b, I2)', () {
+  test('a clock ban proven while the clock ran ahead ends 30 days after the clock is right (F18b, I2) and lifts on clean look', () {
     var clock = DateTime.utc(2038, 1, 19);
     final bans = BanList(MemoryTextStore(), now: () => clock);
     const ip = '203.0.113.21';
     bans.record(const Look(ip, 27015, clockBan, 'evidence', false, 3, 1, 1), clock);
     expect(bans.isBanned(ip, 27015), isTrue);
     clock = t0;
-    // the server is real now: a clean look does not lift a clock ban (F18), so only the 30 days end it
-    bans.record(const Look(ip, 27015, null, '', true, 3, 1, 1), clock);
+    // Without a clean look, clamping future proof to now means it expires after 30 days.
     bans.prune(clock);
     expect(bans.isBanned(ip, 27015), isTrue);
     clock = t0.add(const Duration(days: 31));
     bans.prune(clock);
     expect(bans.isBanned(ip, 27015), isFalse, reason: 'a proof dated 2038 kept the ban for 11 years');
+
+    // A verified clean look lifts a clock ban immediately.
+    bans.record(const Look(ip, 27016, clockBan, 'evidence', false, 3, 1, 1), clock);
+    expect(bans.isBanned(ip, 27016), isTrue);
+    bans.record(const Look(ip, 27016, null, '', true, 3, 1, 1), clock);
+    expect(bans.isBanned(ip, 27016), isFalse);
   });
 
   test('a ban file with proofs after now: kept 30 days from now, not until the date in the file (F18b)', () {

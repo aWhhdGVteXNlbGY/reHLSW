@@ -4,6 +4,7 @@ import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:rehlsw/core/band_data.dart';
 import 'package:rehlsw/core/rcon.dart';
+import 'package:rehlsw/core/rows.dart';
 import 'package:rehlsw/core/ui_settings.dart';
 import 'package:rehlsw/theme/theme.dart';
 import 'package:rehlsw/ui/servers/country_flag.dart';
@@ -42,13 +43,24 @@ class _ManualTracker extends ServerTracker {
 }
 
 class _TrackedFakeNet extends FakeNet {
-  _TrackedFakeNet({super.internet});
+  _TrackedFakeNet({super.internet, this.testBans});
 
+  final BanList? testBans;
   final List<_ManualTracker> trackers = <_ManualTracker>[];
   late final Queries _queries = Queries(QueryEnv(catalog: catalog, net: FakeNetwork(FakeClock()), clock: FakeClock()));
 
   @override
-  ServerTracker? tracker(GameDef d, String host, int port, int qport, {void Function(LiveResult partial)? onPartial}) {
+  BanList? get bans => testBans;
+
+  @override
+  ServerTracker? tracker(
+    GameDef d,
+    String host,
+    int port,
+    int qport, {
+    void Function(LiveResult partial)? onPartial,
+    String carrierHint = '',
+  }) {
     final t = _ManualTracker(_queries, d, host, port, queryPort: qport, onPartial: onPartial);
     trackers.add(t);
     return t;
@@ -429,7 +441,7 @@ void main() {
     expect(find.descendant(of: band, matching: find.text('Nobody is playing.')), findsNothing);
     expect(find.descendant(of: band, matching: find.text('The server gives out no variables (rules query unanswered).')), findsNothing);
 
-    // Emit live answer with 1 real cvar + server meta rows (gamedir/game_id) -> Cvars header counts all shown rows.
+    // Emit live answer with 1 real cvar + server meta rows (gamedir/game_id): Cvars header counts real cvars only.
     net.trackers.last.emitAnswer(
       LiveResult()
         ..info = csRec.copyWith(folder: 'cstrike', appId: 10)
@@ -437,7 +449,10 @@ void main() {
       true,
     );
     await tester.pump();
-    expect(find.descendant(of: band, matching: find.text('3')), findsWidgets);
+    expect(find.descendant(of: band, matching: find.text('1')), findsWidgets);
+    expect(find.descendant(of: band, matching: find.text('3')), findsNothing);
+    expect(find.descendant(of: find.byKey(const ValueKey<String>('table:cvars')), matching: find.text('gamedir')), findsOneWidget);
+    expect(find.descendant(of: find.byKey(const ValueKey<String>('table:cvars')), matching: find.text('game_id')), findsOneWidget);
     expect(find.descendant(of: band, matching: find.text('3 cvars')), findsNothing);
 
     await tester.pumpWidget(const SizedBox());
@@ -668,11 +683,17 @@ void main() {
     await pumpApp(tester, m, ui: ui);
     await tester.pump();
 
-    // Slow first query shows Querying... after 350ms while keeping table hints null.
-    await tester.pump(const Duration(milliseconds: 400));
-    expect(find.byKey(const ValueKey<String>('details:querying')), findsOneWidget);
+    // Before 350ms, table hints stay null and header shows Querying... without Live.
+    expect(find.descendant(of: find.byType(DetailsBand), matching: find.text('Live')), findsNothing);
     expect(find.byKey(const ValueKey<String>('hint:players')), findsNothing);
     expect(find.byKey(const ValueKey<String>('hint:cvars')), findsNothing);
+
+    // Slow first query shows Querying... (without Live) and muted Querying... inside empty wells after 350ms.
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.byKey(const ValueKey<String>('details:querying')), findsOneWidget);
+    expect(find.descendant(of: find.byType(DetailsBand), matching: find.text('Live')), findsNothing);
+    expect(find.descendant(of: find.byKey(const ValueKey<String>('hint:players')), matching: find.text('Querying...')), findsOneWidget);
+    expect(find.descendant(of: find.byKey(const ValueKey<String>('hint:cvars')), matching: find.text('Querying...')), findsOneWidget);
 
     final liveRes = LiveResult()
       ..info = rec
@@ -1106,5 +1127,576 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey<String>('dialog:Hidden servers')), findsNothing);
     await tester.pumpWidget(const SizedBox());
+  });
+
+  test('1-tick transient miss guard preserves recently-online rows for 1 retry while stale rows go No answer on tick 1', () async {
+    var now = DateTime.utc(2026, 12, 28, 12);
+    const freshRec = ServerRecord(
+      name: 'Fresh Rust Server',
+      game: q3,
+      players: 10,
+      max: 100,
+      map: 'q3dm17',
+      pingMs: 27,
+      host: '198.51.100.110',
+      port: 27960,
+    );
+    const staleZeroPing = ServerRecord(
+      name: 'Stale Cache Zero Ping',
+      game: q3,
+      players: 0,
+      max: 16,
+      map: 'q3dm6',
+      pingMs: 0,
+      host: '198.51.100.111',
+      port: 27960,
+    );
+    const staleOldAnswer = ServerRecord(
+      name: 'Stale Old Answer',
+      game: q3,
+      players: 4,
+      max: 16,
+      map: 'q3dm6',
+      pingMs: 42,
+      host: '198.51.100.112',
+      port: 27960,
+    );
+    final net = _TrackedFakeNet(
+      internet: <String, List<ServerRecord>>{
+        q3: <ServerRecord>[freshRec, staleZeroPing, staleOldAnswer],
+      },
+    );
+    final m = model(net: net, now: () => now);
+    m.chooseGame(q3);
+    await Future<void>.delayed(Duration.zero);
+
+    final freshRow = m.view.firstWhere((r) => r.rec.host == '198.51.100.110');
+    final zeroPingRow = m.view.firstWhere((r) => r.rec.host == '198.51.100.111');
+    final oldAnswerRow = m.view.firstWhere((r) => r.rec.host == '198.51.100.112');
+
+    // Recently answered (5 s ago, pingMs > 0, consecutiveSilent == 0): tick 1 miss stays online and querying.
+    freshRow.answer(freshRec, at: now, mono: m.mono());
+    now = now.add(const Duration(seconds: 5));
+    m.select(freshRow);
+    final ctl = DetailsController(m, tick: const Duration(hours: 1));
+    addTearDown(ctl.dispose);
+    ctl.follow(true);
+
+    net.trackers.last.emitAnswer(LiveResult(), false);
+    expect(freshRow.online, isTrue);
+    expect(ctl.tried, isFalse);
+    expect(ctl.misses, 0);
+
+    // Tick 2 recovers cleanly.
+    net.trackers.last.emitAnswer(LiveResult()..info = freshRec.copyWith(pingMs: 31), true);
+    expect(freshRow.online, isTrue);
+    expect(ctl.tried, isTrue);
+    expect(ctl.answered, isTrue);
+
+    // Selecting a freshly-answered row that misses BOTH tick 1 and tick 2 demotes on tick 2.
+    m.select(zeroPingRow);
+    ctl.follow(true);
+    // zeroPingRow has pingMs == 0 -> stale, goes No answer immediately on tick 1.
+    net.trackers.last.emitAnswer(LiveResult(), false);
+    expect(zeroPingRow.online, isFalse);
+    expect(ctl.tried, isTrue);
+    expect(ctl.answered, isFalse);
+
+    // oldAnswerRow answered 65 s ago -> stale, goes No answer immediately on tick 1.
+    oldAnswerRow.answer(staleOldAnswer, at: now, mono: m.mono());
+    now = now.add(const Duration(seconds: 65));
+    m.select(oldAnswerRow);
+    ctl.follow(true);
+    net.trackers.last.emitAnswer(LiveResult(), false);
+    expect(oldAnswerRow.online, isFalse);
+    expect(ctl.tried, isTrue);
+    expect(ctl.answered, isFalse);
+
+    // Fresh row with consecutiveSilent > 0 (e.g. missed viewport probe) goes No answer immediately on tick 1.
+    final silentFresh = ListRow(freshRec, query: const Endpoint('198.51.100.110', 27960))
+      ..answer(freshRec, at: now, mono: m.mono())
+      ..consecutiveSilent = 1;
+    final silentCtl = DetailsController(m, tick: const Duration(hours: 1))..pin(silentFresh);
+    addTearDown(silentCtl.dispose);
+    net.trackers.last.emitAnswer(LiveResult(), false);
+    expect(silentFresh.online, isFalse);
+    expect(silentCtl.tried, isTrue);
+    expect(silentCtl.answered, isFalse);
+
+    // Fresh row with 2 consecutive misses (tick 1 guarded, tick 2 demotes).
+    final twoMissRow = ListRow(freshRec, query: const Endpoint('198.51.100.110', 27960))
+      ..answer(freshRec, at: now, mono: m.mono());
+    final twoMissCtl = DetailsController(m, tick: const Duration(hours: 1))..pin(twoMissRow);
+    addTearDown(twoMissCtl.dispose);
+    net.trackers.last.emitAnswer(LiveResult(), false);
+    expect(twoMissRow.online, isTrue);
+    expect(twoMissCtl.tried, isFalse);
+    net.trackers.last.emitAnswer(LiveResult(), false);
+    expect(twoMissRow.online, isFalse);
+    expect(twoMissCtl.tried, isTrue);
+    expect(twoMissCtl.answered, isFalse);
+  });
+
+  testWidgets('OpenRA, Luanti, and Soldat show Live and Refresh without Snapshot or a fake ping graph', (tester) async {
+    for (final (key, host, port) in const <(String, String, int)>[
+      ('openra_ra', '71.187.161.39', 1234),
+      ('luanti', '185.104.249.119', 30000),
+      ('soldat', '45.76.84.88', 23077),
+    ]) {
+      final def = catalog.byKey(key)!;
+      final srv = ServerRecord(
+        name: '${def.name} Live Box',
+        game: def.name,
+        gameKey: def.key,
+        players: 4,
+        max: 16,
+        map: 'Arena',
+        pingMs: 0,
+        host: host,
+        port: port,
+      );
+      final net = _TrackedFakeNet(internet: <String, List<ServerRecord>>{def.name: <ServerRecord>[srv]});
+      final m = model(net: net);
+      m.chooseGame(def.name);
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+      final row = m.view.single;
+      m.select(row);
+      final ui = UiSettings(m.settings)..setInfo(true);
+      await pumpApp(tester, m, ui: ui);
+      await tester.pump();
+
+      net.trackers.last.emitAnswer(LiveResult()..info = srv, true);
+      await tester.pump();
+
+      expect(find.byKey(const ValueKey<String>('details:live')), findsOneWidget, reason: key);
+      expect(find.byKey(const ValueKey<String>('details:refresh')), findsOneWidget, reason: key);
+      expect(find.byKey(const ValueKey<String>('details:snapshot')), findsNothing, reason: key);
+      expect(find.byType(BandGraph), findsNothing, reason: key);
+      expect(find.byKey(const ValueKey<String>('details:ping')), findsNothing, reason: key);
+      expect(shownPings(m, row, 316), isEmpty, reason: key);
+
+      await tester.pumpWidget(const SizedBox());
+    }
+  });
+
+  test('DetailsController never flags Valve Max Players privacy sentinel and requires 2 ticks or corroboration before BanList write', () async {
+    final bans = BanList(null, now: () => DateTime.utc(2026, 12, 28));
+    const csgo = 'Counter-Strike: Global Offensive';
+    const cs16 = 'Counter-Strike 1.6';
+    const privacySrv = ServerRecord(
+      name: 'FEAR PROJECT / CS:GO MIRAGE #2',
+      game: csgo,
+      players: 12,
+      max: 20,
+      map: 'de_mirage',
+      pingMs: 24,
+      host: '94.26.255.106',
+      port: 27055,
+      proto: 17,
+      appId: 9032,
+    );
+    const synthSrv = ServerRecord(
+      name: 'Synthetic Two Tick',
+      game: cs16,
+      players: 12,
+      max: 32,
+      map: 'de_dust2',
+      pingMs: 25,
+      host: '198.51.100.120',
+      port: 27015,
+      proto: 48,
+      appId: 10,
+    );
+    const corroboratedSrv = ServerRecord(
+      name: 'Feed Inflated Synthetic',
+      game: cs16,
+      players: 0,
+      max: 32,
+      map: 'de_dust2',
+      pingMs: 0,
+      host: '198.51.100.121',
+      port: 27015,
+      proto: 48,
+      appId: 10,
+    );
+    final net = _TrackedFakeNet(
+      testBans: bans,
+      internet: <String, List<ServerRecord>>{
+        csgo: <ServerRecord>[privacySrv],
+        cs16: <ServerRecord>[synthSrv, corroboratedSrv],
+      },
+    );
+    final m = model(net: net);
+    addTearDown(m.dispose);
+
+    // 1. CS:GO "Max Players" (host_players_show 1) privacy sentinel is NEVER flagged or banned.
+    m.chooseGame(csgo);
+    await Future<void>.delayed(Duration.zero);
+    final privRow = m.view.single;
+    m.select(privRow);
+    final ctl = DetailsController(m, tick: const Duration(hours: 1));
+    addTearDown(ctl.dispose);
+    ctl.follow(true);
+    net.trackers.last.emitAnswer(
+      LiveResult()
+        ..info = privacySrv
+        ..playersReceived = true
+        ..players = const <PlayerInfo>[PlayerInfo('Max Players', 20, '1:01:32')],
+      true,
+    );
+    expect(privRow.liveRosterFake, isNull);
+    expect(privRow.fake, isNull);
+    expect(bans.isBanned('94.26.255.106', 27055, game: 'counterstrike_go'), isFalse);
+
+    // 2. Live synthetic roster without corroboration requires 2 consecutive ticks before permanent BanList write.
+    m.chooseGame(cs16);
+    await Future<void>.delayed(Duration.zero);
+    final synthRow = m.internetList!.rows.firstWhere((r) => r.rec.host == '198.51.100.120');
+    m.select(synthRow);
+    ctl.follow(true);
+    final synthPlayers = <PlayerInfo>[for (var i = 1; i <= 12; i++) PlayerInfo('Player$i', 0, '1:05:00')];
+    net.trackers.last.emitAnswer(
+      LiveResult()
+        ..info = synthSrv
+        ..playersReceived = true
+        ..players = synthPlayers,
+      true,
+    );
+    expect(synthRow.liveRosterFake, syntheticRosterReason);
+    expect(bans.isBanned('198.51.100.120', 27015, game: 'counterstrike16'), isFalse, reason: 'tick 1 alone must not permanently ban without corroboration');
+
+    net.trackers.last.emitAnswer(
+      LiveResult()
+        ..info = synthSrv
+        ..playersReceived = true
+        ..players = synthPlayers,
+      true,
+    );
+    expect(bans.isBanned('198.51.100.120', 27015, game: 'counterstrike16'), isTrue, reason: '2 consecutive synthetic ticks record permanent ban');
+
+    // 3. Live synthetic roster corroborated by feed-vs-UDP inflation (0 in feed -> 24 live) bans on tick 1.
+    final corrRow = m.internetList!.rows.firstWhere((r) => r.rec.host == '198.51.100.121');
+    m.select(corrRow);
+    ctl.follow(true);
+    net.trackers.last.emitAnswer(
+      LiveResult()
+        ..info = corroboratedSrv.copyWith(players: 24, pingMs: 25)
+        ..playersReceived = true
+        ..players = synthPlayers,
+      true,
+    );
+    expect(bans.isBanned('198.51.100.121', 27015, game: 'counterstrike16'), isTrue, reason: 'feed-vs-UDP corroboration permits BanList write on tick 1');
+  });
+
+  testWidgets('Hidden servers modal rebalances name/reason flex to 2:3 and shows HoverTip for full reason', (tester) async {
+    final fakeNet = FakeNet(
+      internet: <String, List<ServerRecord>>{
+        q3: <ServerRecord>[
+          rec('Good Server', '198.51.100.1', 27960, players: 6, max: 16),
+          rec('Short', '203.0.113.55', 27960, players: 40, max: 32),
+        ],
+      },
+    );
+    final m = model(net: fakeNet);
+    m.chooseGame(q3);
+    await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+    final ui = UiSettings(m.settings)..setInfo(false)..setFilters(false);
+    await pumpApp(tester, m, ui: ui);
+    await tester.pump();
+
+    final ctx = tester.element(find.byType(ServerList));
+    showFakeReport(ctx, m);
+    await tester.pumpAndSettle();
+
+    final listFinder = find.byKey(const ValueKey<String>('fake-report:list'));
+    final expanded = tester.widgetList<Expanded>(find.descendant(of: listFinder, matching: find.byType(Expanded))).toList();
+    expect(expanded.length, 2);
+    expect(expanded[0].flex, 2, reason: 'name column uses flex 2');
+    expect(expanded[1].flex, 3, reason: 'reason column uses flex 3');
+
+    final reasonFinder = find.descendant(of: listFinder, matching: find.text('40 players on 32 slots'));
+    expect(reasonFinder, findsOneWidget);
+    final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+    await mouse.addPointer(location: Offset.zero);
+    addTearDown(mouse.removePointer);
+    await mouse.moveTo(tester.getCenter(reasonFinder));
+    await tester.pump(const Duration(milliseconds: 600));
+    expect(find.text('40 players on 32 slots'), findsNWidgets(2), reason: 'HoverTip renders full reason on hover');
+    await mouse.moveTo(Offset.zero);
+    await tester.pump();
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('Preview shows Luanti without Score column, ARK named player count, and Q3 cvar value colors', (tester) async {
+    final luanti = catalog.byKey('luanti')!.name;
+    final ark = catalog.byKey('ark_evolved')!.name;
+    final rtcw = catalog.byKey('rtcw')!.name;
+
+    final luantiRec = ServerRecord(
+      name: 'Luanti Survival',
+      game: luanti,
+      gameKey: 'luanti',
+      players: 2,
+      max: 20,
+      map: '',
+      pingMs: 0,
+      host: '185.104.249.119',
+      port: 30000,
+    );
+    final arkRec = ServerRecord(
+      name: 'ARK Cluster',
+      game: ark,
+      gameKey: 'ark_evolved',
+      players: 2,
+      max: 70,
+      map: 'TheIsland',
+      pingMs: 32,
+      host: '198.51.100.140',
+      port: 27015,
+    );
+    final rtcwRec = ServerRecord(
+      name: '^1Wolf ^7Server',
+      game: rtcw,
+      gameKey: 'rtcw',
+      players: 1,
+      max: 16,
+      map: 'mp_beach',
+      pingMs: 28,
+      host: '198.51.100.141',
+      port: 27960,
+    );
+
+    final net = _TrackedFakeNet(
+      internet: <String, List<ServerRecord>>{
+        luanti: <ServerRecord>[luantiRec],
+        ark: <ServerRecord>[arkRec],
+        rtcw: <ServerRecord>[rtcwRec],
+      },
+    );
+    final m = model(net: net);
+    final ui = UiSettings(m.settings)..setInfo(true);
+    await pumpApp(tester, m, ui: ui);
+
+    // 1. Luanti omits the all-zero Score column when player names are listed.
+    m.chooseGame(luanti);
+    await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+    m.select(m.view.single);
+    await tester.pump();
+    net.trackers.last.emitAnswer(
+      LiveResult()
+        ..info = luantiRec
+        ..players = const <PlayerInfo>[PlayerInfo('BuilderOne', 0, ''), PlayerInfo('MinerTwo', 0, '')],
+      true,
+    );
+    await tester.pump();
+    final playersTable = find.byKey(const ValueKey<String>('table:players'));
+    expect(find.descendant(of: playersTable, matching: find.text('BuilderOne')), findsOneWidget);
+    expect(find.descendant(of: playersTable, matching: find.text('Score')), findsNothing);
+
+    // 2. ARK Players header uses cells.length (3) when bots == 0 and named players exceed r.humans (2).
+    m.chooseGame(ark);
+    await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+    m.select(m.view.single);
+    await tester.pump();
+    net.trackers.last.emitAnswer(
+      LiveResult()
+        ..info = arkRec
+        ..playersReceived = true
+        ..players = const <PlayerInfo>[
+          PlayerInfo('SurvivorA', 0, '10:00'),
+          PlayerInfo('SurvivorB', 0, '12:00'),
+          PlayerInfo('SurvivorC', 0, '14:00'),
+        ],
+      true,
+    );
+    await tester.pump();
+    expect(find.descendant(of: find.byType(DetailsBand), matching: find.text('3')), findsWidgets);
+
+    // 3. RtCW / Q3 cvar values render with ServerName color codes (stripping ^1 on gamename).
+    m.chooseGame(rtcw);
+    await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+    m.select(m.view.single);
+    await tester.pump();
+    net.trackers.last.emitAnswer(
+      LiveResult()
+        ..info = rtcwRec
+        ..rules = const <(String, String)>[('gamename', 'rtcw^1Pro')],
+      true,
+    );
+    await tester.pump();
+    final cvarsTable = find.byKey(const ValueKey<String>('table:cvars'));
+    expect(find.descendant(of: cvarsTable, matching: find.byWidgetPredicate((w) => w is ServerName && w.raw == 'rtcw^1Pro')), findsOneWidget);
+    expect(find.descendant(of: cvarsTable, matching: find.text('rtcw^1Pro')), findsNothing);
+
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  test('DetailsController.follow rebinds equal key and query in place without restarting tracker', () async {
+    const cs = 'Counter-Strike 1.6';
+    const srv = ServerRecord(
+      name: 'CS Arena',
+      game: cs,
+      players: 4,
+      max: 24,
+      map: 'de_dust2',
+      pingMs: 22,
+      host: '198.51.100.150',
+      port: 27015,
+      proto: 48,
+      appId: 10,
+    );
+    final net = _TrackedFakeNet(internet: <String, List<ServerRecord>>{cs: <ServerRecord>[srv]});
+    final m = model(net: net);
+    addTearDown(m.dispose);
+    m.chooseGame(cs);
+    await Future<void>.delayed(Duration.zero);
+
+    final firstRow = m.view.single;
+    m.select(firstRow);
+    final ctl = DetailsController(m, tick: const Duration(hours: 1));
+    addTearDown(ctl.dispose);
+    ctl.follow(true);
+    expect(net.trackers.length, 1);
+    final tracker = net.trackers.single;
+    tracker.emitAnswer(
+      LiveResult()
+        ..info = srv
+        ..players = const <PlayerInfo>[PlayerInfo('First', 10, '5:00')],
+      true,
+    );
+    expect(ctl.answered, isTrue);
+
+    // Replace the row in the list with a fresh ListRow having the same key, query, and game.
+    final replacement = ListRow(srv.copyWith(players: 5), query: firstRow.query);
+    m.internetList!.rows[0] = replacement;
+    m.internetList!.bump();
+    m.rejudgeInternet();
+    expect(identical(m.selected, replacement), isTrue);
+    ctl.follow(true);
+
+    expect(identical(ctl.row, replacement), isTrue);
+    expect(net.trackers.length, 1, reason: 'existing tracker must be reused without restart');
+    expect(tracker.stopped, isFalse);
+
+    // Subsequent ticks from the reused tracker apply directly to the rebound replacement row.
+    tracker.emitAnswer(
+      LiveResult()
+        ..info = srv.copyWith(players: 9, pingMs: 19)
+        ..players = const <PlayerInfo>[PlayerInfo('Second', 12, '6:00')],
+      true,
+    );
+    expect(replacement.rec.players, 9);
+    expect(ctl.live?.players.single.name, 'Second');
+  });
+
+  testWidgets('InfoText._claimed only suppresses the exact pointer and timestamp event', (tester) async {
+    const e1 = PointerDownEvent(pointer: 7, timeStamp: Duration(milliseconds: 100), buttons: kSecondaryMouseButton);
+    const e2SameIdDifferentTime = PointerDownEvent(pointer: 7, timeStamp: Duration(milliseconds: 250), buttons: kSecondaryMouseButton);
+
+    InfoText.claim(e1);
+    expect(InfoText.isClaimed(e1), isTrue);
+    expect(InfoText.isClaimed(e2SameIdDifferentTime), isFalse);
+
+    await tester.pumpWidget(
+      const RehlswHost(
+        child: SizedBox(
+          width: 300,
+          height: 120,
+          child: InfoText(child: Text('Selectable info line')),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    // Claiming an earlier event with pointer id 1 must not block a later right click that reuses pointer id 1.
+    InfoText.claim(const PointerDownEvent(pointer: 1, timeStamp: Duration(milliseconds: 1), buttons: kSecondaryMouseButton));
+    final center = tester.getCenter(find.text('Selectable info line'));
+    await tester.sendEventToBinding(
+      PointerDownEvent(pointer: 1, timeStamp: const Duration(milliseconds: 500), position: center, buttons: kSecondaryMouseButton),
+    );
+    await tester.pump();
+    expect(find.byKey(const ValueKey<String>('info-menu:all')), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  test('DetailsController live roster check never flags or bans 24-bot servers or live TV relays', () async {
+    const cs = 'Counter-Strike 1.6';
+    const botSrv = ServerRecord(
+      name: '24 Bot Arena',
+      game: cs,
+      players: 24,
+      max: 24,
+      bots: 24,
+      map: 'de_dust2',
+      pingMs: 25,
+      host: '198.51.100.160',
+      port: 27015,
+      proto: 48,
+      appId: 10,
+    );
+    const tvSrv = ServerRecord(
+      name: 'HLTV Relay',
+      game: cs,
+      players: 24,
+      max: 32,
+      bots: 0,
+      map: 'de_inferno',
+      pingMs: 25,
+      host: '198.51.100.161',
+      port: 27020,
+      proto: 48,
+      appId: 10,
+      tv: false,
+    );
+    final bans = BanList(null, now: () => DateTime.utc(2026, 12, 28));
+    final net = _TrackedFakeNet(
+      testBans: bans,
+      internet: <String, List<ServerRecord>>{cs: <ServerRecord>[botSrv, tvSrv]},
+    );
+    final m = model(net: net);
+    addTearDown(m.dispose);
+    m.chooseGame(cs);
+    await Future<void>.delayed(Duration.zero);
+
+    final frozenZeroRoster = <PlayerInfo>[
+      for (var i = 0; i < 24; i++) PlayerInfo('BotPlayer_$i', 0, '3:20:00'),
+    ];
+
+    final botRow = m.internetList!.rows[0];
+    m.select(botRow);
+    final ctl = DetailsController(m, tick: const Duration(hours: 1));
+    addTearDown(ctl.dispose);
+    ctl.follow(true);
+    for (var tick = 0; tick < 3; tick++) {
+      net.trackers.last.emitAnswer(
+        LiveResult()
+          ..info = botSrv
+          ..protocol = 48
+          ..playersReceived = true
+          ..players = frozenZeroRoster,
+        true,
+      );
+    }
+    expect(botRow.liveRosterFake, isNull);
+    expect(botRow.fake, isNull);
+    expect(bans.why(botSrv.host, botSrv.port, game: 'counterstrike16'), isNull);
+
+    // Server whose tv flag arrives only in res.info is also exempt from synthetic roster flagging and bans.
+    final tvRow = m.internetList!.rows[1];
+    m.select(tvRow);
+    ctl.follow(true);
+    for (var tick = 0; tick < 3; tick++) {
+      net.trackers.last.emitAnswer(
+        LiveResult()
+          ..info = tvSrv.copyWith(tv: true)
+          ..protocol = 48
+          ..playersReceived = true
+          ..players = frozenZeroRoster,
+        true,
+      );
+    }
+    expect(tvRow.liveRosterFake, isNull);
+    expect(tvRow.fake, isNull);
+    expect(bans.why(tvSrv.host, tvSrv.port, game: 'counterstrike16'), isNull);
   });
 }

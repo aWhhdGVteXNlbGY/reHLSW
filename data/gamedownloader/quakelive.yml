@@ -19,4 +19,4 @@ items:
   - name: Quake Live on Steam
     manual: yes
     page: https://store.steampowered.com/app/282440/
-    group: Game data
+    group: Store

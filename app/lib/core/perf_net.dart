@@ -85,7 +85,14 @@ class PerfNet implements ServerNet {
   @override
   Future<LiveResult> live(GameDef d, String host, int port, int qport) async => LiveResult();
   @override
-  ServerTracker? tracker(GameDef d, String host, int port, int qport, {void Function(LiveResult partial)? onPartial}) => null;
+  ServerTracker? tracker(
+    GameDef d,
+    String host,
+    int port,
+    int qport, {
+    void Function(LiveResult partial)? onPartial,
+    String carrierHint = '',
+  }) => null;
   @override
   void clearMasters() {}
   @override

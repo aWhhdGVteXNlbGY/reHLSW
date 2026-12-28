@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/widgets.dart';
+import 'package:rehlsw_core/rehlsw_core.dart' show DebugLog;
 
 import 'native_window.dart';
 
@@ -66,6 +67,12 @@ class ResizeWatch with WidgetsBindingObserver {
     _wait = Timer(settle, () {
       _wait = null;
       active.value = false;
+      if (DebugLog.enabled) {
+        final s = _last ?? _size();
+        if (s != null) {
+          DebugLog.log('win', 'resize w=${s.width.round()} h=${s.height.round()}');
+        }
+      }
     });
   }
 }

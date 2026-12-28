@@ -235,5 +235,139 @@ void main() {
       final shown = listVersionFor(rec);
       expect(shown.toLowerCase(), isNot(contains('rehldswon')), reason: '${rec.name} showed "$shown"');
     }
+
+    // Display-only P0 suppression: non-crossplay bare P0 or (P0) renders blank while rec.version stays intact.
+    const bareP0 = ServerRecord(
+      name: 'WON Zero Proto',
+      game: 'Half-Life (WON)',
+      players: 0,
+      max: 16,
+      map: 'de_dust2',
+      pingMs: 12,
+      host: '198.51.100.10',
+      port: 27023,
+      proto: 0,
+      version: 'P0',
+    );
+    expect(bareP0.version, 'P0');
+    expect(listVersionFor(bareP0), '');
+    expect(listVersionFor(bareP0.copyWith(version: '(P0)')), '');
+    expect(listVersionFor(bareP0.copyWith(version: 'P0 (reHLDSWON)')), '');
+  });
+
+  test('recordFromJson sanitizes junk modes and ListRow.answer clears sticky junk while keeping valid modes', () {
+    final vrising = recordFromJson(<String, Object?>{
+      'name': 'V Rising Server',
+      'game': 'V Rising',
+      'gameKey': 'vrising',
+      'appId': 1604030,
+      'host': '198.51.100.40',
+      'port': 9876,
+      'mode': '55860c17-3acd-4040-ae0b-4e82c12b97b2',
+    });
+    expect(vrising, isNotNull);
+    expect(vrising!.mode, '');
+
+    final dayzSpam = recordFromJson(<String, Object?>{
+      'name': 'DayZ Box',
+      'game': 'DayZ',
+      'host': '198.51.100.41',
+      'port': 2302,
+      'mode': 'WIPE TODAY 10x LOOT discord.gg/abc',
+    });
+    expect(dayzSpam, isNotNull);
+    expect(dayzSpam!.mode, '');
+
+    final dayzValid = recordFromJson(<String, Object?>{
+      'name': 'DayZ Vanilla',
+      'game': 'DayZ',
+      'host': '198.51.100.42',
+      'port': 2302,
+      'mode': 'Vanilla+',
+    });
+    expect(dayzValid!.mode, 'Vanilla+');
+
+    final arma = recordFromJson(<String, Object?>{
+      'name': 'Arma 3 Box',
+      'game': 'Arma 3',
+      'gameKey': 'arma3',
+      'host': '198.51.100.43',
+      'port': 2302,
+      'mode': 'CTI%2034%20KP%20Liberation',
+    });
+    expect(arma!.mode, 'CTI 34 KP Liberation');
+
+    final digits = recordFromJson(<String, Object?>{
+      'name': 'TW Box',
+      'game': 'Teeworlds',
+      'host': '198.51.100.44',
+      'port': 8303,
+      'mode': '2026',
+    });
+    expect(digits!.mode, '');
+
+    // Sticky junk mode on an existing ListRow is cleared when a sanitized live answer has empty mode.
+    final junkRow = ListRow(
+      const ServerRecord(
+        name: 'Spam Box',
+        game: 'DayZ',
+        gameKey: 'dayz',
+        players: 4,
+        max: 60,
+        map: 'chernarusplus',
+        pingMs: 25,
+        host: '198.51.100.45',
+        port: 2302,
+        mode: 'discord.gg/fakespam',
+      ),
+      query: const Endpoint('198.51.100.45', 2302),
+    );
+    junkRow.answer(
+      const ServerRecord(
+        name: 'Spam Box',
+        game: 'DayZ',
+        gameKey: 'dayz',
+        players: 5,
+        max: 60,
+        map: 'chernarusplus',
+        pingMs: 22,
+        host: '198.51.100.45',
+        port: 2302,
+        mode: '',
+      ),
+    );
+    expect(junkRow.rec.mode, '');
+
+    // Valid mode on an existing ListRow stays when a live answer omits mode.
+    final validRow = ListRow(
+      const ServerRecord(
+        name: 'CTF Box',
+        game: 'Quake 3 Arena',
+        gameKey: 'quake3',
+        players: 6,
+        max: 16,
+        map: 'q3ctf1',
+        pingMs: 20,
+        host: '198.51.100.46',
+        port: 27960,
+        mode: 'Capture the Flag',
+      ),
+      query: const Endpoint('198.51.100.46', 27960),
+    );
+    validRow.answer(
+      const ServerRecord(
+        name: 'CTF Box',
+        game: 'Quake 3 Arena',
+        gameKey: 'quake3',
+        players: 7,
+        max: 16,
+        map: 'q3ctf1',
+        pingMs: 19,
+        host: '198.51.100.46',
+        port: 27960,
+        mode: '',
+      ),
+    );
+    expect(validRow.rec.mode, 'Capture the Flag');
   });
 }

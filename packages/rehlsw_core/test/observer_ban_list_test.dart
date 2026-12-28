@@ -26,12 +26,19 @@ void main() {
       expect(obsFarmProof(botLook, steamPlayers: 2), isFalse);
     });
 
-    test('still catches genuine spoofed full farms with 3/3 A2S_INFO answers', () {
-      const spoofed = Look('198.51.100.13', 27015, null, '3/3 answers', false, 3, -1, -1, last: full);
-      expect(obsFarmProof(spoofed, steamPlayers: 0), isTrue);
-      // Explicit empty rules/players (0) also triggers even with 2/3 info answers.
+    test('rejects single-cycle rules+players silence and requires affirmative empty reply or multi-cycle corroboration', () {
+      const silent = Look('198.51.100.13', 27015, null, '3/3 answers', false, 3, -1, -1, last: full);
+      expect(obsFarmProof(silent, steamPlayers: 0), isFalse, reason: 'single-cycle silence proves nothing (I2)');
+      expect(obsFarmProof(silent, steamPlayers: 0, corroboratedCycles: 2), isTrue,
+          reason: 'multi-cycle corroborated 3/3 silence triggers P4');
+      const partial2 = Look('198.51.100.13', 27015, null, '2/3 answers', false, 2, -1, -1, last: full);
+      expect(obsFarmProof(partial2, steamPlayers: 0, corroboratedCycles: 2), isFalse,
+          reason: 'packet loss on A2S_INFO never triggers even across cycles');
+      // Affirmative empty rules or players (0) triggers on a single cycle.
       const explicitZero = Look('198.51.100.14', 27015, null, '2/3 answers', false, 2, 0, 0, last: full);
       expect(obsFarmProof(explicitZero, steamPlayers: 0), isTrue);
+      const explicitZeroRules = Look('198.51.100.15', 27015, null, '2/3 answers', false, 2, 0, -1, last: full);
+      expect(obsFarmProof(explicitZeroRules, steamPlayers: 0), isTrue);
     });
   });
 
@@ -76,11 +83,12 @@ void main() {
 
       // 3 proven fake ports on 203.0.113.20 must NOT escalate to whole-IP ban because port 27099 was clean.
       for (final p in const [27015, 27016, 27017]) {
-        bans2.record(Look('203.0.113.20', p, mirrorBan, 'mirror', false, 3, 0, 0), wall);
+        bans2.record(Look('203.0.113.20', p, mirrorBan, 'mirror', false, 3, 0, 0), wall, game: 'counterstrike16');
       }
-      expect(bans2.isBanned('203.0.113.20', 27015), isTrue);
-      expect(bans2.isBanned('203.0.113.20', 27099), isFalse);
-      expect(bans2.isBanned('203.0.113.20', 27050), isFalse, reason: 'clean port protection survived restart');
+      expect(bans2.isBanned('203.0.113.20', 27015, game: 'counterstrike16'), isTrue);
+      expect(bans2.isBanned('203.0.113.20', 27099, game: 'counterstrike16'), isFalse);
+      expect(bans2.isBanned('203.0.113.20', 27050, game: 'counterstrike16'), isFalse,
+          reason: 'clean port protection survived restart');
 
       // After 7 hours, the 6h cooldown expires.
       wall = now.add(const Duration(hours: 7));
@@ -208,6 +216,74 @@ void main() {
       expect(bans.loadRemoteText(sb.toString()), 25000);
       expect(bans.remoteCount, 25000);
       expect(bans.isBanned('8.1.99.250', 27015, game: 'counterstrike16'), isTrue);
+    });
+  });
+
+  group('Local BanList game scoping, escalation bounds, and clean-look lifting', () {
+    test('local _auto bans are scoped by gameKey and survive save/reload in v3 format', () {
+      final store = MemoryTextStore();
+      final bans = BanList(store, now: () => now);
+      bans.record(const Look('198.51.100.40', 27015, mirrorBan, 'ev', false, 3, 0, 0), now, game: 'counterstrike16');
+      bans.save();
+      expect(store.files['banlist.tsv']!.startsWith('$banListV3Version\n'), isTrue);
+
+      final reloaded = BanList(store, now: () => now);
+      expect(reloaded.isBanned('198.51.100.40', 27015, game: 'counterstrike16'), isTrue);
+      expect(reloaded.isBanned('198.51.100.40', 27015, game: 'halflife_steam', gamedir: 'cstrike'), isTrue);
+      expect(reloaded.isBanned('198.51.100.40', 27015, game: 'counterstrike2'), isFalse);
+      expect(reloaded.isBanned('198.51.100.40', 27015, game: 'tf2'), isFalse);
+    });
+
+    test('whole-IP escalation is restricted to single-game P2 mirrorBan and never crosses games', () {
+      final bans = BanList(null, now: () => now);
+      // 3 mirrorBan ports in counterstrike16 escalate only for counterstrike16.
+      for (final p in const [27015, 27016, 27017]) {
+        bans.record(Look('198.51.100.41', p, mirrorBan, 'ev', false, 3, 0, 0), now, game: 'counterstrike16');
+      }
+      expect(bans.isBanned('198.51.100.41', 27099, game: 'counterstrike16'), isTrue);
+      expect(bans.isBanned('198.51.100.41', 27099, game: 'counterstrike2'), isFalse,
+          reason: 'single-game mirror escalation must never leak across games');
+
+      // 3 unscoped mirrorBan ports do NOT create a global whole-IP ban.
+      for (final p in const [27015, 27016, 27017]) {
+        bans.record(Look('198.51.100.42', p, mirrorBan, 'ev', false, 3, 0, 0), now);
+      }
+      expect(bans.isBanned('198.51.100.42', 27015), isTrue);
+      expect(bans.isBanned('198.51.100.42', 27099), isFalse);
+
+      // 3 clockBan, cloneBan, or farmBan ports in one game do NOT escalate to whole-IP.
+      for (final (ip, reason) in const [
+        ('198.51.100.43', clockBan),
+        ('198.51.100.44', cloneBan),
+        ('198.51.100.45', farmBan),
+      ]) {
+        for (final p in const [27015, 27016, 27017]) {
+          bans.record(Look(ip, p, reason, 'ev', false, 3, 0, 0), now, game: 'counterstrike2');
+        }
+        expect(bans.isBanned(ip, 27015, game: 'counterstrike2'), isTrue);
+        expect(bans.isBanned(ip, 27099, game: 'counterstrike2'), isFalse, reason: '$reason must not escalate to whole-IP');
+      }
+
+      // Split across two games (2 + 1) does not escalate in either game.
+      bans.record(const Look('198.51.100.46', 27015, mirrorBan, 'ev', false, 3, 0, 0), now, game: 'counterstrike16');
+      bans.record(const Look('198.51.100.46', 27016, mirrorBan, 'ev', false, 3, 0, 0), now, game: 'counterstrike16');
+      bans.record(const Look('198.51.100.46', 27017, mirrorBan, 'ev', false, 3, 0, 0), now, game: 'counterstrike2');
+      expect(bans.isBanned('198.51.100.46', 27099, game: 'counterstrike16'), isFalse);
+      expect(bans.isBanned('198.51.100.46', 27099, game: 'counterstrike2'), isFalse);
+    });
+
+    test('verified clean looks lift clockBan and cloneBan', () {
+      final bans = BanList(null, now: () => now);
+      bans.record(const Look('198.51.100.47', 27015, clockBan, 'ev', false, 3, 0, 12), now, game: 'counterstrike2');
+      bans.record(const Look('198.51.100.48', 27015, cloneBan, 'ev', false, 1, -1, 12), now, game: 'counterstrike2');
+      expect(bans.isBanned('198.51.100.47', 27015, game: 'counterstrike2'), isTrue);
+      expect(bans.isBanned('198.51.100.48', 27015, game: 'counterstrike2'), isTrue);
+
+      bans.record(const Look('198.51.100.47', 27015, null, 'clean', true, 3, 20, 12), now, game: 'counterstrike2');
+      bans.record(const Look('198.51.100.48', 27015, null, 'clean', true, 3, 20, 12), now, game: 'counterstrike2');
+      expect(bans.isBanned('198.51.100.47', 27015, game: 'counterstrike2'), isFalse);
+      expect(bans.isBanned('198.51.100.48', 27015, game: 'counterstrike2'), isFalse);
+      expect(bans.takeCounts().$2, 2);
     });
   });
 }

@@ -402,9 +402,22 @@ class FakeFilterAdapter extends AreaAdapter {
         ],
       };
     }
-    // Tightened threshold: fakeFarmSize lowered from 60 (>60) to 49 (>=50) to catch exact-60-port cloud churn farms.
+    // Tightened threshold: fakeFarmSize lowered from 60 (>60) to 49 (>=50), with farmVerdict proof preserved.
     if (c.id == 'farm-size-60') {
-      return {'reasons': List<String>.filled(60, 'farm: 60 servers on one address')};
+      return {'reasons': List<String>.filled(60, 'farm (sample: case): 60 servers on one address')};
+    }
+    if (c.id == 'busy-farm-31' ||
+        c.id == 'farm-size-61' ||
+        c.id == 'order-dummy-before-farm' ||
+        c.id == 'order-farm-before-slots') {
+      final exp = (c.expected! as Map).cast<String, Object?>();
+      final reasons = (exp['reasons']! as List).cast<String?>();
+      return {
+        'reasons': [
+          for (final r in reasons)
+            r != null && r.startsWith('farm: ') ? 'farm (sample: case): ${r.substring(6)}' : r,
+        ],
+      };
     }
     // Canonical clone selection: lowest IP port density -> port 27015 -> lowest ping instead of alphabetical IP string.
     if (c.id == 'observer-roster-clone') {
@@ -432,6 +445,34 @@ class FakeFilterAdapter extends AreaAdapter {
     // Unlicensed third-party css-dennis.txt blacklist was removed.
     if (c.id == 'blacklist-shipped') {
       return {'knownCount': 0, 'setsCount': 0};
+    }
+    // Item 2.2: verified clean looks now lift cloneBan and unscoped whole-IP escalation is removed.
+    if (c.id == 'banlist-clone-bans') {
+      final exp = (jsonCopy(c.expected) as Map).cast<String, Object?>();
+      exp['port1AfterCleanLook'] = false;
+      return exp;
+    }
+    if (c.id == 'banlist-whole-ip') {
+      final exp = (jsonCopy(c.expected) as Map).cast<String, Object?>();
+      exp['port4BannedAfterThree'] = false;
+      return exp;
+    }
+    // Item 2.4: single-cycle silence (-1, -1) no longer proves P4 farm without corroboration.
+    if (c.id == 'observer-full-farm') {
+      final exp = (jsonCopy(c.expected) as Map).cast<String, Object?>();
+      final proof = (exp['proof']! as List).cast<bool>();
+      proof[5] = false;
+      return exp;
+    }
+    // Item 2.4: >= 10 named players on an unchanged map with 0 bots and jumping clocks prove P6 without countGap >= 5.
+    if (c.id == 'observer-made-up-times') {
+      final exp = (jsonCopy(c.expected) as Map).cast<String, Object?>();
+      final proven = (exp['proven']! as List).cast<bool>();
+      final proof = (exp['proof']! as List).cast<String?>();
+      proven[4] = true;
+      proof[4] =
+          '29 of 30, then 30 of 30 players neither connected longer by the time between the queries nor newly joined (for example player01 2800 s, 60 s later 2156 s); query 30/32, list 30, Steam 30';
+      return exp;
     }
     return c.expected;
   }

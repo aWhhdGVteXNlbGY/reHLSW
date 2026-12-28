@@ -35,6 +35,7 @@ class ServerRecord {
     this.queryPort = 0,
     this.bots = 0,
     this.botsByServer = false,
+    this.playersExcludeBots = false,
     this.version = '',
     this.desc = '',
     this.appId = 0,
@@ -61,6 +62,9 @@ class ServerRecord {
 
   /// The server itself reported [bots] (the old details answer): a certain count, not a guess from pings.
   final bool botsByServer;
+
+  /// True when [players] counts humans only (excludes [bots]), such as Steam Web API or static feed rows.
+  final bool playersExcludeBots;
   final String version, desc;
   final int appId;
 
@@ -102,6 +106,7 @@ class ServerRecord {
     int? queryPort,
     int? bots,
     bool? botsByServer,
+    bool? playersExcludeBots,
     String? version,
     String? desc,
     int? appId,
@@ -134,6 +139,7 @@ class ServerRecord {
         queryPort: queryPort ?? this.queryPort,
         bots: bots ?? this.bots,
         botsByServer: botsByServer ?? this.botsByServer,
+        playersExcludeBots: playersExcludeBots ?? this.playersExcludeBots,
         version: version ?? this.version,
         desc: desc ?? this.desc,
         appId: appId ?? this.appId,
@@ -156,6 +162,9 @@ class ServerRecord {
     return copyWith(
       // Game text can come directly from an unknown server, and ports come from the packet
       game: TextSafe.clean(game, TextLimits.name),
+      players: players.clamp(0, 100000),
+      max: max.clamp(0, 100000),
+      bots: bots.clamp(0, 100000),
       port: port < 0 || port > 65535 ? 0 : port,
       queryPort: queryPort < 0 || queryPort > 65535 ? 0 : queryPort,
       name: TextSafe.cleanName(name, TextLimits.name),
@@ -182,6 +191,7 @@ class ServerRecord {
     };
     if (ping) d['pingMs'] = pingMs;
     if (botsByServer) d['botsByServer'] = true;
+    if (playersExcludeBots && bots > 0) d['playersExcludeBots'] = true;
     if (tv) d['tv'] = true;
     if (infoOnly) d['infoOnly'] = true;
     if (rosterHash.isNotEmpty) d['rosterHash'] = rosterHash;
@@ -214,10 +224,12 @@ class ServerRecord {
         if (queryPort > 0 && queryPort != port) 'queryPort': queryPort,
         if (bots != 0) 'bots': bots,
         if (botsByServer) 'botsByServer': true,
+        if (playersExcludeBots && bots > 0) 'playersExcludeBots': true,
         if (version.isNotEmpty) 'version': version,
         if (appId != 0) 'appId': appId,
         if (invite.isNotEmpty) 'invite': invite,
         if (joinCode.isNotEmpty) 'joinCode': joinCode,
+        if (gameKey.isNotEmpty) 'gameKey': gameKey,
         if (listed >= 0) 'listed': listed,
         if (tv) 'tv': true,
         if (infoOnly) 'infoOnly': true,

@@ -1,5 +1,7 @@
 // 02 rule 11, 04 F7 (recheck) and F9 (player lists): the follow ups of a list pass, on the wire with fakes.
+import 'dart:async';
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:rehlsw_core/rehlsw_core.dart';
 import 'package:rehlsw_core/testing.dart' show FakeClock;
@@ -140,11 +142,11 @@ void main() {
     for (final n in ['ms.cs16.net', 'master1.cs16.net', 'ms.gs4u.net']) {
       r.fake.names[n] = m1.host;
     }
+    final d = r.game('Counter-Strike 1.6');
     final s1 = r.fake.udpServer(m1.host, m1.port);
-    for (final fl in valveFilters('valve:goldsrc')) {
+    for (final fl in valveFilters(d.onlineSource)) {
       s1.on([0x31, 0xFF, ...latin1.encode('0.0.0.0:0\x00$fl\x00')], [_page(fl == r'\gamedir\cstrike' ? all : const [])]);
     }
-    final d = r.game('Half-Life (Steam)');
     final res = await r.clock.run(() => InternetLists(r.env).list(d));
     expect(res.rows.length, all.length);
     // the pass ends before its follow ups: no recheck yet, the rows without list counts
@@ -329,5 +331,129 @@ void main() {
     // Genuine GoldSrc row with crossplay text IS selected.
     final realCross = bogusApp.copyWith(appId: 10);
     expect(rehldsWonTargets(r.q, cs16, [realCross], 10), [0]);
+  });
+
+  test('classifyA2sPlayerPacket classifies complete, privacySummary, empty, timeout, and partial without trusting raw pkt[5]', () {
+    // Complete valid packet (3 entries matching header count 3).
+    final completePkt = up.players(const [('Alice', 10, 120.0), ('Bob', 5, 60.0), ('Cara', 2, 30.0)]);
+    final complete = classifyA2sPlayerPacket(Uint8List.fromList(completePkt), max: 20);
+    expect(complete.state, A2sPlayerState.complete);
+    expect(complete.entries.length, 3);
+    expect(complete.listedCount, 3);
+
+    // Valve CS:GO/CS2 host_players_show 1 privacy sentinel ("Max Players", score=20, matching 94.26.255.106:27055).
+    final privacyPkt = up.players(const [('Max Players', 20, 3692.1)]);
+    final privacy = classifyA2sPlayerPacket(Uint8List.fromList(privacyPkt), max: 20);
+    expect(privacy.state, A2sPlayerState.privacySummary);
+    expect(privacy.listedCount, -1);
+    expect(isMaxPlayersSentinelEntries(privacy.entries, 20), isTrue);
+    expect(isMaxPlayersSentinel(const [PlayerInfo('Max Players', 20, '1:01:32')], 20), isTrue);
+    expect(isMaxPlayersSentinel(const [PlayerInfo('RealPlayer', 20, '1:01:32')], 20), isFalse);
+
+    // Empty 0x44 0x00 response.
+    final empty = classifyA2sPlayerPacket(Uint8List.fromList([...ff4, 0x44, 0]), max: 20);
+    expect(empty.state, A2sPlayerState.empty);
+    expect(empty.listedCount, 0);
+
+    // Null, short, or non-0x44 packets classify as timeout.
+    expect(classifyA2sPlayerPacket(null).state, A2sPlayerState.timeout);
+    expect(classifyA2sPlayerPacket(Uint8List.fromList([...ff4, 0x44])).state, A2sPlayerState.timeout);
+    expect(classifyA2sPlayerPacket(Uint8List.fromList([...ff4, 0x45, 5, 0, 0, 0])).state, A2sPlayerState.timeout);
+
+    // Header claims 16 players but payload only contains 2 entries (truncated/partial): never trust raw pkt[5].
+    final truncated = Uint8List.fromList([...ff4, 0x44, 16, ...up.players(const [('A', 1, 10.0), ('B', 2, 20.0)]).sublist(6)]);
+    final partial = classifyA2sPlayerPacket(truncated, max: 32);
+    expect(partial.state, A2sPlayerState.partial);
+    expect(partial.headerCount, 16);
+    expect(partial.entries.length, 2);
+    expect(partial.listedCount, -1);
+
+    // LiveResult classification helper.
+    expect(classifyLiveA2sPlayers(LiveResult()..playersReceived = false), A2sPlayerState.timeout);
+    expect(classifyLiveA2sPlayers(LiveResult()..playersReceived = true), A2sPlayerState.empty);
+    expect(
+      classifyLiveA2sPlayers(
+        LiveResult()
+          ..playersReceived = true
+          ..players = const [PlayerInfo('Max Players', 20, '1:01:32')],
+        max: 20,
+      ),
+      A2sPlayerState.privacySummary,
+    );
+    expect(
+      classifyLiveA2sPlayers(
+        LiveResult()
+          ..playersReceived = true
+          ..players = const [PlayerInfo('Alice', 10, '5:00')],
+        max: 20,
+      ),
+      A2sPlayerState.complete,
+    );
+  });
+
+  test('listFollowUps ignores partial/privacy A2S_PLAYER replies and collects bounded CS2 farm observer snapshots without F9', () async {
+    final r = Rig();
+    const epTrunc = Endpoint('9.9.12.1', 27015);
+    const epPriv = Endpoint('9.9.12.2', 27015);
+    final truncPkt = [...ff4, 0x44, 16, ...up.players(const [('A', 1, 10.0)]).sublist(6)];
+    final privPkt = up.players(const [('Max Players', 20, 3692.1)]);
+    r.fake.udpServer(epTrunc.host, epTrunc.port)
+      ..onTurns([...ff4, 0x54], [infoEdf('Truncated', 'de_dust2', 20, 32)])
+      ..on(_playerReq(ff4), [
+        [...ff4, 0x41, 1, 2, 3, 4],
+      ])
+      ..on(_playerReq([1, 2, 3, 4]), [truncPkt]);
+    r.fake.udpServer(epPriv.host, epPriv.port)
+      ..onTurns([...ff4, 0x54], [infoEdf('Privacy', 'de_dust2', 14, 20)])
+      ..on(_playerReq(ff4), [
+        [...ff4, 0x41, 5, 6, 7, 8],
+      ])
+      ..on(_playerReq([5, 6, 7, 8]), [privPkt]);
+
+    final snaps = <Seen>[];
+    final hl = r.game('Half-Life (Steam)');
+    final probed = await r.clock.run(() => probeList(r.q, hl, [epTrunc, epPriv]));
+    final got = await r.clock.run(() => listFollowUps(r.q, hl, probed, 2, r.env.mirrors, onPlayers: snaps.add));
+    expect(got.firstWhere((x) => x.host == epTrunc.host).listed, -1);
+    expect(got.firstWhere((x) => x.host == epPriv.host).listed, -1);
+    expect(snaps, isEmpty);
+
+    // CS2 farm-suspect IP (>49 rows): playerClaims stays empty (no F9), but farmObserverPlayerTargets selects bounded ports
+    // and listFollowUps emits observer snapshots while leaving rec.listed untouched at -1.
+    final cs2 = r.game('Counter-Strike 2');
+    const farmIp = '9.9.13.50';
+    final cs2Rows = <ServerRecord>[
+      for (var i = 0; i < 55; i++)
+        ServerRecord(
+          name: 'CS2 Farm $i',
+          game: cs2.name,
+          players: 20,
+          max: 32,
+          map: 'de_mirage',
+          pingMs: 25,
+          host: farmIp,
+          port: 27015 + i,
+          proto: 17,
+          appId: 730,
+        ),
+    ];
+    expect(playerClaims(r.q, cs2, cs2Rows, cs2Rows.length), isEmpty);
+    final targets = farmObserverPlayerTargets(r.q, cs2, cs2Rows, cs2Rows.length);
+    expect(targets.length, farmObsPortsPerIp);
+    for (var k = 0; k < targets.length; k++) {
+      final row = cs2Rows[targets[k]];
+      final pkt = k == 0
+          ? privPkt
+          : up.players([for (var j = 0; j < 12; j++) ('PlayerName_$j', j, 300.0 + j)]);
+      r.fake.udpServer(row.host, row.port)
+        ..on(_playerReq(ff4), [
+          [...ff4, 0x41, 9, 8, 7, k],
+        ])
+        ..on(_playerReq([9, 8, 7, k]), [pkt]);
+    }
+    final cs2Snaps = <Seen>[];
+    final cs2Out = await r.clock.run(() => listFollowUps(r.q, cs2, cs2Rows, cs2Rows.length, r.env.mirrors, onPlayers: cs2Snaps.add));
+    expect(cs2Snaps.length, farmObsPortsPerIp - 1, reason: 'privacySummary sentinel port is excluded from observer snaps');
+    expect(cs2Out.every((x) => x.listed == -1), isTrue, reason: 'F9 listed count is never set on CS2');
   });
 }

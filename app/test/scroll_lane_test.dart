@@ -247,4 +247,53 @@ void main() {
     await t.pump();
     expect(find.byKey(const ValueKey<int>(0)), findsNothing);
   });
+
+  testWidgets('overlay ScrollLane keeps full child width and clears scrollbar after wrapping content shrinks', (t) async {
+    Widget view(double itemW) => RehlswTheme(
+      colors: RehlswColors.dark,
+      child: Directionality(
+        textDirection: TextDirection.ltr,
+        child: Center(
+          child: SizedBox(
+            width: 200,
+            height: 30,
+            child: ScrollLane(
+              barKey: const ValueKey<String>('overlay-bar'),
+              overlay: true,
+              builder: (context, ctl) => SingleChildScrollView(
+                controller: ctl,
+                child: Wrap(
+                  key: const ValueKey<String>('wrap'),
+                  children: <Widget>[
+                    const SizedBox(key: ValueKey<String>('a'), width: 100, height: 24),
+                    SizedBox(key: const ValueKey<String>('b'), width: itemW, height: 24),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    // 100 + 96 = 196 <= 200: fits on 1 row, no scrollbar (would wrap if 10px lane were subtracted)
+    await t.pumpWidget(view(96));
+    await t.pump();
+    await t.pump();
+    expect(key('overlay-bar'), findsNothing);
+    expect(t.getRect(key('b')).top, t.getRect(key('a')).top);
+
+    // 100 + 110 = 210 > 200: wraps to 2 rows (48px > 30px), overlay scrollbar appears
+    await t.pumpWidget(view(110));
+    await t.pump();
+    await t.pump();
+    expect(key('overlay-bar'), findsOneWidget);
+    expect(t.getRect(key('b')).top, greaterThan(t.getRect(key('a')).top));
+
+    // Back to 100 + 96 = 196 <= 200: returns to 1 row and drops scrollbar with zero hysteresis
+    await t.pumpWidget(view(96));
+    await t.pump();
+    await t.pump();
+    expect(key('overlay-bar'), findsNothing);
+    expect(t.getRect(key('b')).top, t.getRect(key('a')).top);
+  });
 }

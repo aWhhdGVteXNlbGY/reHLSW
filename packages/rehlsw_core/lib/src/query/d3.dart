@@ -7,6 +7,7 @@ import '../catalog/game_def.dart';
 import '../common/bytes.dart';
 import '../common/text.dart';
 import 'family.dart';
+import 'q3.dart' show Q3Text;
 import 'record.dart';
 
 final Uint8List d3GetInfo = concatBytes([[0xFF, 0xFF], latin1Bytes('getInfo\x00PiNGPoNG\x00')]);
@@ -101,7 +102,7 @@ class IdTech4Family extends QueryFamily {
       password: iOf(kv, 'si_usepass') > 0 || iOf(kv, 'si_needPass') > 0,
       folder: sOf(kv, 'fs_game'),
       proto: minor,
-      mode: sOf(kv, 'si_gameType'),
+      mode: tableMode(d, Q3Text.plain(sOf(kv, 'si_gameType')).trim()),
       version: d3Version(si, major, minor),
       raw: kv,
       desc: si,

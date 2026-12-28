@@ -49,6 +49,7 @@
           "gameport": "41020",
           "name": "TF2 Split",
           "proto": "17",
+          "secure": "1",
           "vac": "1",
           "version": "8835751"
         },

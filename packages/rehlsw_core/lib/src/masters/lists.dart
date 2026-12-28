@@ -260,32 +260,40 @@ ServerRecord? steamRow(GameDef d, Object? e, String goldVersion) {
   final app = _n(e, 'appid');
   final gold = d.family == 'goldsrc' && (app == 0 || goldSrcEngineApps.contains(app)) && _goldVerRx.hasMatch(ver);
   final port = gp > 0 ? gp : a.$2;
-  final map = _s(e, 'map', 60);
+  final unityBare = isUnityRichTextGame(d.key, appId: app);
+  final map = e['map'] is String ? TextSafe.clean(stripRichTextTags(e['map'] as String, unityBare: unityBare), 60) : '';
   final folder = _s(e, 'gamedir', 40);
   final gametype = _s(e, 'gametype', 256);
-  var players = _n(e, 'players');
-  var max = _n(e, 'max_players');
-  var bots = _n(e, 'bots');
+  var players = _n(e, 'players').clamp(0, 100000);
+  var max = _n(e, 'max_players').clamp(0, 100000);
+  var bots = _n(e, 'bots').clamp(0, 100000);
   var queue = (d.key == 'dayz' || app == 221100) && gametype.isNotEmpty ? dayzQueueFromKeywords(gametype) : 0;
   var region = '';
+  var rustCounted = false;
   if ((d.key == 'rust' || app == 252490) && gametype.isNotEmpty) {
     final rc = rustCountsFromKeywords(gametype, players: players, max: max);
     players = rc.players;
     max = rc.max;
     queue = rc.queue;
     region = rc.region;
+    rustCounted = true;
   }
-  if (d.key == 'killingfloor2' || app == 232090) {
+  final isKf2 = d.key == 'killingfloor2' || app == 232090;
+  final isSe = d.key == 'spaceengineers' || app == 244850;
+  if (isKf2) {
     if (bots > players) players = bots;
+    bots = 0;
+  }
+  if (isSe) {
     bots = 0;
   }
   var mode = isL4d2Server(game: d.key, folder: folder, appId: app) && gametype.isNotEmpty
       ? l4d2ModeFromKeywords(gametype)
       : '';
   if (mode.isEmpty) {
-    if (d.key == 'killingfloor2' || app == 232090) {
+    if (isKf2) {
       mode = kf2ModeFromKeywords(gametype);
-    } else if (d.key == 'spaceengineers' || app == 244850) {
+    } else if (isSe) {
       mode = spaceEngineersModeFromKeywords(gametype);
     } else if (d.key == 'left4dead' || app == 500) {
       mode = l4d1ModeFromKeywords(gametype);
@@ -295,8 +303,18 @@ ServerRecord? steamRow(GameDef d, Object? e, String goldVersion) {
       mode = hllModeFromMap(map);
     }
   }
+  final raw = ciMap<String>();
+  final secRaw = e['secure'];
+  if (secRaw == true || secRaw == 1 || secRaw == '1' || secRaw == 'true') {
+    raw['secure'] = '1';
+  } else if (secRaw == false || secRaw == 0 || secRaw == '0' || secRaw == 'false') {
+    raw['secure'] = '0';
+  }
+  final os = _s(e, 'os', 16);
+  if (os.isNotEmpty) raw['os'] = os;
+  if (gametype.isNotEmpty) raw['keywords'] = gametype;
   return ServerRecord(
-    name: e['name'] is String ? TextSafe.cleanName(e['name'] as String, 100) : '',
+    name: e['name'] is String ? TextSafe.cleanName(stripRichTextTags(e['name'] as String, unityBare: unityBare), 100) : '',
     game: d.name,
     players: players,
     max: max,
@@ -311,8 +329,10 @@ ServerRecord? steamRow(GameDef d, Object? e, String goldVersion) {
     queue: queue,
     queryPort: a.$2 != port ? a.$2 : 0,
     bots: bots,
+    playersExcludeBots: !rustCounted && !isKf2 && !isSe,
     version: gold ? '$ver (P48)' : ver,
     appId: app,
+    raw: raw.isEmpty ? null : raw,
   );
 }
 

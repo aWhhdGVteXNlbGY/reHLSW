@@ -13,6 +13,7 @@ import 'cache_io.dart' if (dart.library.js_interop) 'cache_web.dart';
 import 'found_server.dart';
 import 'geo_service.dart';
 import 'host_caps.dart';
+import 'lang.dart' show trLimits;
 import 'letter_jump.dart';
 import 'queries_adapter.dart';
 import 'rows.dart';
@@ -61,11 +62,16 @@ class GameList {
   /// Rows the sources listed in this scan (05 L0 streaming); 0 = none streamed.
   int listed = 0;
 
-  /// Actual probe target for progress display (mega-feed or quickRefresh); 0 falls back to [listed].
+  /// Actual probe target for progress display (mega-feed, quickRefresh, or shared-carrier scan); 0 falls back to [listed].
   int probeTarget = 0;
 
+  /// True while scanning shared-carrier masters (e.g. Doom / Doom II) where carrier answers are filtered by IWAD.
+  bool sharedCarrierScan = false;
+
   /// Denominator for scan progress status and progress bar.
-  int get scanTotal => probeTarget > 0 ? math.max(probeTarget, math.max(asked, answered)) : listed;
+  int get scanTotal => probeTarget > 0
+      ? math.max(probeTarget, math.max(asked, answered))
+      : (listed > 0 || sharedCarrierScan ? math.max(listed, math.max(asked, answered)) : 0);
 
   /// Monotonic token incremented on each scan start or stop to invalidate cancelled scans.
   int scanGen = 0;
@@ -103,6 +109,7 @@ class GameList {
   static List<MapEntry<String, int>> _finalizeModEntries(
     String game,
     GameDef? d,
+    Catalog? catalog,
     JoinTemplates? jt,
     Map<String, int>? modCounts,
     int totalGameRows,
@@ -110,9 +117,22 @@ class GameList {
     if (modCounts == null || modCounts.isEmpty) {
       return const <MapEntry<String, int>>[];
     }
-    if (d != null && _standaloneSteamModGuard.contains(d.key)) {
-      final minCount = math.max(2, (totalGameRows * 0.01).ceil());
-      modCounts.removeWhere((fl, count) => !_isKnownOwnMod(jt, d, fl) && count < minCount);
+    final hasOwnMods = jt != null && d != null && jt.mods[d.key] is Map && (jt.mods[d.key] as Map).isNotEmpty;
+    final fixedFolderStandalone = d != null &&
+        (_standaloneSteamModGuard.contains(d.key) ||
+            (d.folders != null && d.folders!.isNotEmpty && !hasOwnMods));
+    if (fixedFolderStandalone) {
+      final minCount = math.max(2, (totalGameRows * 0.02).ceil());
+      final foreignFolders = catalog == null
+          ? const <String>{}
+          : <String>{
+              for (final other in catalog.games)
+                if (other.key != d.key && other.folders != null)
+                  for (final f in other.folders!) f.toLowerCase(),
+            };
+      modCounts.removeWhere(
+        (fl, count) => !_isKnownOwnMod(jt, d, fl) && (foreignFolders.contains(fl) || count < minCount),
+      );
     }
     if (modCounts.isEmpty) {
       return const <MapEntry<String, int>>[];
@@ -221,7 +241,7 @@ class GameList {
     if (prevClusters.length != _valveClusterIps.length || !prevClusters.containsAll(_valveClusterIps)) {
       _valveClusterVersion++;
     }
-    _modsCache = _finalizeModEntries(game, d, jt, modCounts, totalGameRows);
+    _modsCache = _finalizeModEntries(game, d, catalog, jt, modCounts, totalGameRows);
   }
 
   /// The status line while scanning: "Scanning: N of M servers" while rows stream or quickRefresh runs, else what is asked, then
@@ -229,7 +249,7 @@ class GameList {
   String get statusLine {
     final total = scanTotal;
     if (total > 0) {
-      return scanStatus(answered, total);
+      return scanStatus(sharedCarrierScan ? asked : answered, total);
     }
     if (asked > 0) {
       return '$status   ${ServersModel.formatCount(answered)} of ${ServersModel.formatCount(asked)} servers answered';
@@ -637,6 +657,7 @@ abstract class _ServersModelBase extends ChangeNotifier {
   Timer? _periodicViewportTimer;
   bool _viewportRefreshing = false;
   int _viewportGen = 0;
+  Duration? _reanchorGuardMono;
   final Map<String, int> _viewportIpOffset = <String, int>{};
   bool _viewportCacheDirty = false;
   Duration? _lastCacheSaveMono;
@@ -662,17 +683,24 @@ abstract class _ServersModelBase extends ChangeNotifier {
   }
 
   /// Updates the current non-persisted visible row range from the server list widget.
-  void setViewport(int first, int visible) {
+  void setViewport(int first, int visible, {bool userScroll = true}) {
     final f = first < 0 ? 0 : first;
     final v = visible < 1 ? 40 : visible;
     if (_viewportSet && _viewportFirst == f && _viewportVisible == v) {
       return;
     }
     final scrolled = _viewportSet && _viewportFirst != f;
+    final autoReanchor = !userScroll ||
+        (scrolled &&
+            scroll[tab] != f &&
+            (_viewportRefreshing ||
+                _viewportVisible != v ||
+                (_reanchorGuardMono != null &&
+                    (_mono() - _reanchorGuardMono!) < const Duration(milliseconds: 1500))));
     _viewportFirst = f;
     _viewportVisible = v;
     _viewportSet = true;
-    if (scrolled && !_disposed && hostHasQueries && tab == ServersTab.internet && !isViewportRefreshPaused) {
+    if (scrolled && !autoReanchor && !_disposed && hostHasQueries && tab == ServersTab.internet && !isViewportRefreshPaused) {
       _scheduleScrollViewportRefresh();
     }
   }
@@ -876,8 +904,7 @@ abstract class _ServersModelBase extends ChangeNotifier {
           row.no = i;
         }
         if (g.rows.isNotEmpty) {
-          final gameDef = catalog.byName(g.game);
-          judgeRows(g.rows, g.game, mirrors, bans: net.bans, gameKey: gameDef?.key ?? '', family: gameDef?.family ?? '', persistFarms: false);
+          g.at ??= stopAt;
         }
         g.incomplete = true;
       }
@@ -887,6 +914,7 @@ abstract class _ServersModelBase extends ChangeNotifier {
         ..status = ''
         ..listed = 0
         ..probeTarget = 0
+        ..sharedCarrierScan = false
         ..sources = [for (final src in g.sources) if (src.provider != 'querying') src]
         ..bump();
       stoppedAny = true;
@@ -1112,6 +1140,7 @@ abstract class _ServersModelBase extends ChangeNotifier {
       excess--;
     }
     for (final name in victims) {
+      _serializedCacheSlices.remove(name);
       final g = _internet.remove(name);
       if (g != null) {
         g.scanGen++;
@@ -1175,8 +1204,8 @@ abstract class _ServersModelBase extends ChangeNotifier {
   int _lastValveClusterVersion = -1;
 
   /// Cached live metadata (`Anti-Cheat`, `AddOns`, `Limits`) keyed by `ListRow.key`.
-  final Map<String, ({String antiCheat, String addons, String limits})> _liveMeta =
-      <String, ({String antiCheat, String addons, String limits})>{};
+  final Map<String, ({String antiCheat, String addons, String limits, bool hasLive})> _liveMeta =
+      <String, ({String antiCheat, String addons, String limits, bool hasLive})>{};
 
   /// Updates cached Anti-Cheat, AddOns, and Limits table values from a live detail query (consistent with DetailsBand).
   void updateLiveMeta(ListRow r, LiveResult live, {bool queries = hostHasQueries}) {
@@ -1186,19 +1215,21 @@ abstract class _ServersModelBase extends ChangeNotifier {
     if (!queries && !isWardogsRow(r)) {
       return;
     }
-    final d = catalog.byName(r.rec.game);
+    final d = catalog.byName(r.rec.game) ?? (r.rec.gameKey.isNotEmpty ? catalog.byKey(r.rec.gameKey) : null);
     if (d == null) {
       return;
     }
     final lines = detailLines(catalog, d, live);
     String pick(String key) => lines.where((x) => x.$1 == key).map((x) => x.$2).firstOrNull ?? '';
-    final ac = _shortAntiCheat(pick('Anticheat'));
+    final acRaw = pick('Anticheat');
+    final ac = _shortAntiCheat(acRaw);
     final addonsRaw = pick('AddOns');
     final addons = addonsRaw == 'None' ? '' : addonsRaw;
     final limitsRaw = pick('Limits');
     final limits = limitsRaw == 'None' ? '' : limitsRaw;
+    final hasLive = addonsRaw.isNotEmpty || limitsRaw.isNotEmpty || acRaw.isNotEmpty;
     final prev = _liveMeta[r.key];
-    final next = (antiCheat: ac, addons: addons, limits: limits);
+    final next = (antiCheat: ac, addons: addons, limits: limits, hasLive: hasLive);
     if (prev == next) {
       return;
     }
@@ -1263,7 +1294,7 @@ abstract class _ServersModelBase extends ChangeNotifier {
   /// Anti-Cheat column text for [r] (`VAC`, `PB`, `BattlEye`, `EAC`, `Yes`, `None`, or empty).
   String antiCheatCellOf(ListRow r) {
     final live = _liveMeta[r.key];
-    if (live != null && live.antiCheat.isNotEmpty) {
+    if (live != null && live.hasLive) {
       return live.antiCheat;
     }
     if (r.row.antiCheat.isNotEmpty) {
@@ -1275,7 +1306,7 @@ abstract class _ServersModelBase extends ChangeNotifier {
   /// AddOns column text for [r] (e.g. `AMX Mod X`, `SourceMod`, `MetaMod`).
   String addonsCellOf(ListRow r) {
     final live = _liveMeta[r.key];
-    if (live != null && live.addons.isNotEmpty) {
+    if (live != null && live.hasLive) {
       return live.addons;
     }
     if (r.row.addons.isNotEmpty) {
@@ -1287,13 +1318,10 @@ abstract class _ServersModelBase extends ChangeNotifier {
   /// Limits column text for [r] (e.g. `30 min, 30 rounds`).
   String limitsCellOf(ListRow r) {
     final live = _liveMeta[r.key];
-    if (live != null && live.limits.isNotEmpty) {
-      return live.limits;
-    }
-    if (r.row.limits.isNotEmpty) {
-      return r.row.limits;
-    }
-    return _baselineLimits(r.rec);
+    final raw = live != null && live.hasLive
+        ? live.limits
+        : (r.row.limits.isNotEmpty ? r.row.limits : _baselineLimits(r.rec));
+    return raw.isEmpty ? '' : trLimits(raw);
   }
 
   final Expando<String> _baselineAntiCheatCache = Expando<String>();
@@ -1309,29 +1337,8 @@ abstract class _ServersModelBase extends ChangeNotifier {
     if (hit != null) {
       return hit;
     }
-    bool isOn(String? v) => v != null && const <String>{'1', 'true', 'on', 'yes'}.contains(v.trim().toLowerCase());
     final d = (f.gameKey.isNotEmpty ? catalog.byKey(f.gameKey) : null) ?? catalog.byName(f.game);
-    final String out;
-    if (isOn(raw['vac']) || (d != null && d.hasValveMaster && isOn(raw['secure']))) {
-      out = 'VAC';
-    } else if (isOn(raw['sv_punkbuster']) || isOn(raw['punkbuster']) || isOn(raw['pb'])) {
-      out = 'PB';
-    } else if (isOn(raw['battleye']) || isOn(raw['be'])) {
-      out = 'BattlEye';
-    } else if (isOn(raw['eac']) || isOn(raw['easyanticheat'])) {
-      out = 'EAC';
-    } else if (isOn(raw['anticheat'])) {
-      out = 'Yes';
-    } else if (raw.containsKey('vac') ||
-        raw.containsKey('anticheat') ||
-        raw.containsKey('sv_punkbuster') ||
-        raw.containsKey('punkbuster') ||
-        raw.containsKey('battleye') ||
-        raw.containsKey('eac')) {
-      out = 'None';
-    } else {
-      out = '';
-    }
+    final out = _shortAntiCheat(antiCheatOf(d, info: f));
     return _baselineAntiCheatCache[f] = out;
   }
 
@@ -1344,7 +1351,7 @@ abstract class _ServersModelBase extends ChangeNotifier {
     if (hit != null) {
       return hit;
     }
-    final d = catalog.byName(f.game);
+    final d = (f.gameKey.isNotEmpty ? catalog.byKey(f.gameKey) : null) ?? catalog.byName(f.game);
     if (d != null) {
       final live = LiveResult()
         ..info = f
@@ -1379,22 +1386,8 @@ abstract class _ServersModelBase extends ChangeNotifier {
     if (hit != null) {
       return hit;
     }
-    final lim = <String>[];
-    void addLimit(List<String> keys, String unit) {
-      for (final k in keys) {
-        final n = detailNum(raw[k]);
-        if (n != null) {
-          lim.add('$n $unit');
-          return;
-        }
-      }
-    }
-    addLimit(const <String>['mp_timelimit', 'timelimit', 'si_timeLimit'], 'min');
-    addLimit(const <String>['mp_maxrounds', 'roundlimit'], 'rnd');
-    addLimit(const <String>['mp_fraglimit', 'fraglimit', 'si_fragLimit', 'goalscore'], 'frags');
-    addLimit(const <String>['mp_winlimit'], 'wins');
-    addLimit(const <String>['capturelimit', 'si_captureLimit'], 'caps');
-    return _baselineLimitsCache[f] = lim.join(', ');
+    final d = (f.gameKey.isNotEmpty ? catalog.byKey(f.gameKey) : null) ?? catalog.byName(f.game);
+    return _baselineLimitsCache[f] = baselineLimitsOf(d, f);
   }
 
   /// The sort of the open tab (L15, L15d): every tab keeps its own. Internet `srv.sort`; Lists `srv.sort.1`, # ascending
@@ -1735,9 +1728,9 @@ abstract class _ServersModelBase extends ChangeNotifier {
 
   void _write(String name, String text) => _writeBytes(name, utf8.encode(text));
 
-  void _writeBytes(String name, List<int> bytes) {
+  bool _writeBytes(String name, List<int> bytes) {
     if (_held.contains(name)) {
-      return;
+      return false;
     }
     var ok = true;
     try {
@@ -1754,6 +1747,7 @@ abstract class _ServersModelBase extends ChangeNotifier {
       ok = false;
     }
     saved(name, ok);
+    return ok;
   }
 
   /// The sentence of 13 S6a and S6b.
@@ -1795,11 +1789,7 @@ abstract class _ServersModelBase extends ChangeNotifier {
     'history.json': saveHistory,
     'ignored.txt': _saveIgnored,
     'servers.cache.json': () {
-      saveCache();
-      final job = _cacheJob;
-      if (job != null) {
-        _cacheStep(job, all: true, syncWrite: true);
-      }
+      _saveCacheNow(syncWrite: true);
     },
   };
 
@@ -1991,26 +1981,105 @@ abstract class _ServersModelBase extends ChangeNotifier {
   int get ignoredHere => tab == ServersTab.lists || ignored.length == 0 ? 0 : _source.where((r) => ignored.contains(r.key)).length;
   void saveHistory() => _write('history.json', netJson(history.toJson()));
 
+  /// Default debounce for disk cache saves after scans finish, coalescing rapid browsing.
+  static const Duration defaultCacheSaveDebounce = Duration(milliseconds: 2500);
+
+  /// Longer coalesce window when a large cache (> 2 MB) receives a small game update (< 1,000 rows).
+  static const Duration largeCacheSmallDeltaDebounce = Duration(seconds: 30);
+
+  /// Optional test override for post-scan cache save debounce.
+  @visibleForTesting
+  Duration? cacheSaveDebounce;
+
+  /// Number of games with pre-serialized UTF-8 cache slices currently held in memory.
+  @visibleForTesting
+  int get serializedCacheSliceCount => _serializedCacheSlices.length;
+
+  /// True when a debounced cache save is waiting to flush.
+  @visibleForTesting
+  bool get hasPendingDebouncedCacheSave => _cacheDebounceTimer != null || _cacheDebouncePending;
+
+  final Map<String, _SerializedGameSlice> _serializedCacheSlices = <String, _SerializedGameSlice>{};
+  final Set<String> _writtenCacheGames = <String>{};
+  int _lastWrittenCacheBytes = 0;
+  int _dirtyCacheRows = 0;
+  Timer? _cacheDebounceTimer;
+  bool _cacheDebouncePending = false;
+
+  /// Schedules a debounced cache save after a scan or refresh. Skips completely when [game] has 0 rows and was never
+  /// persisted in cache, avoiding multi-megabyte no-op rewrites.
+  void scheduleSaveCache({String? game, int dirtyRows = 0}) {
+    if (_disposed) {
+      return;
+    }
+    if (game != null) {
+      final g = _internet[game];
+      if (g != null && g.rows.isEmpty && !_writtenCacheGames.contains(game) && !_serializedCacheSlices.containsKey(game)) {
+        return;
+      }
+      _serializedCacheSlices.remove(game);
+    }
+    final delta = dirtyRows > 0 ? dirtyRows : (game != null ? (_internet[game]?.rows.length ?? 0) : 0);
+    _dirtyCacheRows += delta;
+    final Duration delay;
+    if (cacheSaveDebounce != null) {
+      delay = cacheSaveDebounce!;
+    } else if (!writesCacheAway(fs)) {
+      delay = Duration.zero;
+    } else if (_lastWrittenCacheBytes >= (2 << 20) && _dirtyCacheRows > 0 && _dirtyCacheRows < 1000) {
+      delay = largeCacheSmallDeltaDebounce;
+    } else {
+      delay = defaultCacheSaveDebounce;
+    }
+    if (delay <= Duration.zero) {
+      _saveCacheNow(syncWrite: false);
+      return;
+    }
+    _cacheDebouncePending = true;
+    _cacheWriteDone ??= Completer<void>();
+    _cacheDebounceTimer?.cancel();
+    _cacheDebounceTimer = Timer(delay, () {
+      _cacheDebounceTimer = null;
+      _cacheDebouncePending = false;
+      if (!_disposed) {
+        _saveCacheNow(syncWrite: false);
+      }
+    });
+  }
+
   /// servers.cache.json (L27): Internet lists of up to 16 games, newest scan first; Lan rows are not kept. Written in
   /// slices of [cacheSlice] rows, one per event loop turn, so the end of a big scan never stops the window for the whole
   /// file (05 L27c); the bytes are those of one whole write. A newer save replaces one still running; [flushCache] ends it.
-  void saveCache() {
+  void saveCache() => _saveCacheNow(syncWrite: false);
+
+  void _saveCacheNow({required bool syncWrite}) {
+    _cacheDebounceTimer?.cancel();
+    _cacheDebounceTimer = null;
+    _cacheDebouncePending = false;
     _viewportCacheDirty = false;
     _lastCacheSaveMono = _mono();
     if (_pendingCacheSlices.isNotEmpty || _inFlightCacheSlices.isNotEmpty) {
       _hydrateAllPendingCache();
     }
     final l = _internet.values.where((g) => g.at != null && !g.incomplete && g.rows.isNotEmpty).toList()..sort((a, b) => b.at!.compareTo(a.at!));
-    final job = _CacheJob(
-      [
-        for (final g in l.take(cacheListsMax)) (g.game, g.at!.toUtc().toIso8601String(), g.leftOut, [for (final r in g.rows) r.rec]),
-      ],
-      startMono: _mono(),
-    );
+    _serializedCacheSlices.removeWhere((name, _) => !_internet.containsKey(name));
+    final entries = <(String, String, int, List<ServerRecord>, Uint8List?)>[];
+    var rowsToEncode = 0;
+    for (final g in l.take(cacheListsMax)) {
+      final atIso = g.at!.toUtc().toIso8601String();
+      final cached = _serializedCacheSlices[g.game];
+      final hit = cached != null && cached.matches(atIso, g.leftOut, g.rows);
+      final recs = hit ? cached.recs : <ServerRecord>[for (final r in g.rows) r.rec];
+      if (!hit) {
+        rowsToEncode += recs.length;
+      }
+      entries.add((g.game, atIso, g.leftOut, recs, hit ? cached.bytes : null));
+    }
+    final job = _CacheJob.withSlices(entries, startMono: _mono());
     _cacheJob = job;
-    if (job.lists.fold<int>(0, (n, x) => n + x.$4.length) <= cacheSlice) {
-      // a small file in one go
-      _cacheStep(job, all: true);
+    if (syncWrite || rowsToEncode <= cacheSlice) {
+      // a small file or exit flush in one go
+      _cacheStep(job, all: true, syncWrite: syncWrite);
     } else {
       Timer.run(() => _cacheStep(job));
     }
@@ -2030,25 +2099,55 @@ abstract class _ServersModelBase extends ChangeNotifier {
   int _cacheGen = 0;
   Completer<void>? _cacheWriteDone;
 
-  /// Resolves when any in-flight off-thread cache write finishes.
+  /// Resolves when any in-flight or debounced off-thread cache write finishes.
   @visibleForTesting
   Future<void>? get pendingCacheWrite => _cacheWriteDone?.future;
 
-  /// A cache write still running is finished now (exit, tests); refused saves get their last try (13 S6b).
+  /// A cache write still running or debounced is finished now (exit, tests); refused saves get their last try (13 S6b).
   void flushCache() {
-    if (_viewportCacheDirty && _cacheJob == null) {
-      saveCache();
-    }
-    final job = _cacheJob;
-    if (job != null) {
-      _cacheStep(job, all: true, syncWrite: true);
+    final hadDebounce = _cacheDebounceTimer != null || _cacheDebouncePending;
+    _cacheDebounceTimer?.cancel();
+    _cacheDebounceTimer = null;
+    _cacheDebouncePending = false;
+    if ((hadDebounce || _viewportCacheDirty) && _cacheJob == null) {
+      _saveCacheNow(syncWrite: true);
     } else {
-      final pending = _pendingCacheBytes ?? _inFlightCacheBytes;
-      if (pending != null) {
-        _cacheGen++;
-        _pendingCacheBytes = null;
-        _inFlightCacheBytes = null;
-        _writeBytes('servers.cache.json', pending);
+      final job = _cacheJob;
+      if (job != null) {
+        _cacheStep(job, all: true, syncWrite: true);
+      } else {
+        final fromPending = _pendingCacheBytes != null;
+        final pending = _pendingCacheBytes ?? _inFlightCacheBytes;
+        if (pending != null) {
+          final gamesCount = fromPending ? _pendingCacheGames : _inFlightCacheGames;
+          final rowsCount = fromPending ? _pendingCacheRows : _inFlightCacheRows;
+          final startMono = fromPending ? _pendingCacheStartMono : _inFlightCacheStartMono;
+          final gameNames = fromPending ? _pendingCacheGameNames : _inFlightCacheGameNames;
+          _cacheGen++;
+          _pendingCacheBytes = null;
+          _inFlightCacheBytes = null;
+          final ok = _writeBytes('servers.cache.json', pending);
+          if (ok) {
+            _lastWrittenCacheBytes = pending.length;
+            _dirtyCacheRows = 0;
+            _writtenCacheGames
+              ..clear()
+              ..addAll(gameNames);
+          }
+          if (DebugLog.enabled) {
+            final ms = startMono == null ? 0 : (_mono() - startMono).inMilliseconds;
+            DebugLog.log('cache', 'save games=$gamesCount rows=$rowsCount bytes=${pending.length} ms=$ms ok=$ok sync=true');
+          }
+        }
+      }
+    }
+    if (!_cacheWriteInFlight) {
+      final done = _cacheWriteDone;
+      if (done != null) {
+        _cacheWriteDone = null;
+        if (!done.isCompleted) {
+          done.complete();
+        }
       }
     }
     retrySaves();
@@ -2057,9 +2156,11 @@ abstract class _ServersModelBase extends ChangeNotifier {
   int _pendingCacheGames = 0;
   int _pendingCacheRows = 0;
   Duration? _pendingCacheStartMono;
+  List<String> _pendingCacheGameNames = const <String>[];
   int _inFlightCacheGames = 0;
   int _inFlightCacheRows = 0;
   Duration? _inFlightCacheStartMono;
+  List<String> _inFlightCacheGameNames = const <String>[];
 
   void _cacheStep(_CacheJob job, {bool all = false, bool syncWrite = false}) {
     if (!identical(job, _cacheJob)) {
@@ -2075,27 +2176,63 @@ abstract class _ServersModelBase extends ChangeNotifier {
     _cacheJob = null;
     if (job.truncated) {
       BoundLog.sink?.call('servers.cache.json reached ${_CacheJob.fileMax} bytes: older rows and lists are not kept');
+    } else if (job.completedSlices.isNotEmpty) {
+      for (final e in job.completedSlices.entries) {
+        if (_internet.containsKey(e.key)) {
+          _serializedCacheSlices[e.key] = e.value;
+        }
+      }
     }
     final bytes = job.out.takeBytes();
     final gamesCount = job.lists.length;
-    final rowsCount = job.encoded;
+    final rowsCount = job.totalRows;
     final startMono = job.startMono;
+    final gameNames = job.gameNames;
     if (syncWrite || !writesCacheAway(fs)) {
       _cacheGen++;
       _pendingCacheBytes = null;
       _inFlightCacheBytes = null;
-      _writeBytes('servers.cache.json', bytes);
+      final ok = _writeBytes('servers.cache.json', bytes);
+      if (ok) {
+        _lastWrittenCacheBytes = bytes.length;
+        _dirtyCacheRows = 0;
+        _writtenCacheGames
+          ..clear()
+          ..addAll(gameNames);
+      }
       if (DebugLog.enabled) {
         final ms = startMono == null ? 0 : (_mono() - startMono).inMilliseconds;
-        DebugLog.log('cache', 'save games=$gamesCount rows=$rowsCount bytes=${bytes.length} ms=$ms');
+        DebugLog.log('cache', 'save games=$gamesCount rows=$rowsCount bytes=${bytes.length} ms=$ms ok=$ok sync=true');
+      }
+      if (!_cacheWriteInFlight) {
+        final doneWaiter = _cacheWriteDone;
+        if (doneWaiter != null) {
+          _cacheWriteDone = null;
+          if (!doneWaiter.isCompleted) {
+            doneWaiter.complete();
+          }
+        }
       }
       return;
     }
-    _writeCacheAsync(bytes, games: gamesCount, rows: rowsCount, startMono: startMono);
+    _writeCacheAsync(bytes, games: gamesCount, rows: rowsCount, startMono: startMono, gameNames: gameNames);
   }
 
-  void _writeCacheAsync(Uint8List bytes, {int games = 0, int rows = 0, Duration? startMono}) {
+  void _writeCacheAsync(
+    Uint8List bytes, {
+    int games = 0,
+    int rows = 0,
+    Duration? startMono,
+    List<String> gameNames = const <String>[],
+  }) {
     if (_held.contains('servers.cache.json')) {
+      final done = _cacheWriteDone;
+      if (!_cacheWriteInFlight && done != null) {
+        _cacheWriteDone = null;
+        if (!done.isCompleted) {
+          done.complete();
+        }
+      }
       return;
     }
     if (_cacheWriteInFlight) {
@@ -2103,17 +2240,25 @@ abstract class _ServersModelBase extends ChangeNotifier {
       _pendingCacheGames = games;
       _pendingCacheRows = rows;
       _pendingCacheStartMono = startMono;
+      _pendingCacheGameNames = gameNames;
       return;
     }
-    _startCacheWrite(bytes, games: games, rows: rows, startMono: startMono);
+    _startCacheWrite(bytes, games: games, rows: rows, startMono: startMono, gameNames: gameNames);
   }
 
-  void _startCacheWrite(Uint8List bytes, {int games = 0, int rows = 0, Duration? startMono}) {
+  void _startCacheWrite(
+    Uint8List bytes, {
+    int games = 0,
+    int rows = 0,
+    Duration? startMono,
+    List<String> gameNames = const <String>[],
+  }) {
     _cacheWriteInFlight = true;
     _inFlightCacheBytes = bytes;
     _inFlightCacheGames = games;
     _inFlightCacheRows = rows;
     _inFlightCacheStartMono = startMono;
+    _inFlightCacheGameNames = gameNames;
     final done = _cacheWriteDone ??= Completer<void>();
     final seq = ++_cacheWriteSeq;
     final gen = ++_cacheGen;
@@ -2145,8 +2290,16 @@ abstract class _ServersModelBase extends ChangeNotifier {
         final loggedGames = _inFlightCacheGames;
         final loggedRows = _inFlightCacheRows;
         final loggedStart = _inFlightCacheStartMono;
+        final loggedNames = _inFlightCacheGameNames;
         _cacheWriteInFlight = false;
         _inFlightCacheBytes = null;
+        if (!stale && ok) {
+          _lastWrittenCacheBytes = bytes.length;
+          _dirtyCacheRows = 0;
+          _writtenCacheGames
+            ..clear()
+            ..addAll(loggedNames);
+        }
         if (!stale && DebugLog.enabled) {
           final ms = loggedStart == null ? 0 : (_mono() - loggedStart).inMilliseconds;
           DebugLog.log('cache', 'save games=$loggedGames rows=$loggedRows bytes=${bytes.length} ms=$ms ok=$ok');
@@ -2155,9 +2308,10 @@ abstract class _ServersModelBase extends ChangeNotifier {
         final nextGames = _pendingCacheGames;
         final nextRows = _pendingCacheRows;
         final nextStart = _pendingCacheStartMono;
+        final nextNames = _pendingCacheGameNames;
         _pendingCacheBytes = null;
         if (next != null && !_disposed && !_held.contains('servers.cache.json')) {
-          _startCacheWrite(next, games: nextGames, rows: nextRows, startMono: nextStart);
+          _startCacheWrite(next, games: nextGames, rows: nextRows, startMono: nextStart, gameNames: nextNames);
           return;
         }
         if (!stale) {
@@ -2229,10 +2383,12 @@ abstract class _ServersModelBase extends ChangeNotifier {
       }
       return;
     }
+    _lastWrittenCacheBytes = b.length;
     for (final (rawGame, slice) in slices) {
       final d = catalog.byName(rawGame);
       if (d != null) {
         _pendingCacheSlices[d.name] = slice;
+        _writtenCacheGames.add(d.name);
       }
     }
     if (_pendingCacheSlices.isEmpty) {
@@ -2260,7 +2416,7 @@ abstract class _ServersModelBase extends ChangeNotifier {
     }
   }
 
-  bool _applyParsedCache(String name, DateTime at, int leftOut, List<ServerRecord> recs) {
+  bool _applyParsedCache(String name, DateTime at, int leftOut, List<ServerRecord> recs, {Uint8List? rawSlice}) {
     if (_internet.containsKey(name)) {
       return false;
     }
@@ -2273,13 +2429,27 @@ abstract class _ServersModelBase extends ChangeNotifier {
       ..leftOut = leftOut;
     final q = _families;
     final fam = q.of(d);
+    var sliceClean = rawSlice != null;
     for (var i = 0; i < recs.length; i++) {
-      final x = recs[i].copyWith(game: d.name);
+      final rawRec = recs[i];
+      final cleanMode = rawRec.mode.isEmpty ? '' : sanitizeMode(d, rawRec.mode);
+      if (cleanMode != rawRec.mode || rawRec.game != d.name) {
+        sliceClean = false;
+      }
+      final x = rawRec.copyWith(game: d.name, mode: cleanMode);
       g.rows.add(ListRow(x, query: queryOfFor(d, fam, x), no: g.rows.length));
     }
     judgeRows(g.rows, d.name, null, bans: net.bans, gameKey: d.key, family: d.family);
     g.bump();
     _putInternet(d.name, g);
+    if (sliceClean && g.rows.isNotEmpty) {
+      _serializedCacheSlices[d.name] = _SerializedGameSlice(
+        at.toUtc().toIso8601String(),
+        leftOut,
+        <ServerRecord>[for (final r in g.rows) r.rec],
+        Uint8List.fromList(rawSlice!),
+      );
+    }
     return true;
   }
 
@@ -2294,7 +2464,7 @@ abstract class _ServersModelBase extends ChangeNotifier {
     if (parsed == null) {
       return false;
     }
-    return _applyParsedCache(name, parsed.$1, parsed.$2, parsed.$3);
+    return _applyParsedCache(name, parsed.$1, parsed.$2, parsed.$3, rawSlice: slice);
   }
 
   bool _loadDeferredGame(String name) {
@@ -2444,7 +2614,7 @@ abstract class _ServersModelBase extends ChangeNotifier {
               _completeDeferredCacheLoad();
               return;
             }
-            if (parsed != null && _applyParsedCache(key, parsed.$1, parsed.$2, parsed.$3)) {
+            if (parsed != null && _applyParsedCache(key, parsed.$1, parsed.$2, parsed.$3, rawSlice: slice)) {
               if (tab == ServersTab.internet && realOf(game).$1 == key) {
                 _changed();
               } else {
@@ -2699,8 +2869,7 @@ abstract class _ServersModelBase extends ChangeNotifier {
               row.no = i;
             }
             if (other.rows.isNotEmpty) {
-              final gameDef = catalog.byName(other.game);
-              judgeRows(other.rows, other.game, mirrors, bans: net.bans, gameKey: gameDef?.key ?? '', family: gameDef?.family ?? '', persistFarms: false);
+              other.at ??= stopAt;
               other.incomplete = true;
             } else {
               dropEmpty.add(entry.key);
@@ -2712,6 +2881,7 @@ abstract class _ServersModelBase extends ChangeNotifier {
             ..status = ''
             ..listed = 0
             ..probeTarget = 0
+            ..sharedCarrierScan = false
             ..sources = [for (final src in other.sources) if (src.provider != 'querying') src]
             ..bump();
         }
@@ -2808,6 +2978,7 @@ abstract class _ServersModelBase extends ChangeNotifier {
     ];
     if (gone.isNotEmpty) {
       for (final name in gone) {
+        _serializedCacheSlices.remove(name);
         final g = _internet.remove(name);
         if (g != null) {
           g.scanGen++;
@@ -3220,7 +3391,7 @@ abstract class _ServersModelBase extends ChangeNotifier {
       }
     }
     counts.removeWhere((fl, _) => _joinTemplates.isBaseFolder(d, fl));
-    return GameList._finalizeModEntries(real, d, _joinTemplates, counts, totalGameRows);
+    return GameList._finalizeModEntries(real, d, catalog, _joinTemplates, counts, totalGameRows);
   }
 
   int _visibleModCount(GameList g, String entry) {
@@ -4530,6 +4701,9 @@ abstract class _ServersModelBase extends ChangeNotifier {
     if (_disposed) {
       return;
     }
+    if (reason == 'viewport' || reason == 'scan' || reason == 'quickRefresh') {
+      _reanchorGuardMono = _mono();
+    }
     _viewRebuildReason = reason;
     _narrowOnly = false;
     _sortOnly = false;
@@ -4588,11 +4762,15 @@ abstract class _ServersModelBase extends ChangeNotifier {
   @override
   void dispose() {
     flushCache();
+    _cacheDebounceTimer?.cancel();
+    _cacheDebounceTimer = null;
+    _cacheDebouncePending = false;
     _disposed = true;
     _rowRefreshGen++;
     _rowRefreshInFlight.clear();
     _pendingCacheSlices.clear();
     _inFlightCacheSlices.clear();
+    _serializedCacheSlices.clear();
     _wardogsDetailCache.clear();
     _wardogsDetailInFlight.clear();
     _completeDeferredCacheLoad();
@@ -4723,18 +4901,53 @@ class _WallClock implements Clock {
   Future<void> delay(int ms) => Future<void>.delayed(Duration(milliseconds: ms < 0 ? 0 : ms));
 }
 
+/// Cached UTF-8 JSON slice for one unchanged game in `servers.cache.json`.
+class _SerializedGameSlice {
+  const _SerializedGameSlice(this.atIso, this.leftOut, this.recs, this.bytes);
+
+  final String atIso;
+  final int leftOut;
+  final List<ServerRecord> recs;
+  final Uint8List bytes;
+
+  bool matches(String nextAtIso, int nextLeftOut, List<ListRow> rows) {
+    if (atIso != nextAtIso || leftOut != nextLeftOut || recs.length != rows.length) {
+      return false;
+    }
+    for (var i = 0; i < recs.length; i++) {
+      if (!identical(recs[i], rows[i].rec)) {
+        return false;
+      }
+    }
+    return true;
+  }
+}
+
 /// The rows of a streaming scan waiting for the next flush (05 L0).
 /// One servers.cache.json write in slices: `{"Schema":2,"Lists":[{"Game":..,"At":..,"LeftOut":..,"Rows":[..]},..]}`.
 class _CacheJob {
-  _CacheJob(this.lists, {this.startMono});
+  _CacheJob(List<(String, String, int, List<ServerRecord>)> lists)
+      : startMono = null,
+        lists = <(String, String, int, List<ServerRecord>, Uint8List?)>[
+          for (final x in lists) (x.$1, x.$2, x.$3, x.$4, null),
+        ];
 
-  final List<(String, String, int, List<ServerRecord>)> lists;
+  _CacheJob.withSlices(this.lists, {this.startMono});
+
+  final List<(String, String, int, List<ServerRecord>, Uint8List?)> lists;
   final Duration? startMono;
   final BytesBuilder out = BytesBuilder(copy: false);
+  final BytesBuilder _curSlice = BytesBuilder(copy: false);
+  final Map<String, _SerializedGameSlice> completedSlices = <String, _SerializedGameSlice>{};
   int _list = -1, _row = 0;
 
-  /// Rows encoded so far.
+  /// Rows JSON-encoded so far (excluding pre-serialized slices copied directly).
   int encoded = 0;
+
+  /// Total rows included in the output (both pre-serialized slices and newly encoded rows).
+  int totalRows = 0;
+
+  List<String> get gameNames => <String>[for (final x in lists) x.$1];
 
   static final JsonUtf8Encoder _enc = JsonUtf8Encoder(null, ServersModel._recordJson);
   static List<int> _ascii(String s) => utf8.encode(s);
@@ -4758,11 +4971,17 @@ class _CacheJob {
       _row = 0;
     }
     while (_list < lists.length && !truncated) {
-      final r = lists[_list].$4;
-      if (r.isEmpty && !_headDone) {
+      final (game, atIso, leftOut, r, cachedSlice) = lists[_list];
+      if (!_headDone && _row == 0 && cachedSlice != null && out.length + cachedSlice.length + _slack <= fileMax) {
         if (_list > 0) {
           out.addByte(0x2c);
         }
+        out.add(cachedSlice);
+        totalRows += r.length;
+        _list++;
+        continue;
+      }
+      if (r.isEmpty && !_headDone) {
         _head(_list);
         _headDone = true;
       }
@@ -4771,25 +4990,31 @@ class _CacheJob {
           return false;
         }
         final chunk = _enc.convert(r[_row]);
-        if (out.length + chunk.length + _slack > fileMax) {
+        if (out.length + _curSlice.length + chunk.length + _slack > fileMax) {
           truncated = true;
           break;
         }
         if (!_headDone) {
-          if (_list > 0) {
-            out.addByte(0x2c);
-          }
           _head(_list);
           _headDone = true;
         } else {
-          out.addByte(0x2c);
+          _curSlice.addByte(0x2c);
         }
-        out.add(chunk);
+        _curSlice.add(chunk);
         _row++;
         encoded++;
+        totalRows++;
       }
       if (_headDone) {
-        out.add(_ascii(']}'));
+        _curSlice.add(_ascii(']}'));
+        final sliceBytes = _curSlice.takeBytes();
+        if (_list > 0) {
+          out.addByte(0x2c);
+        }
+        out.add(sliceBytes);
+        if (!truncated) {
+          completedSlices[game] = _SerializedGameSlice(atIso, leftOut, r, sliceBytes);
+        }
       }
       _headDone = false;
       _list++;
@@ -4800,10 +5025,10 @@ class _CacheJob {
   }
 
   void _head(int i) {
-    final (game, at, leftOut, _) = lists[i];
+    final (game, at, leftOut, _, _) = lists[i];
     final h = _enc.convert(<String, Object>{'Game': game, 'At': at, 'LeftOut': leftOut});
     // the list's head without its closing brace, then its rows
-    out
+    _curSlice
       ..add(h.sublist(0, h.length - 1))
       ..add(_ascii(',"Rows":['));
   }

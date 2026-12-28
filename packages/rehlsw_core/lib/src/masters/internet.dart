@@ -111,12 +111,20 @@ Future<InternetResult> internetList(QueryEnv env, GameDef d,
     Set<String> feedGames = const {},
     void Function(String)? status,
     ProbeProgress? progress,
+    void Function(int target)? probeTarget,
     SourcesSink? sources,
     Set<String> off = const {},
     bool Function(String host)? probeHost,
     bool Function()? cancelled}) {
   return InternetLists(env, cache: cache, blacklists: blacklists, steamKey: steamKey, feedUrl: feedUrl, feed: feed, feedGames: feedGames)
-      .list(d, status: status, progress: progress, sources: sources, off: off, probeHost: probeHost, cancelled: cancelled);
+      .list(d,
+          status: status,
+          progress: progress,
+          probeTarget: probeTarget,
+          sources: sources,
+          off: off,
+          probeHost: probeHost,
+          cancelled: cancelled);
 }
 
 /// The switched off sources of a game from its setting text (names split by commas, 50 at most).
@@ -158,6 +166,7 @@ class InternetLists {
   Future<InternetResult> list(GameDef game,
       {void Function(String)? status,
       ProbeProgress? progress,
+      void Function(int target)? probeTarget,
       Set<String> off = const {},
       ListSink? listed,
       RowSink? found,
@@ -232,7 +241,7 @@ class InternetLists {
         droppedByRow.add(f);
       }
     };
-    final scan = _ScanCache(cache, book, env.masters, d.key);
+    final scan = _ScanCache(cache, book, env.masters, d.key, cancelled: cancelled);
     final rawParts = sourceParts(d.onlineSource);
     if (rawParts.isEmpty) return InternetResult(const [], note: 'There is no online master server for this game yet (LAN only).');
     // Collapse multiple valve: parts of one game into one combined valve: pass so static feed, Web API,
@@ -323,11 +332,26 @@ class InternetLists {
       }
     }
     final asked = List<int>.filled(parts.length, 0), answered = List<int>.filled(parts.length, 0);
+    final carrierTargets = List<int>.filled(parts.length, 0);
     ProbeProgress per(int i) => (a, n) {
           asked[i] = a;
           answered[i] = n;
           progress?.call(asked.fold(0, (x, y) => x + y), answered.fold(0, (x, y) => x + y));
         };
+    void Function(int) targetOf(int i) => (count) {
+          carrierTargets[i] = count;
+          final total = carrierTargets.fold(0, (x, y) => x + y);
+          if (total > 0 && !(cancelled?.call() ?? false)) {
+            probeTarget?.call(total);
+            status?.call('Asking ${counted(total, 'server')}');
+          }
+        };
+    void noteCarrierAnswer(ServerRecord f) {
+      if (answeredKeys.length < 200000) {
+        answeredKeys.add('${f.host.toLowerCase()}:${f.port}');
+      }
+    }
+
     final results = await Future.wait([
       for (var i = 0; i < parts.length; i++)
         _part(
@@ -337,6 +361,8 @@ class InternetLists {
           scan,
           ownSlot: ownSlot,
           probeHost: probeHost,
+          onCarrierTarget: targetOf(i),
+          onCarrierAnswer: noteCarrierAnswer,
         ).catchError((Object e) => InternetResult(const [], note: plainFailure(e))),
     ]);
     final seen = <String>{};
@@ -703,7 +729,7 @@ class InternetLists {
   static List<List<String>> _entries(String arg) => [for (final e in arg.split(',')) if (e.trim().isNotEmpty) e.trim().split('/')];
   static int _port(List<String> e, int dflt) => e.length > 1 ? int.tryParse(e[1].split('+').first) ?? dflt : dflt;
   /// A reader that the cache does not hold (https and TCP lists): skipped when switched off, its count noted as direct.
-  static Future<List<T>> _direct<T>(_ScanCache c, String name, Future<List<T>> Function() ask) async {
+  static Future<List<T>> _direct<T>(_ScanCache c, String name, Future<List<T>> Function() ask, {String? logSource}) async {
     if (c.book.isOff(name)) {
       c.book.note(name, 0, 'off');
       return <T>[];
@@ -713,15 +739,22 @@ class InternetLists {
     try {
       final r = await ask();
       c.book.recordTargets(name, r);
-      c.book.note(name, r.length, c.direct(name, r.length));
+      final prov = c.direct(name, r.length);
+      c.book.note(name, r.length, prov);
       if (DebugLog.enabled) {
-        DebugLog.log('master', 'query game=${c.gameKey} source=$name rows=${r.length} ms=${c.clock.nowMs() - startMs}');
+        DebugLog.log(
+          'master',
+          'query game=${c.gameKey} source=${logSource ?? name} provider=$prov rows=${r.length} ms=${c.clock.nowMs() - startMs}',
+        );
       }
       return r;
     } on Object catch (e) {
       c.book.note(name, 0, 'direct');
       if (DebugLog.enabled) {
-        DebugLog.log('master', 'query game=${c.gameKey} source=$name rows=0 ms=${c.clock.nowMs() - startMs} err=$e');
+        DebugLog.log(
+          'master',
+          'query game=${c.gameKey} source=${logSource ?? name} provider=direct rows=0 ms=${c.clock.nowMs() - startMs} err=$e',
+        );
       }
       rethrow;
     }
@@ -950,6 +983,8 @@ class InternetLists {
     _ScanCache scan, {
     bool ownSlot = false,
     bool Function(String host)? probeHost,
+    void Function(int count)? onCarrierTarget,
+    void Function(ServerRecord row)? onCarrierAnswer,
   }) async {
     if (run.cancelled?.call() ?? false) return InternetResult(const []);
     Future<List<Endpoint>> cached(String key, Future<List<Endpoint>> Function() ask) => scan.list<Endpoint>(key, ask);
@@ -1093,6 +1128,13 @@ class InternetLists {
         final lists = await Future.wait(asks);
         if (run.cancelled?.call() ?? false) return InternetResult(const []);
         final family = kind == 'odamexm' ? 'odamex' : 'zandronum';
+        final rawEps = lists.expand((x) => x);
+        final allCarrierTargets = targets(rawEps.toSet()).toList();
+        if (d.family != family && allCarrierTargets.isNotEmpty) {
+          final probeCount =
+              probeHost == null ? allCarrierTargets.length : allCarrierTargets.where((e) => probeHost(e.host)).length;
+          onCarrierTarget?.call(probeCount);
+        }
         final doomRun = d.family == family
             ? run
             : MasterRun(
@@ -1103,6 +1145,7 @@ class InternetLists {
                 found: run.found == null
                     ? null
                     : (f) {
+                        onCarrierAnswer?.call(f);
                         for (final shaped in doomShape(d, family, [f])) {
                           run.found!(shaped);
                         }
@@ -1111,9 +1154,9 @@ class InternetLists {
               );
         final r = await _probe(
           doomProbeDef(catalog, d, family),
-          lists.expand((x) => x),
+          allCarrierTargets,
           'The master server did not answer.',
-          status,
+          d.family == family ? status : null,
           doomRun,
           probeHost: probeHost,
           keepSkipped: d.family == family,
@@ -1128,9 +1171,31 @@ class InternetLists {
         var answered = false;
         // Unreal Engine 2 games answer on game port + 10
         final ue2 = pairs.any((p) => const {'ut2', 'ut2d', 'unreal2', 'unreal2d', 'unreal2demo'}.contains(p[0]));
+        const host333 = 'master.333networks.com';
+        final hasTcp333 = ms.any((m) => m.split('/').first.toLowerCase() == host333);
+        Future<void> runJson333(void Function(List<Endpoint>) emit) async {
+          for (final pr in pairs) {
+            if (run.cancelled?.call() ?? false) break;
+            asking(host333);
+            final eps = await _direct(
+              scan,
+              host333,
+              () async {
+                final r = await json333Query(env, d, pr[0], MasterRun(collect: true, cancelled: run.cancelled));
+                if (r.answered) answered = true;
+                return [for (final f in r.rows) Endpoint(f.host, f.queryPort > 0 ? f.queryPort : f.port + 1)];
+              },
+              logSource: '$host333(json)',
+            ).catchError((Object _) => <Endpoint>[]);
+            emit(eps);
+          }
+        }
+
         final producers = <Future<void> Function(void Function(List<Endpoint>))>[
           for (final m in ms)
             (emit) async {
+              final isTcp333 = m.split('/').first.toLowerCase() == host333;
+              var tcp333Rows = 0;
               for (final pr in pairs) {
                 if ((run.cancelled?.call() ?? false) || deadMasters.contains(m)) break;
                 if (skip.contains('${m.split('/').first.toLowerCase()}/${pr[0].toLowerCase()}')) continue;
@@ -1147,22 +1212,14 @@ class InternetLists {
                   if (r.answered) answered = true;
                   return r.servers;
                 });
+                if (isTcp333) tcp333Rows += got.length;
                 emit(ue2 ? [for (final e in got) if (e.port <= 65525) Endpoint(e.host, e.port + 10)] : got);
               }
+              if (isTcp333 && tcp333Rows == 0 && !scan.book.isOff(host333) && !(run.cancelled?.call() ?? false)) {
+                await runJson333(emit);
+              }
             },
-          // the names one after the other at the one JSON list
-          (emit) async {
-            for (final pr in pairs) {
-              if (run.cancelled?.call() ?? false) break;
-              asking('master.333networks.com');
-              final eps = await _direct(scan, 'master.333networks.com', () async {
-                final r = await json333Query(env, d, pr[0], MasterRun(collect: true, cancelled: run.cancelled));
-                if (r.answered) answered = true;
-                return [for (final f in r.rows) Endpoint(f.host, f.queryPort > 0 ? f.queryPort : f.port + 1)];
-              }).catchError((Object _) => <Endpoint>[]);
-              emit(eps);
-            }
-          },
+          if (!hasTcp333) runJson333,
         ];
         return _streamFed(d, producers, () => answered ? noServersListedNote(d.name) : 'No master server answered.', status, run, probeHost: probeHost);
       case 'gs2':
@@ -1518,18 +1575,50 @@ Future<MasterResult> mta05Master(QueryEnv env, GameDef d, String source, [Master
   ], '');
 }
 
+String _queryTagOf(String key) {
+  if (key.startsWith('valve:')) {
+    final i1 = key.indexOf(':', 6);
+    if (i1 < 0) return '';
+    final i2 = key.indexOf(':', i1 + 1);
+    if (i2 < 0) return '';
+    final fl = key.substring(i2 + 1).trim();
+    return fl.isEmpty ? '' : ' filter=${DebugLog.safeVal('filter', fl, maxLen: 64)}';
+  }
+  if (key.startsWith('api:')) {
+    final fl = key.substring(4).trim();
+    return fl.isEmpty ? '' : ' filter=${DebugLog.safeVal('filter', fl, maxLen: 64)}';
+  }
+  if (key.startsWith('dp:')) {
+    final last = key.lastIndexOf(':');
+    if (last <= 2) return '';
+    final pr = key.substring(last + 1).trim();
+    return pr.isEmpty ? '' : ' proto=${DebugLog.safeVal('proto', pr, maxLen: 48)}';
+  }
+  if (key.startsWith('gs1:')) {
+    final last = key.lastIndexOf(':');
+    if (last <= 3) return '';
+    final gm = key.substring(last + 1).trim();
+    return gm.isEmpty ? '' : ' filter=${DebugLog.safeVal('filter', gm, maxLen: 48)}';
+  }
+  return '';
+}
+
 /// The cache of one scan: switched off sources are not asked,
 /// every answer is noted; the answers themselves stay in the shared [inner] cache.
 class _ScanCache extends MasterCache {
-  _ScanCache(this.inner, this.book, this.masters, this.gameKey) : super(inner.clock);
+  _ScanCache(this.inner, this.book, this.masters, this.gameKey, {this.cancelled}) : super(inner.clock);
   final MasterCache inner;
   final MasterGate masters;
   final String gameKey;
+  final bool Function()? cancelled;
 
   /// 'dns blocked' for an empty answer of a master whose DNS answer was blocked (rule 67), else 'direct'.
   String direct(String name, int count) => count == 0 && masters.blockedOf(name) != null ? 'dns blocked' : 'direct';
   final SourceBook book;
   bool closed = false;
+
+  bool _isCancelled() =>
+      (cancelled?.call() ?? false) || ((Zone.current[masterCancelledKey] as bool Function()?)?.call() ?? false);
 
   @override
   bool isOff(String key) => book.isOff(sourceNameOf(key));
@@ -1539,7 +1628,7 @@ class _ScanCache extends MasterCache {
     final name = sourceNameOf(key);
     final isFeed = key.startsWith('feed:') || key.startsWith('nfeed:');
     final api = key.startsWith('api:') || isFeed;
-    if (closed) return (api ? null : <Never>[]) as T;
+    if (closed || _isCancelled()) return (api ? null : <Never>[]) as T;
     if (book.isOff(name)) {
       book.note(name, 0, 'off');
       return (api ? null : <Never>[]) as T;
@@ -1549,8 +1638,12 @@ class _ScanCache extends MasterCache {
     try {
       final r = await inner.get<T>(key, ask, worthKeeping);
       if (closed) return r;
+      final wasCancelled = _isCancelled();
       final ms = clock.nowMs() - startMs;
       if (r is List) {
+        if (wasCancelled && r.isEmpty && !inner.heard(key)) {
+          return r;
+        }
         book.recordTargets(name, r);
         if (isFeed) {
           if (r.isNotEmpty || inner.heard(key)) {
@@ -1563,9 +1656,11 @@ class _ScanCache extends MasterCache {
         }
         if (DebugLog.enabled) {
           final prov = isFeed ? 'feed' : direct(name, r.length);
-          DebugLog.log('master', 'query game=$gameKey source=$name provider=$prov rows=${r.length} ms=$ms');
+          final tag = _queryTagOf(key);
+          DebugLog.log('master', 'query game=$gameKey source=$name$tag provider=$prov rows=${r.length} ms=$ms');
         }
       } else if (isFeed) {
+        if (wasCancelled) return r;
         book.note(name, 0, 'no answer');
         if (DebugLog.enabled) {
           DebugLog.log('master', 'query game=$gameKey source=$name provider=feed rows=0 ms=$ms err=no_answer');
@@ -1573,10 +1668,11 @@ class _ScanCache extends MasterCache {
       }
       return r;
     } on Object catch (e) {
-      if (!closed) {
+      if (!closed && !_isCancelled()) {
         book.note(name, 0, isFeed ? 'no answer' : 'direct');
         if (DebugLog.enabled) {
-          DebugLog.log('master', 'query game=$gameKey source=$name rows=0 ms=${clock.nowMs() - startMs} err=$e');
+          final tag = _queryTagOf(key);
+          DebugLog.log('master', 'query game=$gameKey source=$name$tag rows=0 ms=${clock.nowMs() - startMs} err=$e');
         }
       }
       rethrow;

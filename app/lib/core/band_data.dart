@@ -40,9 +40,18 @@ class PlayerCells {
 }
 
 /// The name of a team the server sent (06 S8): UT and other GameSpy 1 games count 0 Red, 1 Blue, 2 Green, 3 Gold,
-/// 255 no team; every other text as sent.
-String teamName(String family, String raw) {
+/// 255 no team. SWAT 4 maps 0 SWAT and 1 Suspects. Every other text stays as sent.
+String teamName(String family, String raw, {String gameKey = ''}) {
   final t = raw.trim();
+  if (t.isEmpty) return '';
+  if (gameKey.trim().toLowerCase() == 'swat4') {
+    return switch (t) {
+      '0' => 'SWAT',
+      '1' => 'Suspects',
+      '255' || '-1' => '',
+      _ => t,
+    };
+  }
   if (family == 'gs1') {
     if (t.toLowerCase() == 'none') return '';
     return switch (t) {
@@ -75,7 +84,10 @@ String bf2TeamFlagCode(String gameKey, String team) {
 bool teamColumn(List<PlayerCells> rows) => rows.any((r) => r.team.isNotEmpty);
 bool deathsColumn(List<PlayerCells> rows) => rows.any((r) => r.deaths.isNotEmpty);
 
-/// "Red 6 : 4 Blue" over the Players table (06 S8): teams by size (then name), at most 4; empty without teams.
+final RegExp _numericTeamRx = RegExp(r'^\d+$');
+
+/// "Red 6 : 4 Blue" over the Players table (06 S8): teams by size (then name), at most 4.
+/// Suppresses single-team summaries and prefixes unmapped purely numeric team IDs.
 String teamLine(List<PlayerCells> rows, {String Function(String)? trTeam}) {
   final n = <String, int>{};
   for (final r in rows) {
@@ -83,15 +95,26 @@ String teamLine(List<PlayerCells> rows, {String Function(String)? trTeam}) {
       n[r.team] = (n[r.team] ?? 0) + 1;
     }
   }
-  if (n.isEmpty) {
+  if (n.length < 2) {
     return '';
   }
-  String label(String k) => trTeam == null ? k : trTeam(k);
+  String label(String k) {
+    final mapped = trTeam == null ? k : trTeam(k);
+    return _numericTeamRx.hasMatch(mapped) ? 'Team $mapped' : mapped;
+  }
   final t = n.entries.toList()..sort((a, b) => a.value != b.value ? b.value.compareTo(a.value) : a.key.compareTo(b.key));
   if (t.length == 2) {
-    return '${label(t[0].key)} ${t[0].value} : ${t[1].value} ${label(t[1].key)}';
+    final a = label(t[0].key);
+    final b = label(t[1].key);
+    if (_numericTeamRx.hasMatch(t[0].key) || _numericTeamRx.hasMatch(t[1].key)) {
+      return '$a (${t[0].value}) : (${t[1].value}) $b';
+    }
+    return '$a ${t[0].value} : ${t[1].value} $b';
   }
-  return [for (final e in t.take(4)) '${label(e.key)} ${e.value}'].join(', ');
+  return [
+    for (final e in t.take(4))
+      _numericTeamRx.hasMatch(e.key) ? '${label(e.key)} (${e.value})' : '${label(e.key)} ${e.value}',
+  ].join(', ');
 }
 
 /// Time header tooltip (S8).
@@ -118,7 +141,7 @@ bool ownPlayTime(String family) => family == 'goldsrc';
 bool pingColumn(String family, List<PlayerInfo> players) => !ownPlayTime(family) && (players.isEmpty || players.any((p) => p.ping.trim().isNotEmpty));
 
 /// The rows, sorted by score (highest first, then as sent).
-List<PlayerCells> playerCells(String family, List<PlayerInfo> players, {PlayerTimes? times}) {
+List<PlayerCells> playerCells(String family, List<PlayerInfo> players, {PlayerTimes? times, String gameKey = ''}) {
   final out = <(int, int, PlayerCells)>[];
   for (var i = 0; i < players.length; i++) {
     final p = players[i];
@@ -144,7 +167,7 @@ List<PlayerCells> playerCells(String family, List<PlayerInfo> players, {PlayerTi
         time,
         ping,
         estimated: est,
-        team: teamName(family, p.team),
+        team: teamName(family, p.team, gameKey: gameKey),
         deaths: p.deaths == null ? '' : '${p.deaths}',
         unnamed: isUnnamed,
       ),
@@ -177,11 +200,26 @@ String pingLine(List<int> pings) {
 /// Band graph (S10): bars that fit a width at 3 px pitch.
 int bandGraphSlots(double width) => math.max(0, (width - 6) ~/ 3);
 
-/// Top of the band graph (S10): fixed 400 ms, never scaled to the bars.
+/// Maximum ceiling of the band graph (S10): 400 ms.
 const int bandGraphTop = 400;
 
-/// Bar height of an answer in a graph area of [area] px: ping / 400 ms, full height above, at least 1 px.
-double bandGraphBar(int ms, double area) => (ms * area / bandGraphTop).roundToDouble().clamp(1.0, area);
+/// Dynamic vertical scale top of the band graph: at least 100 ms in 50 ms steps, capped at [bandGraphTop].
+int bandGraphScale(List<int> pings) {
+  var peak = 0;
+  for (final p in pings) {
+    if (p > peak) peak = p;
+  }
+  if (peak <= 100) return 100;
+  final stepped = ((peak + 49) ~/ 50) * 50;
+  return math.min(stepped, bandGraphTop);
+}
+
+/// Bar height of an answer in a graph area of [area] px for scale [top]: at least 3 px for positive ping, full height above [top].
+double bandGraphBar(int ms, double area, {int top = bandGraphTop}) {
+  final minBar = math.min(3.0, area);
+  if (top <= 0) return area;
+  return (ms * area / top).roundToDouble().clamp(minBar, area);
+}
 
 /// Width of the band graph (S10): the info column, at most 360 px; the bars keep their 3 px pitch.
 double bandGraphWidth(double column) => math.min(column, 360);
@@ -192,21 +230,29 @@ List<int> visiblePings(List<int> pings, double width) {
   return pings.length > n ? pings.sublist(pings.length - n) : pings;
 }
 
+final RegExp _p0TailRx = RegExp(r'\s*\(P0\)$');
+
 /// Baseline detail lines (Version, Clients, Anticheat) rendered immediately from a list-answered row
 /// before the first live query completes.
 List<(String, String)> baselineDetailLines(Catalog c, GameDef? d, ServerRecord f) {
   final out = <(String, String)>[];
+  final def = d ?? (f.gameKey.isNotEmpty ? c.byKey(f.gameKey) : null) ?? (f.game.isNotEmpty ? c.byName(f.game) : null);
   String ver = '';
-  if (d != null && d.family == 'goldsrc') {
+  if (def != null && def.family == 'goldsrc') {
     final base = LiveResult()
       ..info = f
       ..protocol = f.proto
       ..rehldsWon = f.rehldsWon;
-    final lines = detailLines(c, d, base);
+    final lines = detailLines(c, def, base);
     ver = lines.where((x) => x.$1 == 'Version').map((x) => x.$2).firstOrNull ?? '';
   }
   if (ver.isEmpty) {
     ver = f.version.trim();
+  }
+  if (ver == 'P0' || ver == '(P0)') {
+    ver = '';
+  } else if (ver.endsWith('(P0)')) {
+    ver = ver.replaceFirst(_p0TailRx, '').trim();
   }
   if (ver.isNotEmpty) {
     out.add(('Version', ver));
@@ -218,19 +264,9 @@ List<(String, String)> baselineDetailLines(Catalog c, GameDef? d, ServerRecord f
       out.add(('Clients', clients));
     }
   }
-  final raw = f.raw;
-  if (raw != null) {
-    final isSteamVac = raw['vac'] == '1' ||
-        (d != null && d.hasValveMaster && (raw['secure'] == '1' || raw['secure'] == 'true'));
-    if (isSteamVac) {
-      out.add(('Anticheat', 'Valve Anti-Cheat'));
-    } else if (raw['sv_punkbuster'] == '1' || raw['punkbuster'] == '1') {
-      out.add(('Anticheat', 'PunkBuster'));
-    } else if (raw['anticheat'] == '1') {
-      out.add(('Anticheat', 'Yes'));
-    } else if (raw.containsKey('vac') || raw.containsKey('anticheat') || raw.containsKey('sv_punkbuster') || raw.containsKey('punkbuster')) {
-      out.add(('Anticheat', 'None'));
-    }
+  final ac = antiCheatOf(def, info: f);
+  if (ac.isNotEmpty) {
+    out.add(('Anticheat', ac));
   }
   return out;
 }

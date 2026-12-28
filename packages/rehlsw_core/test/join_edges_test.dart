@@ -1,6 +1,7 @@
 // Join argument edges the goldens left open (mutation checks: these mutations survived).
 import 'package:rehlsw_core/io.dart';
 import 'package:rehlsw_core/rehlsw_core.dart';
+import 'package:rehlsw_core/testing.dart';
 import 'package:test/test.dart';
 
 final Catalog _cat = Catalog.build(DirCatalogFiles('../../data'));
@@ -108,4 +109,100 @@ void main() {
     })));
     expect(jt.keyFor(cat.byKey('tgame')).$1, 'TT2');
   });
+
+  test('joinArgsFor honors custom connectArgs for IPv6 hosts', () {
+    final t = JoinTemplates(_cat);
+    final q3 = _cat.byKey('quake3')!;
+    expect(
+      joinArgsFor(t, q3, '2001:db8::1', 27960, connectArgs: '-connect <ADDRPORT> +set password <PASSWORD>', password: 'secret'),
+      ['-connect', '[2001:db8::1]:27960', '+set', 'password', 'secret'],
+    );
+    expect(
+      joinArgsFor(t, q3, '::1', 27960, connectArgs: '+connect <ADDRPORT>'),
+      ['+connect', '[::1]:27960'],
+    );
+  });
+
+  test('JoinFlow returns clear DNS error instead of spawning duplicate hl.exe on GoldSrc warm-join DNS failure', () async {
+    final started = <LaunchSpec>[];
+    final opened = <String>[];
+    final launcher = _RecLauncher(started, opened);
+    final store = _MemProtectedStore();
+    final flow = JoinFlow(
+      catalog: _cat,
+      clock: FakeClock(),
+      ui: _CancelJoinUi(),
+      launcher: launcher,
+      passwords: SavedPasswords(store),
+      settings: {},
+      history: History(),
+      log: JoinLog(),
+      entries: const [
+        JoinEntry(
+          id: 'hl-steam',
+          title: 'Counter-Strike 1.6',
+          exe: r'C:\Program Files (x86)\Steam\steamapps\common\Half-Life\hl.exe',
+          launchOptions: '-game cstrike',
+          gameKey: 'counterstrike16',
+          steamAppId: 10,
+        ),
+      ],
+      runningProcesses: () => {'hl.exe'},
+      resolve: (host, timeoutMs) async => null,
+    );
+    final out = await flow.connect(
+      const JoinRow(host: 'unresolvable.example.invalid', port: 27015, game: 'Counter-Strike 1.6', folder: 'cstrike', proto: 48),
+      asked: true,
+    );
+    expect(out.kind, 'failed');
+    expect(out.detail, 'Could not resolve server address for Steam connect.');
+    expect(started, isEmpty, reason: 'must not spawn a second hl.exe when already running');
+    expect(opened, isEmpty);
+  });
+}
+
+class _RecLauncher implements ProcessLauncher {
+  _RecLauncher(this.started, this.opened);
+  final List<LaunchSpec> started;
+  final List<String> opened;
+  @override
+  Future<String?> start(LaunchSpec spec) async {
+    started.add(spec);
+    return null;
+  }
+
+  @override
+  Future<String?> open(String url) async {
+    opened.add(url);
+    return null;
+  }
+}
+
+class _MemProtectedStore implements ProtectedStore {
+  final Map<String, String> _m = {};
+  @override
+  String? read(String name) => _m[name];
+  @override
+  bool write(String name, String value) {
+    _m[name] = value;
+    return true;
+  }
+
+  @override
+  void remove(String name) => _m.remove(name);
+}
+
+class _CancelJoinUi implements JoinUi {
+  @override
+  Future<String> ask(String title, String text, List<String> buttons) async => 'Cancel';
+  @override
+  Future<PasswordReply?> password(JoinRow row, {required bool saveTicked}) async => null;
+  @override
+  Future<(JoinEntry, bool)?> choose(String game, List<JoinEntry?> rows) async => null;
+  @override
+  Future<String?> note(String title, List<String> lines, {String? button}) async => null;
+  @override
+  Future<(String, bool)> askRemember(String title, String text, List<String> buttons) async => ('Cancel', false);
+  @override
+  void clipboard(String text) {}
 }

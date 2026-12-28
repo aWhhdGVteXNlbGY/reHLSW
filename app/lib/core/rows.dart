@@ -175,7 +175,7 @@ class ListRow {
       proto: _rec.proto,
       invite: _rec.invite,
       joinCode: _rec.joinCode,
-      botsByServer: botsCert || _rec.bots > _rec.players,
+      botsByServer: botsCert || _rec.playersExcludeBots || _rec.bots > _rec.players,
       bots: asked ? occ.bots : 0,
       playerNames: playerNames,
       rehldsWon: _rec.rehldsWon,
@@ -260,7 +260,7 @@ class ListRow {
   }
 
   /// A new answer: keeps the shown fields of L26 (map and mode only when sent, ping only above 0).
-  void answer(ServerRecord f, {DateTime? at, Duration? mono, bool recordPing = true}) {
+  void answer(ServerRecord f, {DateTime? at, Duration? mono, bool recordPing = true, bool allowPortRebind = true}) {
     if (recordPing && f.pingMs > 0) {
       _recordPing(f.pingMs);
     }
@@ -268,7 +268,7 @@ class ListRow {
     // port of its first answer: with the query port as its address, details and joins would go to the wrong port
     // (UT2004: "The server did not answer"). An answered row keeps its address.
     // Also a row kept in the cache whose address is the very query port the answer names.
-    final byQuery = f.port > 0 && f.port != _rec.port && (f.queryPort == _rec.port || (pending && query.port == _rec.port));
+    final byQuery = allowPortRebind && f.port > 0 && f.port != _rec.port && (f.queryPort == _rec.port || (pending && query.port == _rec.port));
     final strippedNew = stripRehldsWonVersion(f.version).trim();
     final strippedCur = stripRehldsWonVersion(_rec.version).trim();
     final degradedProto = strippedNew.isEmpty || _bareProtoRx.hasMatch(strippedNew);
@@ -283,13 +283,17 @@ class ListRow {
         : (isRehldsWonVersion(_rec.version) && !isRehldsWonVersion(f.version) && (f.proto == 0 || f.proto == _rec.proto)
             ? markRehldsWonVersion(f.version)
             : f.version);
+    final sameForListed = f.players >= fakePlayerClaim &&
+        f.players == _rec.players &&
+        (f.map.isEmpty || _rec.map.isEmpty || f.map == _rec.map);
+    final nextMode = _resolveAnswerMode(f, _rec);
     rec = f.copyWith(
       host: _rec.host,
       port: byQuery ? f.port : _rec.port,
       name: f.name.isEmpty ? _rec.name : f.name,
       max: f.max,
       map: f.map.isEmpty ? _rec.map : f.map,
-      mode: f.mode.isEmpty ? _rec.mode : f.mode,
+      mode: nextMode,
       region: f.region.isEmpty ? _rec.region : f.region,
       queue: f.queue,
       version: nextVer,
@@ -297,9 +301,10 @@ class ListRow {
       proto: f.proto > 0 ? f.proto : _rec.proto,
       pingMs: f.pingMs > 0 ? f.pingMs : _rec.pingMs,
       game: f.game.isEmpty ? _rec.game : f.game,
+      gameKey: f.gameKey.isEmpty ? _rec.gameKey : f.gameKey,
       queryPort: f.queryPort > 0 ? f.queryPort : (byQuery ? query.port : _rec.queryPort),
       joinCode: f.joinCode.isEmpty ? _rec.joinCode : f.joinCode,
-      listed: f.listed >= 0 ? f.listed : (f.players >= fakePlayerClaim ? _rec.listed : -1),
+      listed: f.listed >= 0 ? f.listed : (sameForListed ? _rec.listed : -1),
       rehldsWon: f.rehldsWon ?? _rec.rehldsWon,
     );
     asked = true;
@@ -379,6 +384,13 @@ Endpoint queryOf(Families q, Catalog c, ServerRecord f) {
   return Endpoint(f.host, d == null || fam == null ? f.port : fam.queryPort(d, f.port));
 }
 
+const String _inflatedFarmVerdictMarker = 'inflated over Steam list';
+
+/// True when [rec] is a low-player standard-protocol tenant on a shared IP whose farm verdict came only from
+/// Steam-vs-UDP player inflation (for example, a real 0/30 proto=17 server sharing an IP with inflated proxies).
+bool isProtectedSharedIpTenant(ServerRecord rec, String farmVerdict) =>
+    farmVerdict.isNotEmpty && farmVerdict.contains(_inflatedFarmVerdictMarker) && rec.players <= 2 && rec.proto == 17;
+
 /// Marks the fakes of a list (F1 to F8, light lists skip the farm rules), using [mirrors] for session answers.
 void judgeRows(List<ListRow> rows, String game, MirrorNotes? mirrors, {BanList? bans, String gameKey = '', String family = '', bool persistFarms = true}) {
   final items = [for (final r in rows) r.fakeItem(family: family)];
@@ -389,7 +401,17 @@ void judgeRows(List<ListRow> rows, String game, MirrorNotes? mirrors, {BanList? 
       rows[i].fake = null;
       continue;
     }
-    String? reason = bans?.why(rec.host, rec.port, game: gameKey, gamedir: rec.folder, appId: rec.appId) ?? why[i];
+    String? reason = bans?.why(rec.host, rec.port, game: gameKey, gamedir: rec.folder, appId: rec.appId);
+    if (reason == null) {
+      var judged = why[i];
+      if (judged != null && judged.startsWith('farm') && mirrors != null) {
+        final fv = mirrors.farms.of(rec.host, gameKey: gameKey);
+        if (fv != null && isProtectedSharedIpTenant(rec, fv)) {
+          judged = judgeSingleFake(items[i], mirrors: mirrors);
+        }
+      }
+      reason = judged;
+    }
     if (reason == null && playersNotBelievable(rec.players, rec.listed)) {
       reason = 'claims ${rec.players} players, player list has ${rec.listed}';
     }
@@ -398,8 +420,87 @@ void judgeRows(List<ListRow> rows, String game, MirrorNotes? mirrors, {BanList? 
   }
 }
 
+const Map<String, (String, String)> _modeGameHints = <String, (String, String)>{
+  'dayz': ('dayz', 'goldsrc'),
+  'v rising': ('vrising', 'goldsrc'),
+  'unturned': ('unturned', 'goldsrc'),
+  'arma 3': ('arma3', 'goldsrc'),
+  'multi theft auto': ('multitheftauto', 'ase'),
+  'multi theft auto: san andreas': ('multitheftauto', 'ase'),
+  'quake live': ('quakelive', 'goldsrc'),
+  'half-life (xash3d)': ('halflife_xash3d', 'goldsrc'),
+  'valheim': ('valheim', 'goldsrc'),
+  'rust': ('rust', 'goldsrc'),
+  '7 days to die': ('7daystodie', 'goldsrc'),
+  'barotrauma': ('barotrauma', 'goldsrc'),
+  'the forest': ('theforest', 'goldsrc'),
+  'doom 3': ('doom3', 'd3'),
+};
+
+const Set<String> _caretKeyPrefixes = <String>{
+  'callofduty',
+  'quake',
+  'et',
+  'rtcw',
+  'jk',
+  'jediacademy',
+  'xonotic',
+  'warfork',
+  'urbanterror',
+  'openarena',
+  'nexuiz',
+  'warsow',
+  'tremulous',
+  'unvanquished',
+  'eliteforce',
+  'sof2',
+};
+
+GameDef? _modeGameDef(String game, String gameKey, int appId) {
+  var key = gameKey.trim().toLowerCase();
+  var family = '';
+  final lowerGame = game.trim().toLowerCase();
+  final hint = _modeGameHints[lowerGame];
+  if (hint != null) {
+    if (key.isEmpty) key = hint.$1;
+    family = hint.$2;
+  }
+  if (family.isEmpty) {
+    if (key == 'doom3' || lowerGame == 'doom 3') {
+      family = 'd3';
+    } else if (_caretKeyPrefixes.any((p) => key.startsWith(p)) ||
+        lowerGame.startsWith('call of duty') ||
+        lowerGame.startsWith('quake') ||
+        lowerGame.startsWith('urban terror') ||
+        lowerGame.startsWith('return to castle wolfenstein') ||
+        lowerGame.startsWith('enemy territory')) {
+      family = 'q3';
+    }
+  }
+  if (key.isEmpty && family.isEmpty && appId <= 0) {
+    return null;
+  }
+  return GameDef(key: key, name: game, family: family, steamApp: appId);
+}
+
+String _resolveAnswerMode(ServerRecord f, ServerRecord cur) {
+  if (f.mode.isEmpty && cur.mode.isEmpty) {
+    return '';
+  }
+  final modeDef = _modeGameDef(
+    f.game.isNotEmpty ? f.game : cur.game,
+    f.gameKey.isNotEmpty ? f.gameKey : cur.gameKey,
+    f.appId > 0 ? f.appId : cur.appId,
+  );
+  final cleanNew = f.mode.isEmpty ? '' : sanitizeMode(modeDef, f.mode);
+  if (cleanNew.isNotEmpty) {
+    return cleanNew;
+  }
+  return cur.mode.isEmpty ? '' : sanitizeMode(modeDef, cur.mode);
+}
+
 /// A record from the cache file; null when broken. Every text cleaned and cut.
-ServerRecord? recordFromJson(Object? j) {
+ServerRecord? recordFromJson(Object? j, {GameDef? gameDef}) {
   if (j is! Map) {
     return null;
   }
@@ -415,9 +516,14 @@ ServerRecord? recordFromJson(Object? j) {
       (host.isEmpty || host.length > 100 || port < 1 || port > 65535 || (v4Bytes(host) == null && parseIPv6(host) == null))) {
     return null;
   }
+  final game = s('game');
+  final gameKey = s('gameKey');
+  final appId = n('appId');
+  final rawMode = s('mode');
+  final cleanMode = rawMode.isEmpty ? '' : sanitizeMode(gameDef ?? _modeGameDef(game, gameKey, appId), rawMode);
   return ServerRecord(
     name: s('name'),
-    game: s('game'),
+    game: game,
     players: n('players').clamp(0, 100000),
     max: n('max').clamp(0, 100000),
     map: s('map'),
@@ -427,20 +533,22 @@ ServerRecord? recordFromJson(Object? j) {
     password: j['password'] == true,
     folder: s('folder'),
     proto: n('proto'),
-    mode: s('mode'),
+    mode: cleanMode,
     region: s('region'),
     queue: n('queue').clamp(0, 999),
     queryPort: n('queryPort').clamp(0, 65535),
     bots: n('bots').clamp(0, 100000),
     botsByServer: j['botsByServer'] == true,
+    playersExcludeBots: j['playersExcludeBots'] == true,
     version: s('version'),
-    appId: n('appId'),
+    appId: appId,
     invite: s('invite'),
     joinCode: s('joinCode'),
     listed: j['listed'] is int ? (j['listed'] as int).clamp(-1, 100000) : -1,
     tv: j['tv'] == true,
     infoOnly: j['infoOnly'] == true,
     rosterHash: s('rosterHash'),
+    gameKey: gameKey,
     rehldsWon: RehldsWonInfo.fromJson(j['rehldsWon']),
   ).cleaned();
 }

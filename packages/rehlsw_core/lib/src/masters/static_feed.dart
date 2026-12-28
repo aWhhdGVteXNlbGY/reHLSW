@@ -20,7 +20,6 @@ import '../query/hll.dart';
 import '../query/l4d2.dart';
 import '../query/record.dart';
 import '../query/transport.dart' show CancelToken, CancellableClock, CancellableHttp, HttpAnswer;
-import '../servers/server_info.dart' show isEacGame;
 import 'lists.dart';
 import 'quake_masters.dart' show goldSrcEngineApps;
 import 'static_feed_web.dart' if (dart.library.io) 'static_feed_io.dart';
@@ -448,9 +447,12 @@ ServerRecord? decodeFeedRow(GameDef d, Object? rawRow) {
       ver = '$ver (P48)';
     }
   }
-  final map = _cleanField(rawRow['m'], 60);
+  final unityBare = isUnityRichTextGame(d.key, appId: app);
+  String cleanRich(Object? v, int max) =>
+      v is String ? TextSafe.clean(stripRichTextTags(v, unityBare: unityBare), max) : '';
+  final map = cleanRich(rawRow['m'], 60);
   final folder = _cleanField(rawRow['g'], 40);
-  final desc = _cleanField(rawRow['d'], 100);
+  final desc = cleanRich(rawRow['d'], 100);
   var mode = _cleanField(rawRow['t'], 60);
   final sRaw = rawRow['s'];
   final secure = sRaw == 1 || sRaw == true || sRaw == '1' || sRaw == 'true';
@@ -461,15 +463,22 @@ ServerRecord? decodeFeedRow(GameDef d, Object? rawRow) {
   var bots = _clampInt(rawRow['b'], 0, 10000);
   var queue = (d.key == 'dayz' || app == 221100) && keywords.isNotEmpty ? dayzQueueFromKeywords(keywords) : 0;
   var region = '';
+  var rustCounted = false;
   if ((d.key == 'rust' || app == 252490) && keywords.isNotEmpty) {
     final rc = rustCountsFromKeywords(keywords, players: players, max: max);
     players = rc.players;
     max = rc.max;
     queue = rc.queue;
     region = rc.region;
+    rustCounted = true;
   }
-  if (d.key == 'killingfloor2' || app == 232090) {
+  final isKf2 = d.key == 'killingfloor2' || app == 232090;
+  final isSe = d.key == 'spaceengineers' || app == 244850;
+  if (isKf2) {
     if (bots > players) players = bots;
+    bots = 0;
+  }
+  if (isSe) {
     bots = 0;
   }
   if (isL4d2Server(game: d.key, folder: folder, appId: app)) {
@@ -505,6 +514,8 @@ ServerRecord? decodeFeedRow(GameDef d, Object? rawRow) {
     mode = blackMesaMode(mode.isNotEmpty ? mode : desc);
   } else if (mode.isEmpty && map.isNotEmpty && isHllServer(d.key, gamedir: folder, appId: app)) {
     mode = hllModeFromMap(map);
+  } else if (mode.isNotEmpty) {
+    mode = sanitizeMode(d, mode);
   }
   final raw = ciMap<String>()
     ..['appid'] = '$app'
@@ -512,20 +523,16 @@ ServerRecord? decodeFeedRow(GameDef d, Object? rawRow) {
     ..['desc'] = desc
     ..['version'] = rawVer;
   if (secure) {
-    if (isEacGame(d.key, appId: app)) {
-      raw['eac'] = '1';
-    } else {
-      raw['secure'] = '1';
-      if (d.hasValveMaster) {
-        raw['vac'] = '1';
-      }
-    }
+    raw['secure'] = '1';
+  } else if (sRaw != null) {
+    raw['secure'] = '0';
   }
   if (os.isNotEmpty) raw['os'] = os;
   if (keywords.isNotEmpty) raw['keywords'] = keywords;
+  final isSteamFeed = d.family == 'goldsrc' && d.key != 'halflife_won' && d.key != 'halflife_xash3d';
   final pw = rawRow['w'] == 1 || rawRow['w'] == true;
   return ServerRecord(
-    name: rawRow['n'] is String ? TextSafe.cleanName(rawRow['n'] as String, 100) : '',
+    name: rawRow['n'] is String ? TextSafe.cleanName(stripRichTextTags(rawRow['n'] as String, unityBare: unityBare), 100) : '',
     game: d.name,
     players: players,
     max: max,
@@ -541,6 +548,7 @@ ServerRecord? decodeFeedRow(GameDef d, Object? rawRow) {
     queue: queue,
     queryPort: queryPort,
     bots: bots,
+    playersExcludeBots: (isSteamFeed || app > 0) && !rustCounted && !isKf2 && !isSe,
     version: ver,
     desc: desc,
     appId: app,
@@ -677,6 +685,9 @@ class _CachedIndex {
   required String gameKey,
   required String gameName,
   required String gameFamily,
+  required String gameOnlineSource,
+  required int gameSteamApp,
+  required Map<String, String>? gameModes,
   required DateTime now,
   required Duration maxAge,
   required int maxRows,
@@ -691,7 +702,14 @@ class _CachedIndex {
   } else {
     rawJson = body;
   }
-  final minimalDef = GameDef(key: gameKey, name: gameName, family: gameFamily);
+  final minimalDef = GameDef(
+    key: gameKey,
+    name: gameName,
+    family: gameFamily,
+    onlineSource: gameOnlineSource,
+    steamApp: gameSteamApp,
+    modes: gameModes,
+  );
   final snap = decodeStaticFeedBytes(
     rawJson,
     minimalDef,
@@ -714,6 +732,9 @@ Future<(StaticFeedSnapshot?, String)> _unpackAndDecodeFeedAsync(
   required String gameKey,
   required String gameName,
   required String gameFamily,
+  required String gameOnlineSource,
+  required int gameSteamApp,
+  required Map<String, String>? gameModes,
   required DateTime now,
   required Duration maxAge,
   required int maxRows,
@@ -751,7 +772,14 @@ Future<(StaticFeedSnapshot?, String)> _unpackAndDecodeFeedAsync(
       '',
     );
   }
-  final minimalDef = GameDef(key: gameKey, name: gameName, family: gameFamily);
+  final minimalDef = GameDef(
+    key: gameKey,
+    name: gameName,
+    family: gameFamily,
+    onlineSource: gameOnlineSource,
+    steamApp: gameSteamApp,
+    modes: gameModes,
+  );
   final rows = <ServerRecord>[];
   final seen = <String>{};
   var dropped = 0;
@@ -785,6 +813,9 @@ Future<(StaticFeedSnapshot?, String)> _unpackAndDecodeFeedAway(
   required String gameKey,
   required String gameName,
   required String gameFamily,
+  required String gameOnlineSource,
+  required int gameSteamApp,
+  required Map<String, String>? gameModes,
   required DateTime now,
   required Duration maxAge,
   required int maxRows,
@@ -797,6 +828,9 @@ Future<(StaticFeedSnapshot?, String)> _unpackAndDecodeFeedAway(
         gameKey: gameKey,
         gameName: gameName,
         gameFamily: gameFamily,
+        gameOnlineSource: gameOnlineSource,
+        gameSteamApp: gameSteamApp,
+        gameModes: gameModes,
         now: now,
         maxAge: maxAge,
         maxRows: maxRows,
@@ -1177,6 +1211,9 @@ class StaticFeed {
             gameKey: d.key,
             gameName: d.name,
             gameFamily: d.family,
+            gameOnlineSource: d.onlineSource,
+            gameSteamApp: d.steamApp,
+            gameModes: d.modes,
             now: now,
             maxAge: maxAge,
             maxRows: maxRows,
@@ -1188,6 +1225,9 @@ class StaticFeed {
             gameKey: d.key,
             gameName: d.name,
             gameFamily: d.family,
+            gameOnlineSource: d.onlineSource,
+            gameSteamApp: d.steamApp,
+            gameModes: d.modes,
             now: now,
             maxAge: maxAge,
             maxRows: maxRows,

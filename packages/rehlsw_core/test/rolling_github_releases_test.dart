@@ -292,6 +292,66 @@ items:
       expect(offer!.spec, spec);
       expect(offer.asset.sha256, newSha);
     });
+
+    test('rolling specs revalidate via If-None-Match ETag and pick up upstream rebuilds immediately', () async {
+      const apiUrl = 'https://api.github.com/repos/FWGS/xash3d-fwgs/releases/tags/continuous';
+      const dlUrl = 'https://github.com/FWGS/xash3d-fwgs/releases/download/continuous/xash3d-fwgs-win32-amd64.7z';
+      final sha1 = '1' * 64;
+      final sha2 = '2' * 64;
+      var phase = 1;
+      final seenEtags = <String?>[];
+
+      final tr = _MockTransport({
+        apiUrl: (headers) {
+          seenEtags.add(headers['if-none-match']);
+          if (phase == 1) {
+            return DownloadResponse(
+              200,
+              const {'etag': '"v1"'},
+              Stream.value(utf8.encode(jsonEncode({
+                'tag_name': 'continuous',
+                'assets': [
+                  {'name': 'xash3d-fwgs-win32-amd64.7z', 'size': 100, 'browser_download_url': dlUrl, 'digest': 'sha256:$sha1'},
+                ],
+              }))),
+            );
+          }
+          if (phase == 2) {
+            return DownloadResponse(304, const {'etag': '"v1"'}, const Stream.empty());
+          }
+          return DownloadResponse(
+            200,
+            const {'etag': '"v2"'},
+            Stream.value(utf8.encode(jsonEncode({
+              'tag_name': 'continuous',
+              'assets': [
+                {'name': 'xash3d-fwgs-win32-amd64.7z', 'size': 120, 'browser_download_url': dlUrl, 'digest': 'sha256:$sha2'},
+              ],
+            }))),
+          );
+        },
+      });
+
+      final fs = MemLibFs();
+      final resolver = ReleaseResolver(tr, fs, '/cache', nowMs: () => 5000);
+      const spec = 'github:FWGS/xash3d-fwgs/xash3d-fwgs-win32-amd64.7z@continuous';
+
+      final first = await resolver.resolve(spec);
+      expect(first.sha256, sha1);
+
+      phase = 2;
+      final unchanged = await resolver.resolve(spec);
+      expect(unchanged.sha256, sha1);
+
+      phase = 3;
+      final rebuilt = await resolver.resolve(spec);
+      expect(rebuilt.sha256, sha2);
+      expect(rebuilt.size, 120);
+      expect(seenEtags, [null, '"v1"', '"v1"']);
+
+      resolver.invalidate(spec);
+      expect(fs.exists('/cache/FWGS_xash3d-fwgs_continuous.json'), isFalse);
+    });
   });
 
   group('Updated shipped manifests and Smokin Guns links', () {
@@ -311,7 +371,7 @@ items:
           ('Q2REPRO', 'github:res2k/q2repro/q2repro-rerelease-client_win64_x64.zip@nightly', 'github:res2k/q2repro/q2repro-rerelease-client_win64_x64.zip@nightly'),
         ],
         'counterstrike16.yml': [
-          ('CS16Client (Xash3D)', 'github:FWGS/xash3d-fwgs/xash3d-fwgs-win32-amd64.7z@continuous', 'github:FWGS/xash3d-fwgs/xash3d-fwgs-linux-amd64.tar.gz@continuous'),
+          ('Xash3D FWGS', 'github:FWGS/xash3d-fwgs/xash3d-fwgs-win32-amd64.7z@continuous', 'github:FWGS/xash3d-fwgs/xash3d-fwgs-linux-amd64.tar.gz@continuous'),
         ],
         'valve_hl.yml': [
           ('Xash3D FWGS', 'github:FWGS/xash3d-fwgs/xash3d-fwgs-win32-amd64.7z@continuous', 'github:FWGS/xash3d-fwgs/xash3d-fwgs-linux-amd64.tar.gz@continuous'),

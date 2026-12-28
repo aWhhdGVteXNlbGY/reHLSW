@@ -6,6 +6,7 @@ import 'dart:typed_data';
 import '../catalog/game_def.dart';
 import '../common/bytes.dart';
 import '../common/text.dart';
+import 'desc_mode.dart' show sanitizeMode;
 import 'native.dart';
 import 'record.dart';
 
@@ -91,7 +92,7 @@ ServerRecord? parseAse(GameDef d, Uint8List r, Endpoint from, int pingMs) {
     host: from.host,
     port: gp > 0 ? gp : from.port - 123,
     password: pw == '1' || pw == 'true' || pw == 'True',
-    mode: TextSafe.clean(f['gametype'], 64),
+    mode: sanitizeMode(d, TextSafe.clean(f['gametype'], 128)),
     queryPort: from.port,
     version: TextSafe.clean(f['version'], 40),
     desc: f['game']!,

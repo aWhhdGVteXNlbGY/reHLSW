@@ -237,7 +237,7 @@ class _LiveLogTracker {
   }
 }
 
-int _trackerWaitMs(int silentInRow) => silentInRow == 1 ? 2000 : trackWaitMs(silentInRow);
+int _trackerWaitMs(int silentInRow) => trackWaitMs(silentInRow);
 
 final RegExp _bareProtoVersionRx = RegExp(r'^\(?P\d+\)?$');
 
@@ -286,6 +286,9 @@ class AdaptiveGoldsrcTracker extends ServerTracker {
 
   final GoldsrcQueryAdapter adapter;
   final bool Function()? isPaused;
+
+  /// Minimum poll interval (ms) for HTTPS-only live trackers (above core's 8000 ms cache TTL).
+  static const int httpsLiveMinWaitMs = 10000;
 
   bool _running = false;
   int _gen = 0;
@@ -554,6 +557,9 @@ class PausableServerTracker extends ServerTracker {
   });
 
   final bool Function()? isPaused;
+
+  /// Minimum poll interval (ms) for HTTPS-only live trackers (above core's 8000 ms cache TTL).
+  static const int httpsLiveMinWaitMs = 10000;
 
   bool _running = false;
   int _gen = 0;
@@ -858,6 +864,9 @@ class PausableServerTracker extends ServerTracker {
       if (d.family == 'q3' && _q3BackedOff && wait < 4500) {
         wait = 4500;
       }
+      if (d.family.isEmpty && hasHttpsLiveFallback(d) && wait < httpsLiveMinWaitMs) {
+        wait = httpsLiveMinWaitMs;
+      }
       await _sleep(wait);
     }
   }
@@ -1041,8 +1050,16 @@ class ChallengeReusingServerNet implements ServerNet {
     int port,
     int qport, {
     void Function(LiveResult partial)? onPartial,
+    String carrierHint = '',
   }) {
-    final base = inner.tracker(d, host, port, qport, onPartial: onPartial);
+    final base = inner.tracker(
+      d,
+      host,
+      port,
+      qport,
+      onPartial: onPartial,
+      carrierHint: carrierHint,
+    );
     if (base == null) {
       return null;
     }

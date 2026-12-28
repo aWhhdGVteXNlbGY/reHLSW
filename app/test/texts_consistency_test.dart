@@ -163,9 +163,8 @@ void main() {
       // the head of the Players panel of the Preview band
       '12 + ${counted(1, 'bot')}',
       '12 + ${counted(2, 'bot')}',
-      '12 + ${counted(2, 'bot')}, 3 more connecting',
-      '12 + ${counted(2, 'bot')}   Red 3 : 4 Blue',
-      '12 + ${counted(1, 'bot')}, 3 more connecting',
+      '1 more connecting',
+      '3 more connecting',
     ];
 
     test('the English texts', () {

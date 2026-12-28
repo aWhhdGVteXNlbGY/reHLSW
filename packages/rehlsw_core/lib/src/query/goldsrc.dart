@@ -17,6 +17,7 @@ import '../common/debug_log.dart';
 import '../common/text.dart';
 import 'family.dart';
 import 'list_filter.dart' show listKeeps;
+import 'q3.dart' show Q3Text, usesCaretColorCodes;
 import 'record.dart';
 import 'rehldswon.dart';
 import 'transport.dart';
@@ -134,10 +135,14 @@ ServerRecord? parseSourceInfo(GameDef d, Uint8List r, Endpoint from, int pingMs)
   final rd = ByteReader(r, 6);
   final tgt = DebugLog.enabled ? '${from.host}:${from.port}' : null;
   final gk = DebugLog.enabled ? d.key : null;
-  final name = TextSafe.cleanName(rd.cstr(field: 'name', game: gk, target: tgt), TextLimits.name);
-  final map = rd.cstr(field: 'map', game: gk, target: tgt);
+  final unityBare = isUnityRichTextGame(d.key, appId: d.steamApp);
+  final name = TextSafe.cleanName(
+    stripRichTextTags(rd.cstr(field: 'name', game: gk, target: tgt), unityBare: unityBare),
+    TextLimits.name,
+  );
+  var map = stripRichTextTags(rd.cstr(field: 'map', game: gk, target: tgt), unityBare: unityBare);
   final folder = rd.cstr();
-  final desc = rd.cstr();
+  var desc = stripRichTextTags(rd.cstr(), unityBare: unityBare);
   var p = rd.pos;
   if (p + 9 > r.length) return null;
   final p0 = p;
@@ -189,13 +194,19 @@ ServerRecord? parseSourceInfo(GameDef d, Uint8List r, Endpoint from, int pingMs)
       if (rd.i64le() > 0) real = r[p] | (r[p + 1] << 8) | (r[p + 2] << 16);
     }
   }
+  final caret = usesCaretColorCodes(d) || real == 282440;
+  if (caret) {
+    map = Q3Text.plain(map).trim();
+    desc = Q3Text.plain(desc).trim();
+  }
   final raw = ciMap<String>()
     ..['appid'] = '$real'
     ..['folder'] = folder
     ..['desc'] = desc
     ..['proto'] = '${r[5]}'
     ..['version'] = ver
-    ..['name'] = name;
+    ..['name'] = name
+    ..['secure'] = vac ? '1' : '0';
   if (isEacGame(d.key, appId: real)) {
     raw['eac'] = vac ? '1' : '0';
   } else {
@@ -219,6 +230,9 @@ ServerRecord? parseSourceInfo(GameDef d, Uint8List r, Endpoint from, int pingMs)
     if (bots > players) players = bots;
     bots = 0;
   }
+  if (d.key == 'spaceengineers' || real == 244850) {
+    bots = 0;
+  }
   var mode = d.match != null ? Rules.modeFrom(d.match, raw) ?? '' : '';
   if (mode.isEmpty && keywords.isNotEmpty && isL4d2Server(game: d.key, folder: folder, appId: real)) {
     mode = l4d2ModeFromKeywords(keywords);
@@ -234,6 +248,9 @@ ServerRecord? parseSourceInfo(GameDef d, Uint8List r, Endpoint from, int pingMs)
     } else if (d.key == 'left4dead' || real == 500) {
       mode = l4d1ModeFromKeywords(keywords);
     }
+  }
+  if (caret && mode.isNotEmpty) {
+    mode = Q3Text.plain(mode).trim();
   }
   return ServerRecord(
     name: name,
@@ -265,11 +282,19 @@ ServerRecord? parseDetails(GameDef d, Uint8List r, Endpoint from, int pingMs) {
   final rd = ByteReader(r, 5);
   final tgt = DebugLog.enabled ? '${from.host}:${from.port}' : null;
   final gk = DebugLog.enabled ? d.key : null;
+  final unityBare = isUnityRichTextGame(d.key, appId: d.steamApp);
   rd.cstr();
-  final name = TextSafe.cleanName(rd.cstr(field: 'name', game: gk, target: tgt), TextLimits.name);
-  final map = rd.cstr(field: 'map', game: gk, target: tgt);
+  final name = TextSafe.cleanName(
+    stripRichTextTags(rd.cstr(field: 'name', game: gk, target: tgt), unityBare: unityBare),
+    TextLimits.name,
+  );
+  var map = stripRichTextTags(rd.cstr(field: 'map', game: gk, target: tgt), unityBare: unityBare);
   final folder = rd.cstr();
-  final desc = rd.cstr();
+  var desc = stripRichTextTags(rd.cstr(), unityBare: unityBare);
+  if (usesCaretColorCodes(d)) {
+    map = Q3Text.plain(map).trim();
+    desc = Q3Text.plain(desc).trim();
+  }
   final p = rd.pos;
   if (p + 3 > r.length) return null;
   // after players, max, protocol, type, OS, password: mod flag; a mod block (link, download link, a zero byte, version int32,
@@ -309,7 +334,9 @@ ServerRecord? parseDetails(GameDef d, Uint8List r, Endpoint from, int pingMs) {
     proto: p + 2 < r.length ? r[p + 2] : 0,
     version: p + 2 < r.length ? 'P${r[p + 2]}' : '',
     desc: desc,
-    raw: ciMap<String>()..['vac'] = vac ? '1' : '0',
+    raw: ciMap<String>()
+      ..['secure'] = vac ? '1' : '0'
+      ..['vac'] = vac ? '1' : '0',
     noExtra: true,
     bots: bots > 0 ? bots : 0,
     botsByServer: bots > 0,
@@ -862,7 +889,13 @@ class GoldsrcFamily extends QueryFamily {
     final gk = DebugLog.enabled ? d.key : null;
     if (pl != null) {
       res.playersReceived = true;
-      _players(pl, res, game: gk, target: tgt);
+      _players(
+        pl,
+        res,
+        game: gk,
+        target: tgt,
+        unityBare: isUnityRichTextGame(d.key, appId: res.info?.appId ?? d.steamApp),
+      );
     }
     final ru = _firstWhere(pk, (b) => b.length > 7 && b[4] == 0x45);
     if (ru != null) _rules(ru, res, game: gk, target: tgt);
@@ -1052,6 +1085,7 @@ class GoldsrcFamily extends QueryFamily {
 
     try {
       var pk = <Uint8List>[];
+      final directDetails = usesLegacyGoldSrcDetails(d);
       final legacyDetails = _supportsGoldSrcDetailsFallback(d);
       final legacyHint = legacyDetails && c.env.gate.isLegacyGoldSrc(c.ip, c.qport);
       if (d.key == 'halflife_won' || legacyHint) {
@@ -1112,12 +1146,13 @@ class GoldsrcFamily extends QueryFamily {
         if (pk.isEmpty && !c.isCancelled) {
           start.restart();
           await udp.send(a2sInfoRequest);
-          if (legacyDetails) await udp.send(a2sDetailsRequest);
+          if (directDetails) await udp.send(a2sDetailsRequest);
           sw.restart();
           fa[0] = 0;
           final gotInfo = await collect(
             udp,
             250,
+            firstMs: (!directDetails && legacyDetails) ? 900 : 1800,
             sw: sw,
             first: fa,
             cancel: c.cancel,
@@ -1171,12 +1206,55 @@ class GoldsrcFamily extends QueryFamily {
           c.env.gate.clearLegacyGoldSrc(c.ip, c.qport);
         }
 
+        Future<void> drainAfterSameChallenge(
+          List<Uint8List> target,
+          Uint8List sentChal,
+          bool Function() hasAnswer,
+        ) async {
+          final end = clock.nowMs() + 30;
+          while (!c.isCancelled && !hasAnswer()) {
+            final left = end - clock.nowMs();
+            if (left <= 0) break;
+            final extra = await udp.receive(left);
+            if (extra == null || c.isCancelled) break;
+            recordRxType(extra);
+            joiner.add(extra);
+            target.add(extra);
+            if (_isChallenge(extra) && !bytesEqual(Uint8List.sublistView(extra, 5, 9), sentChal)) {
+              break;
+            }
+          }
+        }
+
         if (!hasAnyInfo && activeChal == null) {
-          if (legacyDetails && triedCachedChal) {
+          if (legacyDetails && (triedCachedChal || !directDetails)) {
             final w = oldGapMs - start.ms;
-            final fw = [0];
-            pk.addAll(await old(true, true, fw, w < 0 ? 0 : w));
-            if (fw[0] > 0) ping = fw[0];
+            if (w > 0) await delayCancellable(clock, w, c.cancel);
+            if (!c.isCancelled) {
+              final fw = [0];
+              await udp.send(a2sDetailsRequest);
+              sw.restart();
+              final dtPkts = await collect(
+                udp,
+                250,
+                firstMs: 700,
+                sw: sw,
+                first: fw,
+                cancel: c.cancel,
+                isLast: (b) {
+                  recordRxType(b);
+                  joiner.add(b);
+                  return joiner.all.any((x) => _ff(x) && x.length > 8 && x[4] == 0x6D);
+                },
+              );
+              pk.addAll(dtPkts);
+              if (fw[0] > 0) ping = fw[0];
+              if (joiner.all.any((x) => _ff(x) && x.length > 8 && x[4] == 0x6D) && !c.isCancelled) {
+                c.env.gate.markLegacyGoldSrc(c.ip, c.qport);
+                emitPartial(joiner.all, ping);
+                pk.addAll(await old(false, true, [0], oldGapMs));
+              }
+            }
           }
         } else if (hasAnyInfo && !hasA2sInfo && legacyDetails) {
           // A2S-silent legacy GoldSrc (0x6D only): mark hint and finish via legacy players/rules.
@@ -1202,30 +1280,74 @@ class GoldsrcFamily extends QueryFamily {
               isLast: (b) {
                 recordRxType(b);
                 joiner.add(b);
-                final freshChal = _isChallenge(b) &&
-                    (sentChalPl == null || !bytesEqual(Uint8List.sublistView(b, 5, 9), sentChalPl));
-                return _hasPlayers(joiner.all) || freshChal;
+                return _hasPlayers(joiner.all) || _isChallenge(b);
               },
             );
             pk.addAll(plPkts);
             if (!_hasPlayers(joiner.all) && !c.isCancelled) {
-              final chPl = _lastWhere(plPkts, _isChallenge);
+              var chPl = _lastWhere(plPkts, _isChallenge);
               if (chPl != null) {
-                if (chalMode == 'none') chalMode = triedCachedChal ? 'rotated' : 'fresh';
-                storeChallenge(chPl, forInfo: false);
-                await udp.send(concatBytes([ff4, [0x55], activeChal!]));
-                final plRetry = await collect(
-                  udp,
-                  250,
-                  firstMs: 1200,
-                  cancel: c.cancel,
-                  isLast: (b) {
-                    recordRxType(b);
-                    joiner.add(b);
-                    return _hasPlayers(joiner.all);
-                  },
-                );
-                pk.addAll(plRetry);
+                var sameChal = sentChalPl != null && bytesEqual(Uint8List.sublistView(chPl, 5, 9), sentChalPl);
+                if (sameChal) {
+                  await drainAfterSameChallenge(plPkts, sentChalPl, () => _hasPlayers(joiner.all));
+                  if (c.isCancelled) return;
+                  chPl = _lastWhere(plPkts, _isChallenge)!;
+                  sameChal = bytesEqual(Uint8List.sublistView(chPl, 5, 9), sentChalPl);
+                }
+                if (!_hasPlayers(joiner.all) && !c.isCancelled) {
+                  if (sameChal) {
+                    // Server echoed the same challenge token: request a fresh challenge via 0xFFFFFFFF instead of stalling.
+                    await udp.send(concatBytes([ff4, [0x55, 0xFF, 0xFF, 0xFF, 0xFF]]));
+                    final plFresh = await collect(
+                      udp,
+                      250,
+                      firstMs: 1200,
+                      cancel: c.cancel,
+                      isLast: (b) {
+                        recordRxType(b);
+                        joiner.add(b);
+                        return _hasPlayers(joiner.all) || _isChallenge(b);
+                      },
+                    );
+                    pk.addAll(plFresh);
+                    if (!_hasPlayers(joiner.all) && !c.isCancelled) {
+                      final chNew = _lastWhere(plFresh, _isChallenge);
+                      if (chNew != null && !bytesEqual(Uint8List.sublistView(chNew, 5, 9), sentChalPl!)) {
+                        if (chalMode == 'none') chalMode = triedCachedChal ? 'rotated' : 'fresh';
+                        storeChallenge(chNew, forInfo: false);
+                        await udp.send(concatBytes([ff4, [0x55], activeChal!]));
+                        final plRetry = await collect(
+                          udp,
+                          250,
+                          firstMs: 1200,
+                          cancel: c.cancel,
+                          isLast: (b) {
+                            recordRxType(b);
+                            joiner.add(b);
+                            return _hasPlayers(joiner.all) || _isChallenge(b);
+                          },
+                        );
+                        pk.addAll(plRetry);
+                      }
+                    }
+                  } else {
+                    if (chalMode == 'none') chalMode = triedCachedChal ? 'rotated' : 'fresh';
+                    storeChallenge(chPl, forInfo: false);
+                    await udp.send(concatBytes([ff4, [0x55], activeChal!]));
+                    final plRetry = await collect(
+                      udp,
+                      250,
+                      firstMs: 1200,
+                      cancel: c.cancel,
+                      isLast: (b) {
+                        recordRxType(b);
+                        joiner.add(b);
+                        return _hasPlayers(joiner.all) || _isChallenge(b);
+                      },
+                    );
+                    pk.addAll(plRetry);
+                  }
+                }
               } else if (legacyDetails && activeChal == null) {
                 // Old GoldSrc server that answered A2S_INFO without challenge and speaks legacy players\0.
                 await udp.send(a2sPlayersOld);
@@ -1264,29 +1386,71 @@ class GoldsrcFamily extends QueryFamily {
               isLast: (b) {
                 recordRxType(b);
                 joiner.add(b);
-                final freshChal = _isChallenge(b) &&
-                    (sentChalRu == null || !bytesEqual(Uint8List.sublistView(b, 5, 9), sentChalRu));
-                return _hasRules(joiner.all) || freshChal;
+                return _hasRules(joiner.all) || _isChallenge(b);
               },
             );
             pk.addAll(ruPkts);
             if (!_hasRules(joiner.all) && !c.isCancelled) {
-              final chRu = _lastWhere(ruPkts, _isChallenge);
+              var chRu = _lastWhere(ruPkts, _isChallenge);
               if (chRu != null) {
-                storeChallenge(chRu, forInfo: false);
-                await udp.send(concatBytes([ff4, [0x56], activeChal!]));
-                final ruRetry = await collect(
-                  udp,
-                  700,
-                  firstMs: 1200,
-                  cancel: c.cancel,
-                  isLast: (b) {
-                    recordRxType(b);
-                    joiner.add(b);
-                    return _hasRules(joiner.all);
-                  },
-                );
-                pk.addAll(ruRetry);
+                var sameChal = sentChalRu != null && bytesEqual(Uint8List.sublistView(chRu, 5, 9), sentChalRu);
+                if (sameChal) {
+                  await drainAfterSameChallenge(ruPkts, sentChalRu, () => _hasRules(joiner.all));
+                  if (c.isCancelled) return;
+                  chRu = _lastWhere(ruPkts, _isChallenge)!;
+                  sameChal = bytesEqual(Uint8List.sublistView(chRu, 5, 9), sentChalRu);
+                }
+                if (!_hasRules(joiner.all) && !c.isCancelled) {
+                  if (sameChal) {
+                    await udp.send(concatBytes([ff4, [0x56, 0xFF, 0xFF, 0xFF, 0xFF]]));
+                    final ruFresh = await collect(
+                      udp,
+                      700,
+                      firstMs: 1200,
+                      cancel: c.cancel,
+                      isLast: (b) {
+                        recordRxType(b);
+                        joiner.add(b);
+                        return _hasRules(joiner.all) || _isChallenge(b);
+                      },
+                    );
+                    pk.addAll(ruFresh);
+                    if (!_hasRules(joiner.all) && !c.isCancelled) {
+                      final chNew = _lastWhere(ruFresh, _isChallenge);
+                      if (chNew != null && !bytesEqual(Uint8List.sublistView(chNew, 5, 9), sentChalRu!)) {
+                        storeChallenge(chNew, forInfo: false);
+                        await udp.send(concatBytes([ff4, [0x56], activeChal!]));
+                        final ruRetry = await collect(
+                          udp,
+                          700,
+                          firstMs: 1200,
+                          cancel: c.cancel,
+                          isLast: (b) {
+                            recordRxType(b);
+                            joiner.add(b);
+                            return _hasRules(joiner.all) || _isChallenge(b);
+                          },
+                        );
+                        pk.addAll(ruRetry);
+                      }
+                    }
+                  } else {
+                    storeChallenge(chRu, forInfo: false);
+                    await udp.send(concatBytes([ff4, [0x56], activeChal!]));
+                    final ruRetry = await collect(
+                      udp,
+                      700,
+                      firstMs: 1200,
+                      cancel: c.cancel,
+                      isLast: (b) {
+                        recordRxType(b);
+                        joiner.add(b);
+                        return _hasRules(joiner.all) || _isChallenge(b);
+                      },
+                    );
+                    pk.addAll(ruRetry);
+                  }
+                }
               } else if (legacyDetails && activeChal == null) {
                 // Legacy rules\0 is strictly restricted to GoldSrc servers when A2S_RULES gave no rules or challenge.
                 await udp.send(a2sRulesOld);
@@ -1414,13 +1578,16 @@ class GoldsrcFamily extends QueryFamily {
     }
   }
 
-  static void _players(Uint8List b, LiveResult res, {String? game, String? target}) {
+  static void _players(Uint8List b, LiveResult res, {String? game, String? target, bool unityBare = false}) {
     final n = b[5];
     final rd = ByteReader(b, 6);
     try {
       for (var i = 0; i < n && rd.pos < b.length && i < 256; i++) {
         rd.pos++;
-        final name = rd.cstr(field: 'player', game: game, target: target);
+        final name = stripRichTextTags(
+          rd.cstr(field: 'player', game: game, target: target),
+          unityBare: unityBare,
+        );
         if (rd.pos + 8 > b.length) break;
         final score = rd.i32le();
         final t = rd.f32le();

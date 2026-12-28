@@ -243,6 +243,7 @@ List<ServerRecord> parseW3d(String json, String game, String gameName) {
     var map = _clean(st['map'], 64);
     if (map.toLowerCase().endsWith('.mix')) map = map.substring(0, map.length - 4);
     final pl = st['players'];
+    final ver = _clean(st['version'] ?? e['version'], 32);
     out.add(ServerRecord(
       name: _clean(st['name'], 120),
       game: gameName,
@@ -253,6 +254,7 @@ List<ServerRecord> parseW3d(String json, String game, String gameName) {
       host: ip,
       port: port,
       password: st['password'] == true,
+      version: ver,
       queryPort: port,
     ));
   }
@@ -298,6 +300,7 @@ List<ServerRecord> parseCrymp(String json, String gameName) {
     if (ip is! String || v4Bytes(ip) == null || !publicV4(ip) || port is! int || port < 1 || port > 65535) continue;
     final ver = e['ver'];
     final map = _clean(e['mapnm'], 64);
+    final mode = _clean(e['rules'], 48);
     out.add(ServerRecord(
       name: _clean(e['name'], 120),
       game: gameName,
@@ -308,6 +311,7 @@ List<ServerRecord> parseCrymp(String json, String gameName) {
       host: ip,
       port: port,
       password: e['pass'] == '1' || e['pass'] == true,
+      mode: mode,
       queryPort: port,
       version: ver is int && ver > 0 && ver < 1000000 ? '$ver' : '',
     ));

@@ -113,7 +113,7 @@ List<String> joinArgsFor(JoinTemplates templates, GameDef d, String host, int po
   final ok = plain.isNotEmpty && plainPasswordRx.hasMatch(plain);
   final tplSafe = plain.isNotEmpty && (ok || (!templates.isUrl(d) && cmdSafePassword(plain)));
   final at = host.contains(':') && !host.startsWith('[') ? '[$host]:$port' : '$host:$port';
-  final own = connectArgs.isNotEmpty && RegExp(r'^[A-Za-z0-9.\-]{1,100}$').hasMatch(host);
+  final own = connectArgs.isNotEmpty && safeJoinHost(host);
   final inTemplate = !own && tplSafe && templates.takesPassword(d);
   final built = templates.build(d, host, port, mod: mod, extra: extra, password: inTemplate ? plain : '', qport: qport);
   var args = built ?? gameJoinArgs(d, host, port, qport: qport);

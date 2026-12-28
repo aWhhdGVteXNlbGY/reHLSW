@@ -490,11 +490,22 @@ mixin _ServersModelLists on _ServersModelBase {
       return hiddenReport(0, null, game);
     }
     final family = catalog.byName(g.game)?.family ?? '';
-    final log = <FakeEntry>[
-      ...g.log,
-      for (final r in g.rows)
-        if (r.fake != null) FakeEntry(r.fakeItem(family: family), r.fake!),
-    ];
+    final seen = <String>{};
+    final log = <FakeEntry>[];
+    for (final e in g.log) {
+      final key = e.item.host.isEmpty ? '' : rowKey(e.item.host, e.item.port);
+      if (key.isEmpty || seen.add(key)) {
+        log.add(e);
+      }
+    }
+    for (final r in g.rows) {
+      if (r.fake != null) {
+        final key = r.rec.host.isEmpty ? '' : rowKey(r.rec.host, r.rec.port);
+        if (key.isEmpty || seen.add(key)) {
+          log.add(FakeEntry(r.fakeItem(family: family), r.fake!));
+        }
+      }
+    }
     return hiddenReport(counts.$2, log, g.game);
   }
 

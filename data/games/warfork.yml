@@ -37,6 +37,13 @@ games:
       instagib: Instagib
       headhunt: Headhunt
       tdo: Team Domination
+      jca: Instagib Clan Arena
+      rdm: Rocket DM
+      we_duel: Duel
+      we_da: Duel Arena
+      vampca: Vampire Clan Arena
+      da: Duel Arena
+      ca_1v1: Clan Arena 1v1
 
 join-templates:
   games:

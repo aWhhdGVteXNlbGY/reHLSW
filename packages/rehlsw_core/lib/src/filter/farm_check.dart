@@ -65,14 +65,7 @@ class FarmNotes {
   }
 
   /// Cached verdict for `(gameKey, host)`: non-empty = farm reason, `''` = verified clean, `null` = unsampled or expired.
-  String? of(String host, {String gameKey = ''}) {
-    final scoped = _readKey(_key(host, gameKey));
-    if (scoped != null) return scoped;
-    if (gameKey.isNotEmpty) {
-      return _readKey(_key(host, ''));
-    }
-    return null;
-  }
+  String? of(String host, {String gameKey = ''}) => _readKey(_key(host, gameKey));
 
   /// Records a verdict for `(gameKey, host)`. Passing `null` (insufficient sample) is ignored so failed probes are never cached as clean.
   void set(String host, String? verdict, {String gameKey = ''}) {
@@ -104,7 +97,7 @@ String? farmVerdict(List<FarmLook> looks, Map<String, int> elsewhere, {String ga
   final renamed = [for (final l in ans) if (l.listName.isNotEmpty && !alikeNames(l.listName, l.name)) l];
   if (renamed.length >= half) {
     final asked = [for (final l in renamed) if (l.again.isNotEmpty) l];
-    if (asked.isNotEmpty && asked.where((l) => !alikeNames(l.name, l.again)).length * 2 >= asked.length) {
+    if (asked.length >= farmSampleAnswers && asked.where((l) => !alikeNames(l.name, l.again)).length * 2 >= asked.length) {
       return 'sample: names change at every query';
     }
     if (renamed.where((l) => l.players == 0).length * 4 >= renamed.length * 3) return 'sample: empty servers answering under other names';
@@ -132,20 +125,7 @@ String? farmVerdict(List<FarmLook> looks, Map<String, int> elsewhere, {String ga
     }
   }
 
-  // Steam-vs-UDP version spoofing on farm-size IPs (e.g. 1.0.0.0 in Steam feed vs 361.7 on UDP A2S_INFO).
-  final withBothVer = [
-    for (final l in ans)
-      if (_normFarmVersion(l.listVersion).isNotEmpty && _normFarmVersion(l.version).isNotEmpty) l
-  ];
-  if (withBothVer.length >= 5) {
-    final verHalf = (withBothVer.length + 1) ~/ 2;
-    final mismatch = withBothVer.where((l) => _normFarmVersion(l.listVersion) != _normFarmVersion(l.version)).length;
-    if (mismatch >= verHalf) {
-      return 'sample: UDP version disagrees with Steam list';
-    }
-  }
-
-  // ARK: Survival Evolved dedicated servers always report A2S version 1.0.0.0; farm proxies spoof build numbers.
+  // ARK: Survival Evolved dedicated servers always report A2S version 1.0.0.0, while farm proxies spoof build numbers.
   if (gameId.trim().toLowerCase() == 'ark_evolved') {
     final withVer = [for (final l in ans) if (_normFarmVersion(l.version).isNotEmpty) l];
     if (withVer.length >= 5) {

@@ -38,7 +38,14 @@ class _TrackedFakeNet extends FakeNet {
   late final Queries _queries = Queries(QueryEnv(catalog: catalog, net: FakeNetwork(FakeClock()), clock: FakeClock()));
 
   @override
-  ServerTracker? tracker(GameDef d, String host, int port, int qport, {void Function(LiveResult partial)? onPartial}) {
+  ServerTracker? tracker(
+    GameDef d,
+    String host,
+    int port,
+    int qport, {
+    void Function(LiveResult partial)? onPartial,
+    String carrierHint = '',
+  }) {
     final t = _ManualTracker(_queries, d, host, port, queryPort: qport, onPartial: onPartial);
     trackers.add(t);
     return t;

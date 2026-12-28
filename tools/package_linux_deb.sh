@@ -207,7 +207,7 @@ Installed-Size: ${installed_kb}
 Maintainer: triple <rehlsw@proton.me>
 Homepage: https://github.com/triple030/reHLSW
 Depends: libc6, libgtk-3-0t64 | libgtk-3-0, liblzma5, libepoxy0, libstdc++6, xdg-utils
-Recommends: libayatana-appindicator3-1 | libappindicator3-1, zenity | kdialog, iputils-tracepath | traceroute, pulseaudio-utils | pipewire-pulse, sound-theme-freedesktop
+Recommends: libayatana-appindicator3-1 | libappindicator3-1, zenity | kdialog, iputils-tracepath | traceroute, pulseaudio-utils | pipewire-pulse, sound-theme-freedesktop, 7zip | p7zip-full | libarchive-tools
 Description: Game server browser, LAN scanner, and RCON console
  Desktop game server browser, LAN scanner, multi-version game launcher,
  and RCON administration console supporting classic and modern multiplayer

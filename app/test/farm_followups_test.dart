@@ -35,8 +35,8 @@ class SampledNet extends CoreNet {
     // a real hosting address of 70 servers whose names its own answers make look like copies (a judge without the
     // sample would call it a farm), and a sampled farm
     env.mirrors.farms
-      ..set(realHost, '')
-      ..set(farmHost, 'sample: names change at every query');
+      ..set(realHost, '', gameKey: d.key)
+      ..set(farmHost, 'sample: names change at every query', gameKey: d.key);
     final rows = <ServerRecord>[
       for (var i = 0; i < 70; i++) row(realHost, 27015 + i, 'Copy $i'),
       for (var i = 0; i < 70; i++) row(i < 35 ? '9.9.9.1' : '9.9.9.2', 27015 + i, 'Copy $i'),

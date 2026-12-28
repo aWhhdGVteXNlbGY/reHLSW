@@ -98,7 +98,7 @@ class _ServerInfoWindowState extends State<ServerInfoWindow> {
 
   /// This window's Cvars part (06 S0f): as the last choice was when it opened, then its own button's.
   late bool _cvarsOpen = widget.ui.infoCvars;
-  int _menuPointer = -1;
+  (int, Duration)? _menuEvent;
 
   /// 06 S0e: a top-level window takes its taskbar name from the server's name as soon as that changes.
   void _rename() {
@@ -159,10 +159,11 @@ class _ServerInfoWindowState extends State<ServerInfoWindow> {
   }
 
   void _onSecondaryDown(BuildContext context, PointerDownEvent e) {
-    if (e.buttons != kSecondaryMouseButton || _menuPointer == e.pointer) {
+    final ev = (e.pointer, e.timeStamp);
+    if (e.buttons != kSecondaryMouseButton || _menuEvent == ev) {
       return;
     }
-    _menuPointer = e.pointer;
+    _menuEvent = ev;
     InfoText.claim(e);
     _showConnectMenu(context, e.position);
   }
@@ -281,7 +282,7 @@ class _ServerInfoWindowState extends State<ServerInfoWindow> {
             : const <(String, String)>[]);
     String detail(String k) => details.where((x) => x.$1 == k).map((x) => x.$2).firstOrNull ?? '';
     final shown = showLatency ? latencyShown(r.pings) : const <int>[];
-    final latency = showLatency ? (shown.isNotEmpty && shown.last > 0 ? '${shown.last}' : (f.pingMs > 0 ? '${f.pingMs}' : '')) : '';
+    final latency = showLatency ? (shown.isNotEmpty && shown.last > 0 ? '${shown.last} ms' : (f.pingMs > 0 ? '${f.pingMs} ms' : '')) : '';
     final gameCell = widget.model.gameCellOf(r);
     final mod = detail('Mod');
     final rwBaseGame = (live?.rehldsWon ?? f.rehldsWon)?.baseVersionNormalized ?? '';
@@ -308,7 +309,7 @@ class _ServerInfoWindowState extends State<ServerInfoWindow> {
           ];
     final family = d?.family ?? '';
     final players = live?.players ?? const <PlayerInfo>[];
-    final cells = playerCells(family, players, times: _details.times);
+    final cells = playerCells(family, players, times: _details.times, gameKey: d?.key ?? f.gameKey);
     return (
       wardogs: wardogs,
       hasLiveRules: hasLiveRules,
@@ -386,6 +387,10 @@ class _ServerInfoWindowState extends State<ServerInfoWindow> {
     final showLatency = data.showLatency;
     final showAutoRetry = widget.hasGames && _details.queries;
     final latency = data.latency;
+    final family = d?.family ?? '';
+    final caretCodes = usesCaretColorCodes(d);
+    final cvarColorCodes = family == 'q3' || family == 'd3' || family == 'qw';
+    final withScore = !rosterOnlyPlayers(d);
 
     Widget label(String s, double right, double top, double h, {TextStyle? style, Color? color}) => Positioned(
       left: 0,
@@ -566,17 +571,20 @@ class _ServerInfoWindowState extends State<ServerInfoWindow> {
                         // Player takes what the others leave in the table (the old window's layout)
                         BandColumn(
                           'Player',
-                          math.max(lx(80), leftW - m.px(48) - lx(23) - lx(70) - lx(data.withTime ? 68 : 66) - scrollLaneOf(context)),
+                          math.max(
+                            lx(80),
+                            leftW - m.px(48) - lx(23) - (withScore ? lx(70) : 0) - lx(data.withTime ? 68 : 66) - scrollLaneOf(context),
+                          ),
                         ),
-                        BandColumn('Score', lx(70), right: true),
+                        if (withScore) BandColumn('Score', lx(70), right: true),
                         BandColumn(data.withTime ? 'Time' : 'Ping', lx(data.withTime ? 68 : 66), right: true, tip: data.withTime ? timeTip : null),
                       ],
                       rows: <List<(String, bool, bool)>>[
                         for (var i = 0; i < cells.length; i++)
                           <(String, bool, bool)>[
                             ('${i + 1}', false, false),
-                            (cells[i].name, cells[i].unnamed, !cells[i].unnamed),
-                            (cells[i].score, false, false),
+                            (cells[i].name, cells[i].unnamed, !cells[i].unnamed && caretCodes),
+                            if (withScore) (cells[i].score, false, false),
                             (data.withTime ? cells[i].time : cells[i].ping, false, false),
                           ],
                       ],
@@ -758,7 +766,7 @@ class _ServerInfoWindowState extends State<ServerInfoWindow> {
                   <(String, bool, bool)>[
                     ('${i + 1}', false, false),
                     (cvars[i][1], false, false),
-                    (cvars[i][2], false, cvars[i][1].toLowerCase().endsWith('hostname')),
+                    (cvars[i][2], false, cvarColorCodes || (caretCodes && cvars[i][1].toLowerCase().endsWith('hostname'))),
                   ],
               ],
               hint: cvars.isEmpty ? _details.cvarsHint() : null,

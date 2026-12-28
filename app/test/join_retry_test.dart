@@ -241,6 +241,31 @@ void main() {
     expect(identical(startedRow, row), isTrue);
     expect(retryingSetInsideCallback, isTrue);
   });
+
+  test('Auto-retry opens Game required dialog when a slot frees up for an uninstalled game', () async {
+    final askUi = ScriptUi();
+    final emptyJoin = JoinController(
+      model: m,
+      ui: askUi,
+      launcher: launcher,
+      store: MemStore(),
+      system: FakeSystem(),
+      retryEvery: _every,
+      entries: const <JoinEntry>[],
+    );
+    addTearDown(emptyJoin.dispose);
+
+    net.held = false;
+    expect((await emptyJoin.connect(row)).kind, 'autoRetry');
+    expect(identical(emptyJoin.retrying, row), isTrue);
+
+    net.held = true;
+    await _until(() => net.asks.isNotEmpty);
+    net.asks.last.complete(_server(4));
+    await _until(() => askUi.asked.any((s) => s.startsWith('ask: Game required')));
+    expect(askUi.asked, contains(startsWith('ask: Game required')));
+    expect(launcher.started, isEmpty);
+  });
 }
 
 class _CloseTrackingJob implements JobObject {

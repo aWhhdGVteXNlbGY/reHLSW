@@ -17,6 +17,13 @@ games:
       match:
         - si_version: DOOM.*
         - gamename: baseDOOM-1   # dhewm3 servers
+    modes:
+      deathmatch: Deathmatch
+      tourney: Tourney
+      team dm: Team DM
+      last man: Last Man Standing
+      ctf: Capture the Flag
+      coop: Co-op
 
 join-templates:
   games:

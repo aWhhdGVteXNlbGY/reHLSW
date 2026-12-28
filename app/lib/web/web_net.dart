@@ -338,7 +338,14 @@ class WebNet extends ServerNet {
   }) async => const <ServerRecord>[];
 
   @override
-  ServerTracker? tracker(GameDef d, String host, int port, int qport, {void Function(LiveResult partial)? onPartial}) => null;
+  ServerTracker? tracker(
+    GameDef d,
+    String host,
+    int port,
+    int qport, {
+    void Function(LiveResult partial)? onPartial,
+    String carrierHint = '',
+  }) => null;
 
   @override
   void clearMasters() {

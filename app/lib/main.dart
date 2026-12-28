@@ -313,9 +313,13 @@ Future<void> _start(List<String> args, ErrorLog log) async {
   Future<void>? earlyQuit;
   Future<void> Function() quitClean = () => earlyQuit ??= () async {
     cancelPeriodicTimers();
+    model.setAppLifecycle(hidden: true, inactive: false, stateName: 'exit');
     model.stopAllRefreshes();
     await ShutdownHooks.runAll();
     env.store.saveNow();
+    if (DebugLog.enabled) {
+      DebugLog.log('app', 'exit uptimeMs=${appClock.elapsedMilliseconds}');
+    }
     debugLog?.close();
   }();
   var exiting = false;
@@ -419,6 +423,8 @@ Future<void> _start(List<String> args, ErrorLog log) async {
   quitClean = CleanExit(
     beforeStop: () async {
       cancelPeriodicTimers();
+      // Pause live trackers cleanly so active DetailsController sockets emit [live] stop before network teardown.
+      model.setAppLifecycle(hidden: true, inactive: false, stateName: 'exit');
       model.stopAllRefreshes();
       await ShutdownHooks.runAll();
     },
@@ -432,6 +438,9 @@ Future<void> _start(List<String> args, ErrorLog log) async {
     flushFiles: model.flushCache,
     saveNow: env.store.saveNow,
     releaseLock: () {
+      if (DebugLog.enabled) {
+        DebugLog.log('app', 'exit uptimeMs=${appClock.elapsedMilliseconds}');
+      }
       instance.release();
       debugLog?.close();
     },
@@ -766,7 +775,13 @@ Future<void> _start(List<String> args, ErrorLog log) async {
       () => Lang.load(langs, Lang.key),
     );
     unawaited(langs2.tickAsync());
-    periodicTimers.add(Timer.periodic(const Duration(milliseconds: 500), (_) => unawaited(langs2.tickAsync())));
+    periodicTimers.add(
+      Timer.periodic(const Duration(seconds: 4), (_) {
+        if (!model.isTrafficPaused) {
+          unawaited(langs2.tickAsync());
+        }
+      }),
+    );
     if (!check.on) {
       if (coreNet != null) {
         unawaited(

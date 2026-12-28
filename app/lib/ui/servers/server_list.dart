@@ -6,7 +6,7 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:rehlsw_core/rehlsw_core.dart'
-    show DebugLog, Q3Text, ServerRecord, TextSafe, detailMapName, formatWonBaseVersion, l4d1MapInfo, l4d2MapInfo, rehldsWonTooltip, rowDim;
+    show DebugLog, Q3Text, ServerRecord, TextSafe, detailMapName, formatWonBaseVersion, l4d1MapInfo, l4d2MapInfo, rehldsWonTooltip, rowDim, usesCaretColorCodes;
 
 import '../../core/geo_service.dart';
 import '../../core/host_caps.dart';
@@ -485,10 +485,11 @@ class ServerListController extends ChangeNotifier {
     final isHistory = model.tab == ServersTab.history;
     final needMode = !classic;
     final needMap = !classic || model.isL4d2Game || model.isHllGame || model.tab != ServersTab.internet;
-    final needGame = !classic || isHistory;
+    const needGame = true;
     final modeCap = (fitMax['Mode']! * scale).roundToDouble() - pad;
     final verCap = ((isHistory ? 160.0 : fitMax['Version']!) * scale).roundToDouble() - pad;
-    final gameCap = (fitMax['Game']! * scale).roundToDouble() - pad;
+    final classicGameMax = classic && !isHistory ? 136.0 : fitMax['Game']!;
+    final gameCap = (classicGameMax * scale).roundToDouble() - pad;
     final mapCap = (fitMax['Map']! * scale).roundToDouble() - pad;
 
     var modeW = _fitWide['Mode'] ?? 0.0;
@@ -581,7 +582,11 @@ class ServerListController extends ChangeNotifier {
     _fitWide['Game'] = gameW;
     _fitWide['Map'] = mapW;
     _fitWide['Players'] = playersW;
-    double cap(String k) => k == 'Version' && isHistory ? 160 : fitMax[k]!;
+    double cap(String k) {
+      if (k == 'Version' && isHistory) return 160;
+      if (k == 'Game' && classic && !isHistory) return 136;
+      return fitMax[k]!;
+    }
     final nextFit = <String, double>{
       for (final k in fitMax.keys)
         if (!classic || (_fitWide[k] ?? 0) > 0)
@@ -631,6 +636,13 @@ class ServerListController extends ChangeNotifier {
   };
 
   Map<String, double>? _widthCache;
+  bool _narrowViewport = false;
+
+  /// True when the current modern viewport is narrower than the un-shrunk columns plus trailing filler.
+  bool get narrowViewport {
+    _ensureWidthCache();
+    return _narrowViewport;
+  }
 
   double _baseWidth(String id) {
     final specW = _designWidths[id] ?? serverColumns.firstWhere((s) => s.id == id).width;
@@ -651,6 +663,7 @@ class ServerListController extends ChangeNotifier {
     final uiWidths = _currentUiWidths();
     final out = <String, double>{};
     if (classic) {
+      _narrowViewport = false;
       var others = 0.0;
       for (final c in _cols) {
         final id = c.id;
@@ -659,12 +672,12 @@ class ServerListController extends ChangeNotifier {
         }
         final kept = _drag?[id] ?? uiWidths[id];
         var w = kept ?? classicWidths[id] ?? _baseWidth(id);
-        // Allow Version (reHLDSWON labels and History Last connected) to expand cleanly past 79 px in all classic skins,
-        // and allow Game in non-0507 History as before. Short versions keep the 79 px classic baseline.
-        // Players grows for a queue ("32/32 (+5)").
-        if (kept == null && (id == 'Version' || id == 'Players' || (id == 'Map' && (_fit['Map'] ?? 0) > 0))) {
-          w = math.max(w, _fit[id] ?? 0);
-        } else if (kept == null && model.tab == ServersTab.history && id == 'Game') {
+        // Allow Version, Players (waiting queues), Map, and Game (capped at 136 px on classic Internet) to fit cleanly.
+        if (kept == null &&
+            (id == 'Version' ||
+                id == 'Players' ||
+                (id == 'Map' && (_fit['Map'] ?? 0) > 0) ||
+                (id == 'Game' && (_fit['Game'] ?? 0) > 0))) {
           w = math.max(w, _fit[id] ?? 0);
         }
         out[id] = w;
@@ -675,33 +688,65 @@ class ServerListController extends ChangeNotifier {
       return _widthCache = out;
     }
     final bases = <String, double>{};
-    var baseTotal = (78 * _zoom).roundToDouble();
+    var rawTotal = 0.0;
     var wSum = 0.0;
     for (final c in _cols) {
       final id = c.id;
       final b = _baseWidth(id);
       bases[id] = b;
-      baseTotal += b;
+      rawTotal += b;
       final gw = _growWeight[id];
       if (gw != null && (_drag?[id] ?? uiWidths[id]) == null) {
         wSum += gw;
       }
     }
-    final extra = _viewWidth - baseTotal;
-    for (final c in _cols) {
-      final id = c.id;
-      final base = bases[id]!;
-      final kept = _drag?[id] ?? uiWidths[id];
-      if (kept != null || _viewWidth <= 0) {
-        out[id] = base;
-      } else if (extra > 0) {
-        final weight = _growWeight[id];
-        out[id] = weight == null || wSum <= 0 ? base : (base + extra * (weight / wSum)).floorToDouble();
-      } else if (id == 'Servers') {
-        // narrow windows: Servers absorbs the deficit down to its readable floor; further overflow scrolls sideways
-        out[id] = math.max((160 * _textScale).roundToDouble(), base + extra).floorToDouble();
-      } else {
-        out[id] = base;
+    final trailPad = (78 * _zoom).roundToDouble();
+    final extra = _viewWidth - (rawTotal + trailPad);
+    _narrowViewport = _viewWidth > 0 && extra < 0;
+    if (extra >= 0 || _viewWidth <= 0) {
+      for (final c in _cols) {
+        final id = c.id;
+        final base = bases[id]!;
+        final kept = _drag?[id] ?? uiWidths[id];
+        if (kept != null || _viewWidth <= 0) {
+          out[id] = base;
+        } else {
+          final weight = _growWeight[id];
+          out[id] = weight == null || wSum <= 0 ? base : (base + extra * (weight / wSum)).floorToDouble();
+        }
+      }
+    } else {
+      // Narrow viewport: omit trailing filler and shrink flexible un-dragged Servers, Game, and Mode proportionally
+      // down to readable floors so Players stays visible at 1020 px.
+      final deficit = math.max(0.0, rawTotal - _viewWidth);
+      final floors = <String, double>{
+        'Servers': (160 * _textScale).roundToDouble(),
+        'Game': (96 * _textScale).roundToDouble(),
+        'Mode': (56 * _textScale).roundToDouble(),
+      };
+      final slack = <String, double>{};
+      var totalSlack = 0.0;
+      if (deficit > 0) {
+        for (final entry in floors.entries) {
+          final id = entry.key;
+          final base = bases[id];
+          if (base != null && (_drag?[id] ?? uiWidths[id]) == null && base > entry.value) {
+            final s = base - entry.value;
+            slack[id] = s;
+            totalSlack += s;
+          }
+        }
+      }
+      for (final c in _cols) {
+        final id = c.id;
+        final base = bases[id]!;
+        final s = slack[id];
+        if (s != null && totalSlack > 0) {
+          final cut = math.min(s, (deficit * (s / totalSlack)).ceilToDouble());
+          out[id] = math.max(floors[id]!, base - cut).floorToDouble();
+        } else {
+          out[id] = base;
+        }
       }
     }
     return _widthCache = out;
@@ -1329,7 +1374,7 @@ class ServerList extends StatelessWidget {
               final visible = box.maxWidth - (controller.laneOn ? lane : 0);
               // the columns share the room beside the vertical lane, else they always overflow by the lane
               controller.layout(visible, cols);
-              final content = controller.contentWidth(cols, controller.classic ? 0 : m.px(78));
+              final content = controller.contentWidth(cols, (controller.classic || controller.narrowViewport) ? 0 : m.px(78));
               final maxX = math.max(0.0, content - controller.viewWidth);
               controller.maxX = maxX;
               if (controller.scrollX > maxX) {
@@ -1969,6 +2014,7 @@ class _RowsState extends State<_Rows> {
   Widget _slot(
     ListRow e,
     int i,
+    Key slotKey,
     ListRow? sel,
     Map<String, double> widths,
     double viewWidth,
@@ -1996,10 +2042,10 @@ class _RowsState extends State<_Rows> {
       showLimits: showLimits,
     );
     if (!hasNum || numX - ctl.scrollX + numW <= 0) {
-      return row;
+      return KeyedSubtree(key: slotKey, child: row);
     }
     return Stack(
-      key: ValueKey<String>('slot:${e.key}'),
+      key: slotKey,
       clipBehavior: Clip.none,
       children: <Widget>[
         row,
@@ -2177,14 +2223,23 @@ class _RowsState extends State<_Rows> {
         final rowViewWidth = ctl.frozenView ?? math.max(0.0, box.maxWidth - lane);
         final overflowsX = ctl.scrollX > 0 || totalWidth > rowViewWidth;
         _syncLayoutEpoch(rowViewWidth, ctl.scrollX, colsKey, colors, metrics, text, listScale, ctl.model.tab, widths);
-        int? at(Offset p) {
+        int? at(Offset p, int rowCount) {
           // beside the foot (the Preview tab) no row is drawn: nothing to hit there
           if (widget.footHeight > 0 && p.dy >= box.maxHeight - widget.footHeight) {
             return null;
           }
           final i = ctl.firstRow + p.dy ~/ rowH;
-          return i >= 0 && i < ctl.rows.length ? i : null;
+          return i >= 0 && i < rowCount ? i : null;
         }
+        final showBusy = ctl.model.scanning &&
+            rows.isNotEmpty &&
+            ctl.firstRow + count >= rows.length &&
+            (ctl.model.tab != ServersTab.internet ||
+                ctl.model.internetList == null ||
+                ctl.model.internetList!.listed == 0 ||
+                ctl.model.internetList!.asked < ctl.model.internetList!.listed ||
+                rows.any((r) => r.pending));
+        final seenSlots = Set<ListRow>.identity();
 
         return Focus(
           focusNode: _focus,
@@ -2222,8 +2277,9 @@ class _RowsState extends State<_Rows> {
             },
             child: MouseRegion(
               onHover: (e) {
-                final i = at(e.localPosition);
-                final next = i == null ? null : ctl.rows[i];
+                final curRows = ctl.rows;
+                final i = at(e.localPosition, curRows.length);
+                final next = i == null ? null : curRows[i];
                 if (!identical(_hoverRow.value, next)) {
                   _hoverRow.value = next;
                 }
@@ -2245,15 +2301,16 @@ class _RowsState extends State<_Rows> {
                       behavior: HitTestBehavior.opaque,
                       onPointerDown: (d) {
                         _focus.requestFocus();
-                        final i = at(d.localPosition);
+                        final curRows = ctl.rows;
+                        final i = at(d.localPosition, curRows.length);
                         if (d.buttons == kSecondaryMouseButton) {
                           if (i != null) {
                             // L31: a right click inside the selection keeps it; outside it selects that row alone
-                            if (!ctl.model.isSelected(rows[i])) {
-                              ctl.model.select(rows[i]);
+                            if (!ctl.model.isSelected(curRows[i])) {
+                              ctl.model.select(curRows[i]);
                               ctl.rememberAnchor();
                             }
-                            widget.actions.onMenu?.call(rows[i], d.position);
+                            widget.actions.onMenu?.call(curRows[i], d.position);
                           } else {
                             widget.actions.onEmptyMenu?.call(d.position);
                           }
@@ -2267,16 +2324,16 @@ class _RowsState extends State<_Rows> {
                         if (i != null && (keys.isShiftPressed || togglePressed)) {
                           // L31: Shift+click a range from the anchor, Ctrl/Cmd+click one row in or out
                           if (keys.isShiftPressed) {
-                            ctl.model.selectRange(rows[i]);
+                            ctl.model.selectRange(curRows[i]);
                           } else {
-                            ctl.model.toggleSelect(rows[i]);
+                            ctl.model.toggleSelect(curRows[i]);
                           }
                           ctl.rememberAnchor();
                           _lastRowKey = null;
                           _lastDown = null;
                           return;
                         }
-                        final row = i == null ? null : rows[i];
+                        final row = i == null ? null : curRows[i];
                         final touchScroll = d.kind == PointerDeviceKind.touch && (widget.compactTablet || ctl.model.tab != ServersTab.lists);
                         if (touchScroll) {
                           if (_touchPointer != null) {
@@ -2307,7 +2364,7 @@ class _RowsState extends State<_Rows> {
                         }
                         // 05 L15b: a Lists row may be dragged into the list's own order
                         if (i != null && ctl.model.tab == ServersTab.lists) {
-                          _dragFrom = rows[i].key;
+                          _dragFrom = curRows[i].key;
                           _dragDownY = d.localPosition.dy;
                           _dragging = false;
                         }
@@ -2408,58 +2465,62 @@ class _RowsState extends State<_Rows> {
                           alignment: Alignment.topLeft,
                           maxWidth: double.infinity,
                           maxHeight: double.infinity,
-                          child: Column(
-                            mainAxisSize: MainAxisSize.min,
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: <Widget>[
-                              for (var i = 0; i < count; i++)
-                                _slot(
-                                  rows[ctl.firstRow + i],
-                                  ctl.firstRow + i,
-                                  sel,
-                                  widths,
-                                  rowViewWidth,
-                                  overflowsX,
-                                  rowH,
-                                  hasNum,
-                                  numX,
-                                  numW,
-                                  showCountry: showCountry,
-                                  showAntiCheat: showAntiCheat,
-                                  showAddons: showAddons,
-                                  showLimits: showLimits,
-                                ),
-                              // while servers are actively being probed, "..." under the last row, starting where the names do
-                              if (ctl.model.scanning &&
-                                  rows.isNotEmpty &&
-                                  ctl.firstRow + count >= rows.length &&
-                                  (ctl.model.tab != ServersTab.internet ||
-                                      ctl.model.internetList == null ||
-                                      ctl.model.internetList!.listed == 0 ||
-                                      ctl.model.internetList!.asked < ctl.model.internetList!.listed ||
-                                      rows.any((r) => r.pending)))
-                                SizedBox(
-                                  key: const ValueKey<String>('rows:busy'),
-                                  width: math.max(0.0, box.maxWidth - lane),
-                                  height: rowH,
-                                  child: ClipRect(
-                                    child: Stack(
-                                      children: <Widget>[
-                                        Positioned(
-                                          left: _ServerRow.nameX(context, widget.cols, widths) - ctl.scrollX,
-                                          top: 0,
-                                          bottom: 0,
-                                          child: Align(
-                                            alignment: Alignment.centerLeft,
-                                            child: BusyText('', style: RehlswTheme.textOf(context).list.copyWith(color: RehlswTheme.of(context).textMuted)),
+                          child: (count == 0 && !showBusy)
+                              ? const SizedBox.shrink()
+                              : Column(
+                                  key: ValueKey<(ServersTab, String)>((ctl.model.tab, ctl.model.game)),
+                                  mainAxisSize: MainAxisSize.min,
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: <Widget>[
+                                    for (var i = 0; i < count; i++)
+                                      () {
+                                        final idx = ctl.firstRow + i;
+                                        final e = rows[idx];
+                                        final Key slotKey = seenSlots.add(e)
+                                            ? ObjectKey(e)
+                                            : ValueKey<String>('slot-dup:$idx');
+                                        return _slot(
+                                          e,
+                                          idx,
+                                          slotKey,
+                                          sel,
+                                          widths,
+                                          rowViewWidth,
+                                          overflowsX,
+                                          rowH,
+                                          hasNum,
+                                          numX,
+                                          numW,
+                                          showCountry: showCountry,
+                                          showAntiCheat: showAntiCheat,
+                                          showAddons: showAddons,
+                                          showLimits: showLimits,
+                                        );
+                                      }(),
+                                    // while servers are actively being probed, "..." under the last row, starting where the names do
+                                    if (showBusy)
+                                      SizedBox(
+                                        key: const ValueKey<String>('rows:busy'),
+                                        width: math.max(0.0, box.maxWidth - lane),
+                                        height: rowH,
+                                        child: ClipRect(
+                                          child: Stack(
+                                            children: <Widget>[
+                                              Positioned(
+                                                left: _ServerRow.nameX(context, widget.cols, widths) - ctl.scrollX,
+                                                top: 0,
+                                                bottom: 0,
+                                                child: Align(
+                                                  alignment: Alignment.centerLeft,
+                                                  child: BusyText('', style: RehlswTheme.textOf(context).list.copyWith(color: RehlswTheme.of(context).textMuted)),
+                                                ),
+                                              ),
+                                            ],
                                           ),
                                         ),
-                                      ],
-                                    ),
-                                  ),
+                                      ),
+                                  ],
                                 ),
-                            ],
-                          ),
                         ),
                       ),
                     ),
@@ -2628,6 +2689,7 @@ class _ServerRow extends StatelessWidget {
     final ping = shown > 0 ? shown : null;
     final pingColor = ping == null ? c.offline : (ping < 60 ? c.pingGood : (ping <= 120 ? c.pingMedium : c.pingBad));
     final pw = widths['Players'] ?? 0;
+    final caretCodes = usesCaretColorCodes(model.catalog.byName(f.game));
     Widget content(ColumnSpec col) => switch (col.id) {
       // drawn on top by _RowNumber: a row that only moves keeps this widget (05 L0c)
       '#' => const SizedBox(),
@@ -2663,6 +2725,7 @@ class _ServerRow extends StatelessWidget {
                   white: kitClassic && !dimRow ? (c.role('text/white') ?? c.onAccent) : null,
                   tidy: true,
                   ellipsis: true,
+                  caretCodes: caretCodes,
                 ),
               ),
             ),
@@ -2967,6 +3030,7 @@ class ServerName extends StatelessWidget {
     this.wrap = false,
     this.tidy = false,
     this.ellipsis = false,
+    this.caretCodes = true,
   });
 
   /// One line ending in "..." when long (the band title, 06 S0).
@@ -2974,6 +3038,9 @@ class ServerName extends StatelessWidget {
 
   /// List form: padding trimmed, blank runs collapsed (the details keep the full name).
   final bool tidy;
+
+  /// Parse Quake-style caret color codes (`^1`..`^7`, `^xRGB`); false preserves literal `^` characters.
+  final bool caretCodes;
 
   final String raw;
   final TextStyle style;
@@ -2984,7 +3051,7 @@ class ServerName extends StatelessWidget {
   final Color? white;
   final bool wrap;
 
-  static final Map<(String, bool, bool), List<(String, String?)>> _runCache = <(String, bool, bool), List<(String, String?)>>{};
+  static final Map<(String, bool, bool, bool), List<(String, String?)>> _runCache = <(String, bool, bool, bool), List<(String, String?)>>{};
   static const int _runCacheMax = 4096;
 
   static bool _isCleanPlain(String s) {
@@ -3007,15 +3074,15 @@ class ServerName extends StatelessWidget {
     return !prevBlank;
   }
 
-  static List<(String, String?)> _cachedRuns(String raw, {required bool keepWhite, required bool tidy}) {
-    final key = (raw, keepWhite, tidy);
+  static List<(String, String?)> _cachedRuns(String raw, {required bool keepWhite, required bool tidy, required bool caretCodes}) {
+    final key = (raw, keepWhite, tidy, caretCodes);
     final hit = _runCache[key];
     if (hit != null) {
       return hit;
     }
     final safe = TextSafe.stripControls(raw);
     final List<(String, String?)> res;
-    if (!safe.contains('^')) {
+    if (!caretCodes || !safe.contains('^')) {
       if (safe.isEmpty) {
         res = const <(String, String?)>[];
       } else if (!tidy || _isCleanPlain(safe)) {
@@ -3035,7 +3102,7 @@ class ServerName extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final runs = _cachedRuns(raw, keepWhite: white != null, tidy: tidy);
+    final runs = _cachedRuns(raw, keepWhite: white != null, tidy: tidy, caretCodes: caretCodes);
     final pixel = PixelFont.isPixel(style);
     final st = pixel ? PixelFont.resolve(style) : style;
     final overflow = ellipsis ? TextOverflow.ellipsis : TextOverflow.clip;
@@ -3135,11 +3202,12 @@ String listVersionFor(ServerRecord f) {
     final stripped = listVersion(v).replaceAll(_listVersionRehldsWonRx, '').trim();
     clean = listVersion(stripped);
   }
+  final display = (clean == 'P0' || clean == '(P0)') ? '' : clean;
   final rw = f.rehldsWon;
   if (rw != null && rw.isCrossplay) {
-    return clean.isNotEmpty && clean != 'P0' ? '$clean (WON/Steam)' : 'WON/Steam';
+    return display.isNotEmpty ? '$display (WON/Steam)' : 'WON/Steam';
   }
-  return clean;
+  return display;
 }
 
 /// Mode cell text: suppresses redundant `sv_won_gamedesc` strings that only repeat `sv_won_baseversion`.
@@ -3191,6 +3259,10 @@ List<(String, String?)> nameRuns(String name, {bool keepWhite = false}) {
       // [keepWhite]: code 7 stays a run of its own (classic looks draw it white, the old app did); ^xRGB the default
       code = (n > 2 || c == '0' || (c == '7' && !keepWhite)) ? null : c;
       i += n;
+      continue;
+    }
+    if (i == raw.length - 1 && raw.length > 1 && raw.codeUnitAt(i) == 0x5E && raw.codeUnitAt(i - 1) != 0x5E) {
+      i++;
       continue;
     }
     buf.write(ch);

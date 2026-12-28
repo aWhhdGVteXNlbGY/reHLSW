@@ -458,8 +458,10 @@ bool zipCopyStored(ByteSource src, ZipEntry e, LibFsWriter w) {
   return true;
 }
 
-/// The size an item takes, read from the central directory at the end of the zip by two range parts; null = not readable.
+/// The size an item takes, read from the central directory at the end of the zip by two range parts.
+/// Returns null immediately for non-ZIP archives or when the range cannot be read.
 Future<int?> diskSizeOf(Downloader d, ClientItem it, ReleaseAsset a, {bool allowPrograms = false, bool allowLibraries = false}) async {
+  if (!a.name.toLowerCase().endsWith('.zip')) return null;
   final tailLen = a.size < 70000 ? a.size : 70000;
   if (tailLen < 22) return null;
   final tail = await d.range(a.url, a.size - tailLen, a.size - 1);

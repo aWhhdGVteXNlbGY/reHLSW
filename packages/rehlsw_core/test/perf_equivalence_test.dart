@@ -36,6 +36,7 @@ String refStrip(String t) {
       i++;
       continue;
     }
+    if (t[i] == '^' && i == t.length - 1 && t.length > 1 && t[i - 1] != '^') continue;
     sb.write(t[i]);
   }
   return sb.toString();
@@ -222,7 +223,7 @@ void main() {
         if (nm.isNotEmpty) (groups['$h|$nm'] ??= []).add(i);
         if (it.goldSrc && it.max > fakeGoldSrcSlots && !tv.hasMatch(it.name)) over32[h] = (over32[h] ?? 0) + 1;
         final c = perIp[h] ?? (0, 0);
-        final human = it.players - it.bots;
+        final human = it.humanPlayers;
         perIp[h] = (c.$1 + 1, c.$2 + (human < 0 ? 0 : human));
       }
       final isFarmHost = <String, bool>{};
@@ -244,9 +245,9 @@ void main() {
         if (dummy.hasMatch(it.name)) {
           res[i] = 'calls itself a dummy server';
         } else if (isFarm && n > fakeFarmSize) {
-          res[i] = 'farm: $n servers on one address';
+          res[i] = 'farm (sample: test): $n servers on one address';
         } else if (isFarm && n > fakeBusySize && players >= fakeBusyAverage * n) {
-          res[i] = 'farm: $n servers with $players players on one address';
+          res[i] = 'farm (sample: test): $n servers with $players players on one address';
         } else if (it.goldSrc &&
             (it.players > fakeGoldSrcSlots ||
                 (it.max > fakeGoldSrcSlots &&

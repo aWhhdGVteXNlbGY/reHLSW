@@ -89,7 +89,7 @@ void main() {
 
   // 04 F1a meets 10a: a farm-size address whose first rows came on an early page
   group('farm-size addresses with early asks', () {
-    final hl = cat.byKey('halflife_steam')!;
+    final hl = cat.byKey('halflife_steam')!.copyWith(onlineSource: 'valve:gamedir=cstrike;valve:gamedir=valve');
     Map<String, Object?> gold(String addr, String name, String dir, int app) =>
         {'addr': addr, 'gameport': int.parse(addr.split(':')[1]), 'name': name, 'map': 'de_dust2', 'gamedir': dir, 'appid': app, 'players': 0, 'max_players': 32};
     List<int> goldInfo(String name, String dir, int app) => [

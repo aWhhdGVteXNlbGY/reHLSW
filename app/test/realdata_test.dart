@@ -32,7 +32,8 @@ void main() {
     final m = model(net: realNet());
     m.chooseGame(q3);
     await t.runAsync(() => Future<void>.delayed(Duration.zero));
-    await pumpApp(t, m);
+    // The test font is wider than the real font: a wider window gives fitted columns room above the narrow-viewport shrink path.
+    await pumpApp(t, m, size: const Size(1700, 744));
     final mode = t.getSize(find.byKey(const ValueKey<String>('header:Mode'))).width;
     final tp = TextPainter(text: TextSpan(text: 'Capture the Flag', style: DefaultTextStyle.of(t.element(find.byType(ServerList))).style), textDirection: TextDirection.ltr)..layout();
     expect(mode, greaterThanOrEqualTo(tp.width < 150 ? tp.width : 150));

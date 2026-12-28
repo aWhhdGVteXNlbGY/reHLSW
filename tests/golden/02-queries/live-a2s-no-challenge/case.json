@@ -48,6 +48,7 @@
           "gameport": "41040",
           "name": "Old HLDS",
           "proto": "48",
+          "secure": "0",
           "vac": "0",
           "version": "1.1.2.7/Stdio"
         },

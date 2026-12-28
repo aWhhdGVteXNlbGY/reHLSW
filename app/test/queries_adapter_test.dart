@@ -23,6 +23,7 @@ class _NullTrackerNet extends FakeNet {
     int port,
     int qport, {
     void Function(LiveResult partial)? onPartial,
+    String carrierHint = '',
   }) => null;
 }
 
@@ -119,7 +120,7 @@ Uint8List _a2sPlayersPkt(List<(String, int, double)> players) {
 }
 
 void main() {
-  test('ChallengeReusingServerNet.tracker uses resolved Doom carrier GameDef from inner.tracker', () {
+  test('CoreNet.tracker and ChallengeReusingServerNet.tracker route Doom carriers via carrierHint and scan records', () {
     final clock = FakeClock();
     final net = FakeNetwork(clock);
     final env = QueryEnv(net: net, clock: clock, catalog: catalog);
@@ -130,6 +131,18 @@ void main() {
     final tracker = wrapped.tracker(doom, '198.51.100.40', 10666, 10666);
     expect(tracker, isNotNull);
     expect(doomCarriers, contains(tracker!.d.key), reason: 'must track using resolved carrier, not meta doom entry');
+
+    final zanTracker = wrapped.tracker(doom, '148.72.141.8', 10671, 10671, carrierHint: 'zandronum');
+    expect(zanTracker, isNotNull);
+    expect(zanTracker!.d.key, 'zandronum');
+    expect(coreNet.carrierOf('148.72.141.8', 10671), 'zandronum');
+    // Subsequent call without carrierHint remembers the recorded carrier.
+    expect(wrapped.tracker(doom, '148.72.141.8', 10671, 10671)!.d.key, 'zandronum');
+
+    final odaTracker = wrapped.tracker(doom, '198.51.100.45', 10666, 10666, carrierHint: 'odamex');
+    expect(odaTracker, isNotNull);
+    expect(odaTracker!.d.key, 'odamex');
+    expect(coreNet.carrierOf('198.51.100.45', 10666), 'odamex');
   });
 
   test('ChallengeReusingServerNet.tracker returns null when inner.tracker returns null', () {
@@ -283,7 +296,7 @@ void main() {
     });
   });
 
-  test('PausableServerTracker preserves original domain hostname for HTTPS fallback (Luanti) and backs off 2000 ms on 1st miss', () async {
+  test('PausableServerTracker enforces >= 10 s poll floor for HTTPS-only live games and keeps 1 s tick-1 miss retry', () async {
     final clock = FakeClock();
     final net = _CountingUdpNetwork(clock);
     net.names['play.example.org'] = '198.51.100.77';
@@ -299,26 +312,71 @@ void main() {
     final queries = Queries(env);
     final luanti = catalog.byKey('luanti')!;
     final got = <LiveResult>[];
+    final tickTimes = <int>[];
     final tracker = PausableServerTracker(
       queries,
       luanti,
       'play.example.org',
       30000,
       onAnswer: (res, ok) {
-        if (ok) got.add(res);
+        if (ok) {
+          got.add(res);
+          tickTimes.add(clock.nowMs());
+        }
       },
     );
 
     await clock.run(() async {
       await tracker.start();
-      await clock.delay(500);
+      await clock.delay(25000);
       tracker.stop();
     });
-    expect(got, isNotEmpty);
+    expect(got.length, greaterThanOrEqualTo(2));
     expect(got.first.info!.name, 'Domain Luanti');
     expect(net.udpBinds, 0, reason: 'non-UDP HTTPS tracker must not bind UDP sockets');
+    expect(tickTimes[1] - tickTimes[0], greaterThanOrEqualTo(10000), reason: 'HTTPS-only live tracker must poll at >= 10 s');
 
-    // Separate check: 1st silent miss backs off to 2000 ms instead of 1000 ms.
+    // OpenRA and Soldat also enforce the 10 s HTTPS poll floor.
+    for (final (key, url, body, host, port) in const <(String, String, String, String, int)>[
+      (
+        'openra_ra',
+        'https://master.openra.net/games?type=json',
+        '[{"name":"OpenRA RA","address":"71.187.161.39:1234","mods":"ra@release-20250330","map":"abc12345","state":1,"players":2,"maxplayers":8,"bots":0,"spectators":0,"protected":false}]',
+        '71.187.161.39',
+        1234,
+      ),
+      (
+        'soldat',
+        'https://api.soldat.pl/v0/servers',
+        '{"Servers":[{"IP":"45.76.84.88","Port":23077,"Name":"Soldat CTF","NumPlayers":4,"MaxPlayers":12,"NumBots":0,"CurrentMap":"ctf_Ash","GameStyle":"CTF","Version":"1.7.1","Private":false}]}',
+        '45.76.84.88',
+        23077,
+      ),
+    ]) {
+      final c = FakeClock();
+      final fn = _CountingUdpNetwork(c);
+      fn.web[url] = (_, _) => HttpAnswer(200, Uint8List.fromList(utf8.encode(body)));
+      final e = QueryEnv(net: fn, clock: c, catalog: catalog);
+      final times = <int>[];
+      final tr = PausableServerTracker(
+        Queries(e),
+        catalog.byKey(key)!,
+        host,
+        port,
+        onAnswer: (_, ok) {
+          if (ok) times.add(c.nowMs());
+        },
+      );
+      await c.run(() async {
+        await tr.start();
+        await c.delay(25000);
+        tr.stop();
+      });
+      expect(times.length, greaterThanOrEqualTo(2), reason: key);
+      expect(times[1] - times[0], greaterThanOrEqualTo(10000), reason: '$key poll floor >= 10 s');
+    }
+
+    // Separate check: 1st silent miss waits 1000 ms (matching trackWaitMs(1)) for faster tick-1 recovery.
     final clock2 = FakeClock();
     final net2 = _CountingUdpNetwork(clock2);
     final env2 = QueryEnv(net: net2, clock: clock2, catalog: catalog);
@@ -339,8 +397,9 @@ void main() {
       silentTracker.stop();
     });
     expect(missTimes.length, greaterThanOrEqualTo(2));
-    // Gap between 1st miss and 2nd miss includes 2000 ms backoff + probe timeout.
+    // Gap between 1st miss and 2nd miss is 1000 ms retry wait + 1800 ms q2 timeout (~2800 ms, < 3500 ms).
     final firstMissGap = missTimes[1] - missTimes[0];
-    expect(firstMissGap, greaterThanOrEqualTo(2000));
+    expect(firstMissGap, greaterThanOrEqualTo(2500));
+    expect(firstMissGap, lessThan(3500));
   });
 }

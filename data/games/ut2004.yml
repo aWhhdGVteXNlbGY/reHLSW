@@ -10,6 +10,28 @@ games:
     masters: ut2k4
     join:
       args: <ADDRPORT>
+    modes:
+      xDeathMatch: Deathmatch
+      xTeamGame: Team Deathmatch
+      xCTFGame: Capture the Flag
+      xDoubleDom: Double Domination
+      xBombingRun: Bombing Run
+      xVehicleCTFGame: Vehicle CTF
+      ONSOnslaughtGame: Onslaught
+      ASGameInfo: Assault
+      Invasion: Invasion
+      xMutantGame: Mutant
+      xLastManStandingGame: Last Man Standing
+      TeamArenaMaster: Team Arena Master
+      TDM_Game_3SPN: Team Arena Master
+      Freon: Freon
+      FreezeTagGame: Freeze Tag
+      InstagibCTF: Instagib CTF
+      DuelGame: Duel
+      DB_DeathBall: Death Ball
+      CB_Game: Car Ball
+      SF_TeamGame: StrikeForce Team Game
+      TO2_ObjectiveGame: Objective
 
 join-templates:
   games:

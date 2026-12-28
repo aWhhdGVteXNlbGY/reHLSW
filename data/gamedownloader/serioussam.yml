@@ -40,16 +40,16 @@ extras:
   - name: 'Serious Sam Classic: The Second Encounter on Steam'
     manual: yes
     page: https://store.steampowered.com/app/41060/
-    group: Game data
+    group: Store
   - name: 'Serious Sam Classic: The Second Encounter on GOG'
     manual: yes
     page: https://www.gog.com/en/game/serious_sam_the_second_encounter
-    group: Game data
+    group: Store
   - name: 'Serious Sam Classic: The First Encounter on Steam'
     manual: yes
     page: https://store.steampowered.com/app/41050/
-    group: Game data
+    group: Store
   - name: 'Serious Sam Classic: The First Encounter on GOG'
     manual: yes
     page: https://www.gog.com/en/game/serious_sam_the_first_encounter
-    group: Game data
+    group: Store

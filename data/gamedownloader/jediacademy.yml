@@ -47,8 +47,8 @@ extras:
   - name: 'Jedi Knight: Jedi Academy on Steam'
     manual: yes
     page: https://store.steampowered.com/app/6020/
-    group: Game data
+    group: Store
   - name: 'Jedi Knight: Jedi Academy on GOG'
     manual: yes
     page: https://www.gog.com/en/game/star_wars_jedi_knight_jedi_academy
-    group: Game data
+    group: Store

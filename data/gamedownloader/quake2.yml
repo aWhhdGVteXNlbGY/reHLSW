@@ -115,8 +115,8 @@ extras:
   - name: Quake II on Steam
     manual: yes
     page: https://store.steampowered.com/app/2320/Quake_II/
-    group: Game data
+    group: Store
   - name: Quake II on GOG
     manual: yes
     page: https://www.gog.com/en/game/quake_ii_quad_damage
-    group: Game data
+    group: Store

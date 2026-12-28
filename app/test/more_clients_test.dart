@@ -75,10 +75,10 @@ void main() {
     // 08 G25b: the one patch data row of this client, ticked (CNQ3 does not start without pak1 to pak8);
     // G24b, G24e: CPMA, its maps and DeFRaG are options, never ticked at the start
     expect([for (final i in plan.ticked) plan.extras[i].name], ['Patch data pak1 to pak8 (id Software)']);
-    expect(plan.extras.map((e) => e.name), ['CPMA 1.53', 'CPMA maps', 'Patch data pak1 to pak8 (id Software)', 'Quake III Arena on Steam', 'Quake III Arena on GOG', 'DeFRaG 1.91.31']);
+    expect(plan.extras.map((e) => e.name), ['CPMA 1.53', 'CPMA maps', 'Patch data pak1 to pak8 (id Software)', 'DeFRaG 1.91.31', 'Quake III Arena on Steam', 'Quake III Arena on GOG']);
     for (final c in [0, 1, 3]) {
       final other = InstallPlan(catalog.byKey('quake3')!, q3, client: c);
-      expect(other.extras.map((e) => e.name), ['Patch data pak1 to pak8 (id Software)', 'Quake III Arena on Steam', 'Quake III Arena on GOG', 'DeFRaG 1.91.31'], reason: other.manifest.name);
+      expect(other.extras.map((e) => e.name), ['Patch data pak1 to pak8 (id Software)', 'DeFRaG 1.91.31', 'Quake III Arena on Steam', 'Quake III Arena on GOG'], reason: other.manifest.name);
       expect(other.ticked, {0}, reason: other.manifest.name);
     }
     // the first client stays the preselected one
@@ -250,7 +250,7 @@ void main() {
     final plan = InstallPlan(catalog.byKey('quake3')!, q3, client: q3.indexWhere((m) => m.name == 'oDFe'));
     expect(plan.manifest.about, 'Engine of the DeFRaG community. Needs pak0 to pak8 in baseq3, see the patch data');
     expect(plan.folder, 'Quake3Arena');
-    expect(plan.extras.map((e) => e.name), ['Patch data pak1 to pak8 (id Software)', 'Quake III Arena on Steam', 'Quake III Arena on GOG', 'DeFRaG 1.91.31']);
+    expect(plan.extras.map((e) => e.name), ['Patch data pak1 to pak8 (id Software)', 'DeFRaG 1.91.31', 'Quake III Arena on Steam', 'Quake III Arena on GOG']);
     expect([for (final i in plan.ticked) plan.extras[i].name], ['Patch data pak1 to pak8 (id Software)']);
     expect(plan.manifest.client!.manual, isFalse);
     expect(plan.manifest.client!.rolling, isTrue);

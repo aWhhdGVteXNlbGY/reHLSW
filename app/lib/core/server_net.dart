@@ -70,7 +70,14 @@ abstract class ServerNet {
   Future<LiveResult> live(GameDef d, String host, int port, int qport);
 
   /// The details band's tracking of one server (06 S13); null: this network has none (the band ticks instead).
-  ServerTracker? tracker(GameDef d, String host, int port, int qport, {void Function(LiveResult partial)? onPartial});
+  ServerTracker? tracker(
+    GameDef d,
+    String host,
+    int port,
+    int qport, {
+    void Function(LiveResult partial)? onPartial,
+    String carrierHint = '',
+  });
 
   /// Refresh all: clears cached master answers so the next scan fetches a fresh list.
   void clearMasters();

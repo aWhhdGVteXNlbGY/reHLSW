@@ -668,10 +668,10 @@ class _ServersWindowState extends State<ServersWindow> with WidgetsBindingObserv
   Timer? _showTimer;
   void Function(List<FileProblem>)? _problemsHook;
 
-  /// The window the hooks of [PerfProbe], [WindowViews] and the Rcon band lead into: the one built last.
+  /// The window the hooks of [PerfProbe] and [WindowViews] lead into: the one built last.
   static _ServersWindowState? _hooksOf;
 
-  /// The hooks go with their window; those of a later window stay.
+  /// The hooks go with their window, those of a later window stay.
   void _clearHooks() {
     if (!identical(_hooksOf, this)) {
       return;
@@ -679,7 +679,6 @@ class _ServersWindowState extends State<ServersWindow> with WidgetsBindingObserv
     _hooksOf = null;
     PerfProbe.openOptions = null;
     PerfProbe.openGames = null;
-    rconJoinRowHook = null;
     WindowViews.instance
       ..connect = null
       ..connectOther = null
@@ -2740,7 +2739,7 @@ class _ServersWindowState extends State<ServersWindow> with WidgetsBindingObserv
           Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: <Widget>[
-            const TitleBar(title: 'reHLSW', version: appVersion),
+            TitleBar(title: (kIsWeb || widget.webLite) ? 'reHLSW Web' : 'reHLSW', version: appVersion),
             // 05 L0: the names show where they fit
             LayoutBuilder(
               builder: (context, box) => ServersToolbar(

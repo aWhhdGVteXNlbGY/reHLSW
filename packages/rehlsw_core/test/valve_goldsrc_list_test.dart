@@ -186,20 +186,27 @@ void main() {
     expect(listKeeps(catalog, catalog.byKey('halflife2dm')!, f.copyWith(folder: 'hl2mp')), isFalse, reason: 'a game without folders keeps its own app only');
   });
 
-  test('valve:goldsrc asks Opposing Force and the whole list of the community masters (03 rule 9)', () {
+  test('halflife_steam uses app 70 and valve:goldsrc omits standalone Valve folders (03 rule 9)', () {
+    expect(hl.onlineSource, 'valve:gamedir=valve;valve:appid=70');
+    expect(apiFiltersOf(hl, hl.onlineSource), [r'\appid\70']);
     final fl = valveFilters('valve:goldsrc');
-    expect(fl.first, r'\gamedir\cstrike');
-    expect(fl, containsAll([r'\gamedir\gearbox', r'\gamedir\svencoop', r'\gamedir\ns', '']));
+    expect(fl.first, r'\gamedir\valve');
+    expect(fl, containsAll([r'\gamedir\valve', r'\gamedir\ns', r'\gamedir\svencoop', '']));
+    expect(fl, isNot(contains(r'\gamedir\cstrike')));
+    expect(fl, isNot(contains(r'\gamedir\czero')));
+    expect(fl, isNot(contains(r'\gamedir\dod')));
+    expect(fl, isNot(contains(r'\gamedir\tfc')));
+    expect(fl, isNot(contains(r'\gamedir\gearbox')));
     expect(fl.last, '', reason: 'the whole list last: it adds the mods no folder names');
   });
 
   test('the Web API asks every Half-Life mod by app 70, each filter once (03 rule 9)', () {
     final api = apiFilters(valveFilters('valve:goldsrc'));
-    expect(api.where((x) => x == r'\appid\70').length, 1);
+    expect(api, [r'\appid\70']);
     expect(api, isNot(contains(r'\gamedir\ns')), reason: 'the Web API lists nothing for a folder without its app');
     expect(api, isNot(contains('')), reason: 'an empty filter would ask every Steam server');
     expect(api.where((x) => x.contains('225840')), isEmpty, reason: 'Sven Co-op 5 is its own game; the old mod runs on app 70');
-    expect(api, contains(r'\appid\50\gamedir\gearbox'));
+    expect(apiFilter(r'\gamedir\gearbox'), r'\appid\50\gamedir\gearbox');
     expect(apiFilters([r'\appid\440']), [r'\appid\440']);
   });
 }

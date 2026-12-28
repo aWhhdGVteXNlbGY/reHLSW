@@ -117,6 +117,24 @@ void main() {
       expect(farmVerdict(same(8, name: (i) => 'GameHost$i Server'), const {}), '');
     });
 
+    test('1/1 or 2/2 again rename replies do not condemn a host (requires >= farmSampleAnswers)', () {
+      final twoAsked = [
+        const FarmLook(listName: 'Old 0', answered: true, name: 'New A', players: 12, max: 32, again: 'Third A'),
+        const FarmLook(listName: 'Old 1', answered: true, name: 'New B', players: 12, max: 32, again: 'Third B'),
+        const FarmLook(listName: 'Old 2', answered: true, name: 'New C', players: 12, max: 32),
+        const FarmLook(listName: 'Old 3', answered: true, name: 'New D', players: 12, max: 32),
+      ];
+      expect(farmVerdict(twoAsked, const {}), '');
+
+      final threeAsked = [
+        const FarmLook(listName: 'Old 0', answered: true, name: 'New A', players: 12, max: 32, again: 'Third A'),
+        const FarmLook(listName: 'Old 1', answered: true, name: 'New B', players: 12, max: 32, again: 'Third B'),
+        const FarmLook(listName: 'Old 2', answered: true, name: 'New C', players: 12, max: 32, again: 'Third C'),
+        const FarmLook(listName: 'Old 3', answered: true, name: 'New D', players: 12, max: 32),
+      ];
+      expect(farmVerdict(threeAsked, const {}), 'sample: names change at every query');
+    });
+
     test('randomToken on listName catches F6 farms even when live UDP reply uses a non-random name', () {
       final tokens = [
         'aB3dE6gH9jK2mN5p',
@@ -151,7 +169,7 @@ void main() {
       final items = _host('203.0.113.51', 61);
       expect(judgeFakes(items, farms: FarmNotes()..set('203.0.113.51', '')).whereType<String>(), isEmpty);
       expect(judgeFakes(items, farms: FarmNotes()..set('203.0.113.51', 'sample: copies of servers on other addresses')).toSet(),
-          {'farm: 61 servers on one address'});
+          {'farm (sample: copies of servers on other addresses): 61 servers on one address'});
     });
 
     test('answered rows judge their own address without a packet: own names stay, copies of servers elsewhere go', () {
@@ -162,7 +180,7 @@ void main() {
         for (var i = 0; i < 10; i++) FakeItem('198.51.100.${i + 1}', 27015, 'Real $i', 3, 32, 0, false, false, answered: true),
       ];
       final why = judgeFakes(copies);
-      expect(why.take(61).toSet(), {'farm: 61 servers on one address'});
+      expect(why.take(61).toSet(), {'farm (sample: copies of servers on other addresses): 61 servers on one address'});
       expect(why.skip(61).whereType<String>(), isEmpty, reason: 'the originals stay');
     });
 
@@ -214,12 +232,15 @@ void main() {
     expect(notes.of('203.0.113.10', gameKey: 'counterstrike16'), isNull);
     expect(notes.length, 0);
 
-    // Clean verdict on CS 1.6 stays isolated from CS2.
+    // Clean verdict on CS 1.6 stays isolated from CS2 and unscoped entries never leak into scoped lookups.
     notes.set('203.0.113.10', '', gameKey: 'counterstrike16');
     notes.set('203.0.113.10', 'sample: copies of servers on other addresses', gameKey: 'counterstrike2');
+    notes.set('203.0.113.11', 'sample: copies of servers on other addresses');
     expect(notes.of('203.0.113.10', gameKey: 'counterstrike16'), '');
     expect(notes.of('203.0.113.10', gameKey: 'counterstrike2'), 'sample: copies of servers on other addresses');
     expect(notes.of('203.0.113.10', gameKey: 'dayz'), isNull);
+    expect(notes.of('203.0.113.11'), 'sample: copies of servers on other addresses');
+    expect(notes.of('203.0.113.11', gameKey: 'killingfloor2'), isNull, reason: 'unscoped entry must not leak into game-scoped lookup');
 
     // 30-minute TTL expires cleanly.
     await clock.run(() => clock.delay(farmNotesTtlMs - 1), limitMs: farmNotesTtlMs + 1000);
@@ -292,20 +313,22 @@ void main() {
       expect(farmVerdict(realBusy, const {}), '');
     });
 
-    test('flags Steam-vs-UDP version spoofing and ARK non-1.0.0.0 farm versions', () {
-      final spoofedBoth = [
+    test('spares non-ARK patch-day version drift while still flagging spoofed ARK versions', () {
+      // Non-ARK host updating to a new build before the static feed refreshes stays clean (I2).
+      final patchDayKf2 = [
         for (var i = 0; i < 6; i++)
           FarmLook(
-            listName: 'ARK #$i',
+            listName: 'Bloodhounds-#$i',
             answered: true,
-            name: 'ARK #$i',
-            players: 10,
-            max: 70,
-            listVersion: '1.0.0.0',
-            version: '361.7 (P17)',
+            name: 'Bloodhounds-#$i',
+            players: 4,
+            max: 6,
+            listVersion: '1150',
+            version: '1151 (P17)',
           ),
       ];
-      expect(farmVerdict(spoofedBoth, const {}), 'sample: UDP version disagrees with Steam list');
+      expect(farmVerdict(patchDayKf2, const {}, gameId: 'killingfloor2'), '');
+      expect(farmVerdict(patchDayKf2, const {}), '');
 
       final matchingVer = [
         for (var i = 0; i < 6; i++)
@@ -321,7 +344,7 @@ void main() {
       ];
       expect(farmVerdict(matchingVer, const {}, gameId: 'ark_evolved'), '');
 
-      final arkOnlyVer = [
+      final arkSpoofed = [
         for (var i = 0; i < 6; i++)
           FarmLook(
             listName: 'ARK #$i',
@@ -329,11 +352,12 @@ void main() {
             name: 'ARK #$i',
             players: 10,
             max: 70,
-            version: '361.7',
+            listVersion: '1.0.0.0',
+            version: '361.7 (P17)',
           ),
       ];
-      expect(farmVerdict(arkOnlyVer, const {}, gameId: 'ark_evolved'), 'sample: spoofed ARK server version');
-      expect(farmVerdict(arkOnlyVer, const {}, gameId: 'rust'), '');
+      expect(farmVerdict(arkSpoofed, const {}, gameId: 'ark_evolved'), 'sample: spoofed ARK server version');
+      expect(farmVerdict(arkSpoofed, const {}, gameId: 'rust'), '');
     });
 
     test('sampleFarms passes feed player counts and versions to catch spoofed ARK farms', () async {

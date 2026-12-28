@@ -7,6 +7,7 @@ import 'dart:async';
 import '../query/family.dart';
 import '../query/record.dart';
 import 'ban_list.dart';
+import 'fake_rules.dart' show fakeItemOf, farmSuspects;
 import 'observer.dart';
 
 /// Client-side caps: bounded traffic and quick cancellation on game switch or exit.
@@ -99,7 +100,7 @@ class ClientObserver {
           if (bans.isAllowed(c.host, c.port)) continue;
           final ev = 'same ${c.players.length}-player session as $keptAddr';
           final look = Look(c.host, c.port, cloneBan, ev, false, 1, -1, c.players.length, last: c.info);
-          if (bans.record(look, at)) {
+          if (bans.record(look, at, game: game)) {
             clonesBanned++;
             addedHere++;
           }
@@ -151,14 +152,14 @@ class ClientObserver {
           if (obsFarmProof(look, steamPlayers: sp)) {
             final ev = 'farm IP; ${look.evidence}; Steam $sp';
             final bannedLook = Look(f.host, f.port, farmBan, ev, false, look.answers, look.rules, look.listed, last: look.last, players: look.players);
-            if (bans.record(bannedLook, at)) {
+            if (bans.record(bannedLook, at, game: game)) {
               farmPortsBanned++;
               addedHere++;
             }
           } else {
             // Still record clean looks or mirror/slot proofs discovered during farm check.
             final before = bans.takeCounts();
-            final added = bans.record(Look(f.host, f.port, look.ban, look.evidence, look.clean, look.answers, look.rules, look.listed), at);
+            final added = bans.record(Look(f.host, f.port, look.ban, look.evidence, look.clean, look.answers, look.rules, look.listed), at, game: game);
             final after = bans.takeCounts();
             lifted += before.$2 + after.$2;
             if (added) {
@@ -191,7 +192,7 @@ class ClientObserver {
         if (look == null || stop()) return;
         final at = wallNow();
         final normalized = Look(f.host, f.port, look.ban, look.evidence, look.clean, look.answers, look.rules, look.listed, last: look.last, players: look.players);
-        final added = bans.record(normalized, at);
+        final added = bans.record(normalized, at, game: game);
         final (_, lift) = bans.takeCounts();
         lifted += lift;
         if (added) {
@@ -206,23 +207,104 @@ class ClientObserver {
 
     if (stop()) return _finish(dirty, clonesBanned, farmPortsBanned, suspectsBanned, clocksBanned, lifted);
 
-    // Pass D (P6 Jumping Player Clocks): ultra-selective, only on servers that already show
-    // a >=5 player count mismatch (claimed vs listed or vs Steam API) and >=5 player entries.
+    // Pass D (P6 Jumping Player Clocks): selective check on servers with a >= 5 player count gap
+    // OR populated farm-suspect servers (including CS2 and CS:S) with >= 10 named players and 0 bots.
     final clockTargets = <(Seen, int?, int)>[];
+    final clockKeys = <String>{};
     final qPortByKey = {for (final f in rows) '${f.host}:${f.port}': f.queryPort > 0 ? f.queryPort : f.port};
+    final suspectHosts = rows.isEmpty ? const <String>{} : farmSuspects([for (final f in rows) fakeItemOf(f)]);
+    int namedPlayerCount(List<PlayerEntry> players) {
+      final names = <String>{};
+      for (final e in players) {
+        final t = e.name.trim();
+        if (t.isEmpty || t.toLowerCase() == 'max players') continue;
+        names.add(e.name);
+      }
+      return names.length;
+    }
+
     for (final snap in playerSnaps) {
       if (clockTargets.length >= maxClockChecks) break;
       final info = snap.info;
-      if (info == null || info.type == 'p' || snap.players.length < clockMin) continue;
+      if (info == null || info.type == 'p' || obsIsPrivacySentinel(snap.players)) continue;
       if (bans.isAllowed(snap.host, snap.port) || bans.isBanned(snap.host, snap.port, game: game) || !bans.due(snap.host, snap.port, game: game)) continue;
-      final sp = steamPlayers['${snap.host}:${snap.port}'];
-      final countGap = (info.players - snap.players.length).abs() >= clockCountGap ||
-          (sp != null && (info.players - sp).abs() >= clockCountGap);
-      if (!countGap) continue;
-      clockTargets.add((snap, sp, qPortByKey['${snap.host}:${snap.port}'] ?? snap.port));
+      final key = '${snap.host}:${snap.port}';
+      final sp = steamPlayers[key];
+      final countGap = snap.players.length >= clockMin &&
+          ((info.players - snap.players.length).abs() >= clockCountGap ||
+              (sp != null && (info.players - sp).abs() >= clockCountGap));
+      final farmLarge = suspectHosts.contains(snap.host.toLowerCase()) &&
+          info.bots == 0 &&
+          info.map.trim().isNotEmpty &&
+          namedPlayerCount(snap.players) >= clockLargeMin;
+      if (!countGap && !farmLarge) continue;
+      if (clockKeys.add(key)) {
+        clockTargets.add((snap, sp, qPortByKey[key] ?? snap.port));
+      }
     }
 
-    if (clockTargets.isNotEmpty) {
+    // For CS2 and CS:S, listFollowUps does not collect A2S_PLAYER, so seed bounded initial snapshots
+    // from populated farm-suspect ports (up to 2 per suspect IP, bounded by maxClockChecks).
+    final normGame = game.trim().toLowerCase();
+    if (!stop() &&
+        clockTargets.length < maxClockChecks &&
+        suspectHosts.isNotEmpty &&
+        (normGame == 'counterstrike2' || normGame == 'cs_source')) {
+      final bySuspect = <String, List<ServerRecord>>{};
+      for (final f in rows) {
+        final h = f.host.toLowerCase();
+        if (!suspectHosts.contains(h)) continue;
+        if (f.pingMs <= 0 || f.tv || f.bots > 0 || f.players < clockLargeMin || f.map.trim().isEmpty) continue;
+        final key = '${f.host}:${f.port}';
+        if (clockKeys.contains(key)) continue;
+        if (bans.isAllowed(f.host, f.port) || bans.isBanned(f.host, f.port, game: game) || !bans.due(f.host, f.port, game: game)) continue;
+        (bySuspect[h] ??= []).add(f);
+      }
+      final seedRows = <ServerRecord>[];
+      final need = maxClockChecks - clockTargets.length;
+      final hostKeys = bySuspect.keys.toList()..sort();
+      for (final h in hostKeys) {
+        bySuspect[h]!.sort((a, b) {
+          final c = b.players.compareTo(a.players);
+          return c != 0 ? c : a.port.compareTo(b.port);
+        });
+      }
+      for (var slot = 0; slot < 2 && seedRows.length < need; slot++) {
+        for (final h in hostKeys) {
+          if (seedRows.length >= need) break;
+          final list = bySuspect[h]!;
+          if (slot < list.length) seedRows.add(list[slot]);
+        }
+      }
+      if (seedRows.isNotEmpty) {
+        final seeded = <(Seen, int?, int)>[];
+        await _forEachBounded(seedRows, clientObsParallel, stop, (f) async {
+          final qPort = f.queryPort > 0 ? f.queryPort : f.port;
+          final ep = Endpoint(f.host, qPort);
+          await env.gate.enter(ep.host, ep.port);
+          if (stop()) return;
+          final first = await obsRoster(env, ep, wallNow);
+          if (first == null || stop()) return;
+          final info = first.info;
+          if (info == null ||
+              info.type == 'p' ||
+              info.bots > 0 ||
+              info.map.trim().isEmpty ||
+              obsIsPrivacySentinel(first.players) ||
+              namedPlayerCount(first.players) < clockLargeMin) {
+            return;
+          }
+          final key = '${f.host}:${f.port}';
+          final sp = steamPlayers[key] ?? steamPlayers['${f.host}:$qPort'];
+          if (clockKeys.add(key)) {
+            seeded.add((Seen(f.host, f.port, info, first.at, first.players), sp, qPort));
+          }
+        });
+        clockTargets.addAll(seeded.take(need));
+      }
+    }
+
+    if (clockTargets.isNotEmpty && !stop()) {
       final series = <List<Seen?>>[for (final t in clockTargets) <Seen?>[t.$1]];
       for (var round = 0; round < 2; round++) {
         if (!await _waitCancellable(clockWaitMs, stop)) break;
@@ -249,7 +331,7 @@ class ClientObserver {
           if (proof != null) {
             final last = series[i].last;
             final look = Look(first.host, first.port, clockBan, proof, false, 3, -1, last?.players.length ?? -1, last: last?.info);
-            if (bans.record(look, at)) {
+            if (bans.record(look, at, game: game)) {
               clocksBanned++;
               addedHere++;
             }

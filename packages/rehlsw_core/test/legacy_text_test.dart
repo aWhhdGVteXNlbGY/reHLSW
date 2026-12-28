@@ -57,10 +57,10 @@ const Map<String, List<int>> western = {
   'CAF\u00c9 \u00c9COLE': [0x43, 0x41, 0x46, 0xC9, 0x20, 0xC9, 0x43, 0x4F, 0x4C, 0x45],
   cp1252CafeText: cp1252Cafe,
   cp1252UmlautText: cp1252Umlaut,
-  // German letter pairs (a real Battlefield 1942 server): ö and ß side by side are no Cyrillic
-  'QA BF42 Größe ü #1': [0x51, 0x41, 0x20, 0x42, 0x46, 0x34, 0x32, 0x20, 0x47, 0x72, 0xF6, 0xDF, 0x65, 0x20, 0xFC, 0x20, 0x23, 0x31],
-  'Grüße aus Köln': [0x47, 0x72, 0xFC, 0xDF, 0x65, 0x20, 0x61, 0x75, 0x73, 0x20, 0x4B, 0xF6, 0x6C, 0x6E],
-  'süß': [0x73, 0xFC, 0xDF],
+  // German letter pairs (a real Battlefield 1942 server): umlaut + eszett side by side are no Cyrillic
+  'QA BF42 Gr\u00f6\u00dfe \u00fc #1': [0x51, 0x41, 0x20, 0x42, 0x46, 0x34, 0x32, 0x20, 0x47, 0x72, 0xF6, 0xDF, 0x65, 0x20, 0xFC, 0x20, 0x23, 0x31],
+  'Gr\u00fc\u00dfe aus K\u00f6ln': [0x47, 0x72, 0xFC, 0xDF, 0x65, 0x20, 0x61, 0x75, 0x73, 0x20, 0x4B, 0xF6, 0x6C, 0x6E],
+  's\u00fc\u00df': [0x73, 0xFC, 0xDF],
 };
 
 /// Red "PLAYER", gold [QW], red "frag", red "GG", gold digits, red "B2": Quake charset, no code page.
@@ -217,9 +217,15 @@ void main() {
       expect(r.raw!['sv_hostname'], '^1$korText');
     });
 
-    test('qw: red names stay, a clear Chinese name is read', () {
+    test('qw: red conchars names decode to ASCII, a clear Chinese name is read', () {
       final red = Uint8List.fromList([...latin1Bytes('\xFF\xFF\xFF\xFFn\\hostname\\'), ...quakeCharset[0], ...latin1Bytes('\\map\\dm4\\maxclients\\8\n')]);
-      expect(q.parse(game('qw'), red, from, 1)!.name, String.fromCharCodes(quakeCharset[0]));
+      expect(q.parse(game('qw'), red, from, 1)!.name, 'PLAYER');
+      final cloud = Uint8List.fromList([
+        ...latin1Bytes('\xFF\xFF\xFF\xFFn\\hostname\\'),
+        0x43, 0xEC, 0x6F, 0xF5, 0x64,
+        ...latin1Bytes('\\map\\dm4\\maxclients\\8\n'),
+      ]);
+      expect(q.parse(game('qw'), cloud, from, 1)!.name, 'Cloud');
       final cn = Uint8List.fromList([...latin1Bytes('\xFF\xFF\xFF\xFFn\\hostname\\'), ...gbkServer, ...latin1Bytes('\\map\\dm4\\maxclients\\8\n')]);
       expect(q.parse(game('qw'), cn, from, 1)!.name, gbkServerText);
     });

@@ -4,7 +4,7 @@ library;
 
 import '../catalog/fields.dart';
 import '../catalog/yaml.dart';
-import 'library_download.dart' show safeRelative;
+import 'library_download.dart' show blockedExtensions, safeRelative;
 import 'library_entry.dart';
 import 'library_fs.dart';
 import 'library_manifests.dart';
@@ -20,21 +20,9 @@ final RegExp _dataIntoRx = RegExp(r'^[A-Za-z0-9_.\-/]{1,60}/$');
 final RegExp _dataGlobNameRx = RegExp(r'^[A-Za-z0-9._\-*]{1,80}$');
 final RegExp _soVersionedRx = RegExp(r'\.so(\.[0-9]+)+$');
 
-/// Native executable and library extensions never copied from commercial game folders
-/// into an open-source engine install.
-const Set<String> gameDataBlockedExtensions = <String>{
-  '.exe',
-  '.dll',
-  '.so',
-  '.dylib',
-  '.bat',
-  '.cmd',
-  '.ps1',
-  '.vbs',
-  '.msi',
-  '.sh',
-  '.appimage',
-};
+/// Native executable, script, and library extensions never copied from commercial game folders
+/// into an open-source engine install (mirrors [blockedExtensions]).
+final Set<String> gameDataBlockedExtensions = Set<String>.unmodifiable(blockedExtensions);
 
 /// Declarative spec attached to a [ClientManifest] describing which original game files
 /// can optionally be copied from an existing local folder during installation.
@@ -658,7 +646,7 @@ bool shouldSkipGameDataFile(String relPath, List<String> skipPatterns) {
     return true;
   }
   final dot = file.lastIndexOf('.');
-  if (dot > 0 && gameDataBlockedExtensions.contains(file.substring(dot))) {
+  if (dot > 0 && blockedExtensions.contains(file.substring(dot))) {
     return true;
   }
   for (final rawPat in skipPatterns) {

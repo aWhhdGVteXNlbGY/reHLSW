@@ -232,18 +232,28 @@ void main() {
   });
 
   group('GameSpy master skipped for a name (03 rule 26a)', () {
+    final skipCat = Catalog.build(MapCatalogFiles({
+      'games/index.yml': 'files:\n  - _masters.yml\n  - unreal.yml\n  - ut99.yml\n',
+      'games/_masters.yml': 'master-lists:\n  gamespy:\n    - skip.example.org\n  gamespy-skip:\n    - skip.example.org/unreal\n',
+      'games/unreal.yml': 'games:\n  unreal:\n    title: Unreal\n    query:\n      family: gs1\n    masters: gs1:unreal:DAEJ\n',
+      'games/ut99.yml': 'games:\n  ut99:\n    title: Unreal Tournament\n    query:\n      family: gs1\n    masters: gs1:ut:Z5Nfb0\n',
+    }));
+
     Future<FakeNetwork> scan(String key) async {
       final clock = FakeClock();
-      final net = FakeNetwork(clock)..names['ms4u.gs4u.net'] = '9.9.9.30';
+      final net = FakeNetwork(clock)..names['skip.example.org'] = '9.9.9.30';
       net.tcpServer('9.9.9.30', 28900,
           FakeTcpServer(greeting: latin1Bytes(r'\basic\\secure\IQXEFR'), answer: (_) => latin1Bytes(r'\ip\9.9.9.31:7778\final\'), closeAfterAnswer: true));
-      final env = QueryEnv(catalog: cat, net: net, clock: clock);
-      await clock.run(() => internetList(env, cat.byKey(key)!));
+      final env = QueryEnv(catalog: skipCat, net: net, clock: clock);
+      await clock.run(() => internetList(env, skipCat.byKey(key)!));
       return net;
     }
 
-    test('gs4u is not asked for unreal, its servers are not queried; ut still asks it', () async {
-      expect(cat.masterLists['gamespy-skip'], contains('ms4u.gs4u.net/unreal'));
+    test('skipped master is not asked for unreal, its servers are not queried; ut still asks it', () async {
+      expect(cat.masterLists['gamespy'], isNot(contains('ms4u.gs4u.net')));
+      expect(cat.masterLists['gamespy'], isNot(contains('master.errorist.eu')));
+      expect(cat.masterLists['ut2k4'], isNot(contains('ut2004master.errorist.eu')));
+      expect(skipCat.masterLists['gamespy-skip'], contains('skip.example.org/unreal'));
       final unreal = await scan('unreal');
       expect(unreal.sentTo.where((e) => e.host.startsWith('9.9.9.3')), isEmpty);
       final ut = await scan('ut99');
@@ -386,7 +396,7 @@ void main() {
     });
 
     test('rawText bounds oversized high-byte strings to legacyMaxBytes', () {
-      // 10000 bytes of valid 2-byte UTF-8 (5000 chars 'é' = C3 A9)
+      // 10000 bytes of valid 2-byte UTF-8 (5000 chars U+00E9 = C3 A9)
       final big = String.fromCharCodes([for (var i = 0; i < 5000; i++) ...const [0xC3, 0xA9]]);
       expect(rawText(big, RawText.latin1).length, lessThanOrEqualTo(legacyMaxBytes));
     });

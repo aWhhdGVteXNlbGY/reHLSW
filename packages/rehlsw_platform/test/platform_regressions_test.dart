@@ -50,4 +50,44 @@ void main() {
     expect(ioFs.read(smallPath, max: content.length - 1), isNull);
     expect(ioFs.read('${dir.path}/missing.txt', max: 1024), isNull);
   });
+
+  test('Languages.ensureUserFiles refreshes _template.txt on v1.0.0 -> v1.1.0 upgrade and same-version changes', () {
+    final fs = MemFs();
+    const oldTpl = '# old template\n@name = My language\nConnect => \n';
+    const newTpl = '# new template\n@name = My language\n@version = 69\nConnect => \nClose => \n';
+    const newTplSameVer = '# updated template\n@name = My language\n@version = 69\nConnect => \nClose => \nOK => \n';
+    const shippedDe = '@name = Deutsch\n@version = 69\nConnect => Verbinden\n';
+    const userDe = '@name = Deutsch\n@version = 69\nConnect => Mein Verbinden\n';
+
+    fs.write('/data/lang/_template.txt', utf8.encode(oldTpl));
+    fs.write('/data/lang/German.txt', utf8.encode(userDe));
+
+    final langs = Languages(
+      fs: fs,
+      userDir: '/data/lang',
+      shipped: const <String, String>{'_template': newTpl, 'German': shippedDe},
+    );
+    final r1 = langs.ensureUserFiles();
+    expect(r1['_template'], 'replaced');
+    expect(r1['German'], 'kept');
+    expect(utf8.decode(fs.read('/data/lang/_template.txt')!), newTpl);
+    expect(utf8.decode(fs.read('/data/lang/_template.txt.old')!), oldTpl);
+    expect(utf8.decode(fs.read('/data/lang/German.txt')!), userDe);
+
+    // Warm start with identical bytes keeps _template.txt untouched.
+    final r2 = langs.ensureUserFiles();
+    expect(r2['_template'], 'kept');
+
+    // Same @version with changed shipped _template.txt refreshes cleanly.
+    final langs2 = Languages(
+      fs: fs,
+      userDir: '/data/lang',
+      shipped: const <String, String>{'_template': newTplSameVer, 'German': shippedDe},
+    );
+    final r3 = langs2.ensureUserFiles();
+    expect(r3['_template'], 'replaced');
+    expect(r3['German'], 'kept');
+    expect(utf8.decode(fs.read('/data/lang/_template.txt')!), newTplSameVer);
+    expect(utf8.decode(fs.read('/data/lang/_template.txt.old')!), newTpl);
+  });
 }

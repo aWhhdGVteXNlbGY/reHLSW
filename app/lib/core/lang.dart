@@ -493,5 +493,106 @@ String trUnmarked(String s) {
   return '${t.before}${t.marked}${t.after}';
 }
 
-/// A server info value (06): only our own fixed words are translated, everything else is the server's.
-String trValue(String v) => const <String>{'None', 'Yes', 'No', 'Not set'}.contains(v) ? Lang.tr(v) : v;
+final RegExp _limitMinLeftParenRx = RegExp(r'^(\d+(?:\.\d+)?)\s+min\s+\((\d+(?::\d{2}){0,2})\s+left\)$');
+final RegExp _limitUnitRx = RegExp(
+  r'^(\d+(?:\.\d+)?)\s+(min left|min/round|min|rounds/map|round/map|rounds|round|frags|frag|wins|win|caps|cap|captures|capture|team score)$',
+);
+final RegExp _limitClockRx = RegExp(r'^\d+:\d{2}(?::\d{2})?$');
+
+const Map<String, String> _limitUnitTemplates = <String, String>{
+  'min': '{n} min',
+  'min left': '{n} min left',
+  'min/round': '{n} min/round',
+  'round': '1 round',
+  'rounds': '{n} rounds',
+  'round/map': '1 round/map',
+  'rounds/map': '{n} rounds/map',
+  'frag': '1 frag',
+  'frags': '{n} frags',
+  'win': '1 win',
+  'wins': '{n} wins',
+  'cap': '1 cap',
+  'caps': '{n} caps',
+  'capture': '1 capture',
+  'captures': '{n} captures',
+  'team score': '{n} team score',
+};
+
+const String _limitLeftTemplate = '({time} left)';
+
+String _trLimitTemplate(String tpl, {String? n, String? time}) {
+  var out = Lang.exact(tpl) ?? tpl;
+  if (n != null) {
+    out = out.replaceAll('{n}', n);
+  }
+  if (time != null) {
+    out = out.replaceAll('{time}', time);
+  }
+  return out;
+}
+
+/// Translates only known fixed server Limits unit patterns (`60 min (32:26 left)`, `1 round`, `30 frags`, etc.).
+/// Leaves arbitrary or unrecognized strings untouched so foreign server text is never translated.
+String trLimits(String limits) {
+  if (limits.isEmpty) {
+    return limits;
+  }
+  if (limits == 'None') {
+    return Lang.tr('None');
+  }
+  if (Lang._map.isEmpty) {
+    return limits;
+  }
+  final parts = limits.split(', ');
+  final out = <String>[];
+  var matchedAny = false;
+  for (final rawPart in parts) {
+    final part = rawPart.trim();
+    if (part.isEmpty) {
+      return limits;
+    }
+    final mParen = _limitMinLeftParenRx.firstMatch(part);
+    if (mParen != null) {
+      final n = mParen.group(1)!;
+      final t = mParen.group(2)!.trim();
+      final minPart = _trLimitTemplate('{n} min', n: n);
+      final leftPart = _trLimitTemplate(_limitLeftTemplate, time: t);
+      out.add('$minPart $leftPart');
+      matchedAny = true;
+      continue;
+    }
+    final mUnit = _limitUnitRx.firstMatch(part);
+    if (mUnit != null) {
+      final n = mUnit.group(1)!;
+      final unit = mUnit.group(2)!;
+      final tpl = _limitUnitTemplates[unit];
+      if (tpl == null) {
+        return limits;
+      }
+      if (!tpl.contains('{n}')) {
+        if (n != '1') {
+          return limits;
+        }
+        out.add(_trLimitTemplate(tpl));
+      } else {
+        out.add(_trLimitTemplate(tpl, n: n));
+      }
+      matchedAny = true;
+      continue;
+    }
+    if (_limitClockRx.hasMatch(part)) {
+      out.add(part);
+      continue;
+    }
+    return limits;
+  }
+  return matchedAny ? out.join(', ') : limits;
+}
+
+/// A server info value (06): only our own fixed words and Limits units are translated, everything else is the server's.
+String trValue(String v) {
+  if (const <String>{'None', 'Yes', 'No', 'Not set'}.contains(v)) {
+    return Lang.tr(v);
+  }
+  return trLimits(v);
+}

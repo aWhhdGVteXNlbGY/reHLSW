@@ -189,6 +189,7 @@ String _cs(ByteReader rd) {
     port: from.port,
     password: pw,
     mode: mode,
+    gameKey: d.key,
     queryPort: from.port,
     version: TextSafe.clean(ver, 40),
     // the IWAD decides Doom or Doom II; another one is the mod (03 rule 20d)

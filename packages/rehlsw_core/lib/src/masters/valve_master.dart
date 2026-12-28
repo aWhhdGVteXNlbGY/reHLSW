@@ -41,6 +41,7 @@ class MasterContext {
       this.onFakes,
       this.onFakeRows,
       this.onDiscardTargets,
+      this.onFarmsUpdated,
       this.probeHost,
       FarmNotes? farms,
       Random? random})
@@ -98,6 +99,9 @@ class MasterContext {
   /// Callback invoked when a general list from community masters is discarded by `steamSample`.
   final void Function(Iterable<Endpoint> discarded)? onDiscardTargets;
 
+  /// Optional callback invoked when `sampleFarms` records newly proven farm verdicts.
+  final void Function()? onFarmsUpdated;
+
   List<String> entries(String slot, List<String> defaults) {
     final f = slotEntries;
     if (f != null) return f(slot, defaults);
@@ -117,6 +121,9 @@ class MasterContext {
   }
 }
 
+/// Zone key carrying an optional cancellation callback for queued master queries.
+final Object masterCancelledKey = Object();
+
 List<String> _valveParts(String source) {
   final parts = <String>[
     for (final p in splitSource(source))
@@ -131,7 +138,7 @@ List<String> _singleValveFilters(String part) {
   final k = i < 0 ? arg : arg.substring(0, i), v = i < 0 ? '' : arg.substring(i + 1);
   if (k == 'goldsrc') {
     return [
-      for (final x in const ['cstrike', 'valve', 'czero', 'dod', 'tfc', 'dmc', 'ricochet', 'gearbox', 'ns', 'svencoop']) '\\gamedir\\$x',
+      for (final x in const ['valve', 'ns', 'svencoop']) '\\gamedir\\$x',
       '',
     ];
   }
@@ -139,9 +146,8 @@ List<String> _singleValveFilters(String part) {
   return ['\\$k\\$v'];
 }
 
-/// The filters of a valve source: gamedir=X, appid=N, mod=X (Source SDK bases), goldsrc (every GoldSrc folder, cstrike first: most
-/// servers, the empty filter last: the mods no folder names, measured on gs4u: ag, esf, ts, vs, action, wantedsp).
-/// Supports semicolon-separated combined valve parts (e.g. `valve:appid=10;valve:gamedir=cstrike`).
+/// The filters of a valve source: gamedir=X, appid=N, mod=X (Source SDK bases), goldsrc (Half-Life AppID 70 mods plus
+/// the empty filter last for unnamed mods). Supports combined valve parts (e.g. `valve:appid=10;valve:gamedir=cstrike`).
 List<String> valveFilters(String source) {
   final parts = _valveParts(source);
   if (parts.length == 1) return _singleValveFilters(parts.first);
@@ -213,11 +219,12 @@ Future<List<Endpoint>> valveCommunity(MasterContext c, String filter,
       () async {
         if (cancelled?.call() ?? false) return const <Endpoint>[];
         var answered = false, asked = false;
-        final l = await c.list('valve:$host:$port:$filter', () {
-          if (cancelled?.call() ?? false) return Future.value(const <Endpoint>[]);
-          asked = true;
-          return valveList(c.env, host, port, filter, max: max, answered: () => answered = true, cancelled: cancelled);
-        }, keepEmpty: () => answered);
+        Future<List<Endpoint>> runList() => c.list('valve:$host:$port:$filter', () {
+              if (cancelled?.call() ?? false) return Future.value(const <Endpoint>[]);
+              asked = true;
+              return valveList(c.env, host, port, filter, max: max, answered: () => answered = true, cancelled: cancelled);
+            }, keepEmpty: () => answered);
+        final l = cancelled == null ? await runList() : await runZoned(runList, zoneValues: {masterCancelledKey: cancelled});
         if (answered || !asked) c.heard = true;
         if (l.isNotEmpty) onList?.call(l);
         return l;
@@ -355,11 +362,34 @@ Future<int> sampleFarms(MasterContext c, GameDef d, Iterable<ServerRecord> rows,
   for (final h in todo) {
     final l = by[h]!..sort((a, b) => a.port.compareTo(b.port));
     final n = l.length < farmSamplePorts ? l.length : farmSamplePorts;
-    final p = [for (final f in l) if (askedEarly.contains(_key(f))) (_ep(f), f)].take(n).toList();
-    // the spread first, then any port left (the early ones may sit on the spread)
-    for (final f in [for (var i = 0; i < n; i++) l[i * l.length ~/ n], ...l]) {
-      if (p.length >= n) break;
-      if (!p.any((x) => identical(x.$2, f)) && !askedEarly.contains(_key(f))) p.add((_ep(f), f));
+    bool isPreferred(ServerRecord f) {
+      if (c.bans?.isAllowed(f.host, f.port) == true) return false;
+      return !_isConfirmedBan(c, d, f);
+    }
+
+    final preferred = [for (final f in l) if (isPreferred(f)) f];
+    final fallback = [for (final f in l) if (!isPreferred(f)) f];
+    final p = [
+      for (final f in preferred)
+        if (askedEarly.contains(_key(f))) (_ep(f), f),
+    ].take(n).toList();
+    // Spread across unbanned, non-allowlisted ports first, then fall back only if fewer than n exist.
+    void takeFrom(List<ServerRecord> pool) {
+      if (p.length >= n || pool.isEmpty) return;
+      final m = pool.length < n ? pool.length : n;
+      for (final f in [for (var i = 0; i < m; i++) pool[i * pool.length ~/ m], ...pool]) {
+        if (p.length >= n) break;
+        if (!p.any((x) => identical(x.$2, f)) && !askedEarly.contains(_key(f))) p.add((_ep(f), f));
+      }
+    }
+
+    takeFrom(preferred);
+    if (p.length < n) {
+      for (final f in fallback) {
+        if (p.length >= n) break;
+        if (askedEarly.contains(_key(f)) && !p.any((x) => identical(x.$2, f))) p.add((_ep(f), f));
+      }
+      takeFrom(fallback);
     }
     pick[h] = p;
   }
@@ -398,6 +428,7 @@ Future<int> sampleFarms(MasterContext c, GameDef d, Iterable<ServerRecord> rows,
         if (got[e] case final a? when !alikeNames(f.name, a.name)) e
   ];
   final again = renamed.isEmpty ? const <Endpoint, ServerRecord>{} : await ask(renamed, maxRounds: 1);
+  var updatedFarms = false;
   pick.forEach((h, l) {
     final looks = <FarmLook>[];
     for (final (e, f) in l) {
@@ -427,8 +458,12 @@ Future<int> sampleFarms(MasterContext c, GameDef d, Iterable<ServerRecord> rows,
     final verdict = farmVerdict(looks, elsewhere, gameId: d.key);
     if (verdict != null) {
       c.farms.set(h, verdict, gameKey: d.key);
+      if (verdict.isNotEmpty) updatedFarms = true;
     }
   });
+  if (updatedFarms) {
+    c.onFarmsUpdated?.call();
+  }
   if (DebugLog.enabled) {
     DebugLog.log(
       'master',
@@ -510,6 +545,8 @@ Future<MasterResult?> _webApi(MasterContext c, GameDef d, String source, List<St
 
   void page(List<ServerRecord> fresh) {
     if (run.cancelled?.call() ?? false) return;
+    final wantApp = _wantAppOf(d);
+    final hasNonApp = _valveParts(d.onlineSource).any((p) => !sourceArg(p).startsWith('appid='));
     for (final f in fresh) {
       final h = f.host.toLowerCase();
       perIp[h] = (perIp[h] ?? 0) + 1;
@@ -519,6 +556,7 @@ Future<MasterResult?> _webApi(MasterContext c, GameDef d, String source, List<St
     final picked = <ServerRecord>[];
     for (var i = 0; i < fresh.length; i++) {
       final f = fresh[i];
+      if (!listKeeps(c.env.catalog, d, f) || !_matchesWantedApp(c.env.catalog, d, wantApp, hasNonApp, f)) continue;
       if (!_shouldProbeHost(c, f.host)) continue;
       if ((perIp[f.host.toLowerCase()] ?? 0) > 2 || askedEarly.length >= run.limit) continue;
       if (_isConfirmedBan(c, d, f)) continue;
@@ -561,9 +599,12 @@ Future<MasterResult?> _webApi(MasterContext c, GameDef d, String source, List<St
     if (commBg != null) await commBg.future;
     return null;
   }
+  final wantApp = _wantAppOf(d);
+  final hasNonApp = _valveParts(d.onlineSource).any((p) => !sourceArg(p).startsWith('appid='));
   final rows = <String, ServerRecord>{};
   for (final l in lists) {
     for (final f in l ?? const <ServerRecord>[]) {
+      if (!listKeeps(c.env.catalog, d, f) || !_matchesWantedApp(c.env.catalog, d, wantApp, hasNonApp, f)) continue;
       rows.putIfAbsent(_key(f), () => f);
     }
   }
@@ -578,6 +619,11 @@ int _wantAppOf(GameDef d) {
   final appMatch = RegExp(r'valve:appid=(\d+)').firstMatch(d.onlineSource);
   return appMatch == null ? 0 : (int.tryParse(appMatch.group(1)!) ?? 0);
 }
+
+bool _matchesWantedApp(Catalog cat, GameDef d, int wantApp, bool hasNonApp, ServerRecord f) =>
+    wantApp == 0 ||
+    _appOf(cat, d, wantApp, f) ||
+    (hasNonApp && f.appId == 0 && listKeeps(cat, d, f));
 
 bool _skipCommunityForFeed(MasterContext c, GameDef d) {
   if (!c.feedUsed) return false;
@@ -696,12 +742,18 @@ Future<MasterResult> _finishSteamRows(
     final suspectRows = <ServerRecord>[];
     for (final kv in rows.entries) {
       if (askedEarly.contains(kv.key) || confirmedBanKeys.contains(kv.key)) continue;
+      final h = kv.value.host.toLowerCase();
       if (!_shouldProbeHost(c, kv.value.host)) {
-        unprobedKeys.add('${kv.value.host.toLowerCase()}:${kv.value.port}');
+        unprobedKeys.add('$h:${kv.value.port}');
         continue;
       }
-      if (unsampledSuspects.contains(kv.value.host.toLowerCase())) {
+      if (unsampledSuspects.contains(h)) {
         suspectRows.add(kv.value);
+      } else if (rawSuspects.contains(h) &&
+          (c.farms.of(h, gameKey: d.key)?.isNotEmpty ?? false) &&
+          c.bans?.isAllowed(kv.value.host, kv.value.port) != true) {
+        // Already-proven farm IP: keep row in list when dropFakes is false, but skip UDP probing.
+        unprobedKeys.add('$h:${kv.value.port}');
       } else {
         nonSuspectRows.add(kv.value);
       }
@@ -781,14 +833,23 @@ Future<MasterResult> _finishSteamRows(
     }
     if (run.cancelled?.call() ?? false) return MasterResult([...early, ...remainingNonSuspect]);
 
-    // Probe remaining non-farm ports on suspect IPs (skipping already-sampled ports and 0/8 silent mega-IPs), prioritized.
-    final remainingSuspectRows = <ServerRecord>[
-      for (final f in suspectRows)
-        if (rows.containsKey(_key(f)) &&
-            !askedEarly.contains(_key(f)) &&
-            !silentMegaIps.contains(f.host.toLowerCase()))
-          f,
-    ];
+    // Probe remaining non-farm ports on suspect IPs (skipping already-sampled ports,
+    // newly proven farm IPs even when dropFakes is false, and 0/8 silent mega-IPs), prioritized.
+    final remainingSuspectRows = <ServerRecord>[];
+    for (final f in suspectRows) {
+      if (!rows.containsKey(_key(f)) || askedEarly.contains(_key(f))) continue;
+      final h = f.host.toLowerCase();
+      if (silentMegaIps.contains(h)) {
+        unprobedKeys.add('$h:${f.port}');
+        continue;
+      }
+      final fv = c.farms.of(h, gameKey: d.key);
+      if (fv != null && fv.isNotEmpty && c.bans?.isAllowed(f.host, f.port) != true) {
+        unprobedKeys.add('$h:${f.port}');
+        continue;
+      }
+      remainingSuspectRows.add(f);
+    }
     prioritizeScanRows(remainingSuspectRows, ipCounts);
     final probeSuspectRows = takeForProbe(remainingSuspectRows);
     final remainingSuspect = probeSuspectRows.isEmpty
@@ -856,16 +917,33 @@ Future<MasterResult> _finishSteamRows(
       }
     }
     if (more.isNotEmpty && !(run.cancelled?.call() ?? false)) {
-      final found = await probeListed(c.env, d, more, pass());
+      MasterRun filteredPass() {
+        final base = pass();
+        if (wantApp == 0 || base.found == null) return base;
+        return MasterRun(
+          collect: base.collect,
+          limit: base.limit,
+          listed: base.listed,
+          progress: base.progress,
+          cancelled: base.cancelled,
+          found: (f) {
+            if (_matchesWantedApp(c.env.catalog, d, wantApp, hasNonApp, f)) {
+              base.found!(f);
+            }
+          },
+        );
+      }
+
+      final found = await probeListed(c.env, d, more, filteredPass());
       if (run.cancelled?.call() ?? false) return MasterResult(probed);
       final answeredAt = {for (final f in found) _key(f)};
       final skipAlt = d.family == 'goldsrc' && (d.queryPorts?.isEmpty ?? true) && more.length >= 20 && found.isEmpty;
       if (!skipAlt) {
         found.addAll(await altPortsProbe(
-            c, d, [for (final e in more) if (!answeredAt.contains(e.toString()) && !have.contains(e.toString())) e], pass()));
+            c, d, [for (final e in more) if (!answeredAt.contains(e.toString()) && !have.contains(e.toString())) e], filteredPass()));
       }
       for (final f in found) {
-        if (wantApp != 0 && !_appOf(c.env.catalog, d, wantApp, f) && !(hasNonApp && f.appId == 0 && listKeeps(c.env.catalog, d, f))) continue;
+        if (!_matchesWantedApp(c.env.catalog, d, wantApp, hasNonApp, f)) continue;
         if (c.dropFakes && c.bans?.isAllowed(f.host, f.port) != true) {
           final banReason = c.bans?.why(f.host, f.port, game: d.key, gamedir: f.folder, appId: f.appId);
           final listReason = banReason ?? c.blacklists.whyRecord(f.appId, f);
@@ -935,10 +1013,13 @@ Future<MasterResult?> _staticFeed(MasterContext c, GameDef d, List<String> filte
   if (got == null || got.isEmpty) {
     return null;
   }
+  final wantApp = _wantAppOf(d);
+  final hasNonApp = _valveParts(d.onlineSource).any((p) => !sourceArg(p).startsWith('appid='));
   final rows = <String, ServerRecord>{};
   for (final f in got) {
     if (!targetOk(f.host, f.port) || (f.queryPort > 0 && !targetOk(f.host, f.queryPort))) continue;
     final named = f.game == d.name ? f : f.copyWith(game: d.name);
+    if (!listKeeps(c.env.catalog, d, named) || !_matchesWantedApp(c.env.catalog, d, wantApp, hasNonApp, named)) continue;
     rows.putIfAbsent(_key(named), () => named);
   }
   if (rows.isEmpty) {
@@ -1121,13 +1202,27 @@ Future<MasterResult> valveMaster(MasterContext c, GameDef d, String source, [Mas
       }
     }
   }
+  final probeRun = appid == null || run.found == null
+      ? run
+      : MasterRun(
+          collect: run.collect,
+          limit: run.limit,
+          listed: run.listed,
+          progress: run.progress,
+          cancelled: run.cancelled,
+          found: (f) {
+            if (_matchesWantedApp(c.env.catalog, d, appid!, nonAppFilters.isNotEmpty, f)) {
+              run.found!(f);
+            }
+          },
+        );
   if (whole == null) run.listed?.call(pendingRows(d, allTargets));
-  var rows = whole ?? (toProbe.isEmpty ? <ServerRecord>[] : await probeListed(c.env, d, toProbe, run));
+  var rows = whole ?? (toProbe.isEmpty ? <ServerRecord>[] : await probeListed(c.env, d, toProbe, probeRun));
   if (run.cancelled?.call() ?? false) return MasterResult(rows);
   final answeredAt = {for (final f in rows) _key(f)};
   final skipAlt = d.family == 'goldsrc' && (d.queryPorts?.isEmpty ?? true) && toProbe.length >= 20 && rows.isEmpty;
   if (!skipAlt && toProbe.isNotEmpty) {
-    rows.addAll(await altPortsProbe(c, d, [for (final e in toProbe) if (!answeredAt.contains(e.toString())) e], run));
+    rows.addAll(await altPortsProbe(c, d, [for (final e in toProbe) if (!answeredAt.contains(e.toString())) e], probeRun));
   }
   final one = <String, ServerRecord>{};
   for (final f in rows) {

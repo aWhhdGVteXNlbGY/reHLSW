@@ -3,8 +3,10 @@ library;
 
 import '../catalog/catalog.dart';
 import '../catalog/game_def.dart';
+import '../common/text.dart';
 import 'hll.dart' show hllModeFromMap;
 import 'l4d2.dart' show l4d2CanonicalMode, l4d2ModeFromKeywords;
+import 'q3.dart' show Q3Text, usesCaretColorCodes;
 import 'record.dart';
 
 final Expando<(int, Set<String>)> _plainOf = Expando<(int, Set<String>)>('plain descriptions');
@@ -230,6 +232,98 @@ String l4d2Mode(String mode, String desc, String keywords) {
   return l4d2CanonicalMode(desc.replaceAll('\u0001', ''));
 }
 
+final RegExp _uuidRx = RegExp(
+  r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$',
+  caseSensitive: false,
+);
+final RegExp _digitsOnlyRx = RegExp(r'^\d+$');
+final RegExp _modeUrlRx = RegExp(
+  r'(?:https?://|\bwww\.|\b(?:discord\.gg|discord\.me|discord\.com|t\.me/|vk\.com|linktr\.ee|tebex\.io)'
+  r'|\b[a-z0-9-]+\.(?:com|net|org|gg|xyz|info|biz|tj|br|ar)\b)',
+  caseSensitive: false,
+);
+final RegExp _ipPortRx = RegExp(r'\b(?:\d{1,3}\.){3}\d{1,3}:\d{2,5}\b');
+final RegExp _blockArtRx = RegExp(r'[\u2588\u2593\u2592\u2591]{3,}');
+final RegExp _pctHexRx = RegExp(r'%([0-9A-Fa-f]{2})');
+
+const Set<String> _spamProneModeGames = {'dayz', 'unturned', 'multitheftauto'};
+
+const Map<String, String> _vrisingAllowModes = {
+  'pvp': 'PvP',
+  'pve': 'PvE',
+  'solo': 'Solo',
+  'duo': 'Duo',
+  'trio': 'Trio',
+  'squad': 'Squad',
+  'merciless': 'Merciless',
+  'merciless pvp': 'Merciless PvP',
+  'brutal': 'Brutal',
+  'brutal pvp': 'Brutal PvP',
+  'brutal pve': 'Brutal PvE',
+  'standard': 'Standard',
+  'standard pvp': 'Standard PvP',
+  'standard pve': 'Standard PvE',
+  'relaxed': 'Relaxed',
+  'hardcore': 'Hardcore',
+};
+
+const Map<String, String> _dayzAllowModes = {
+  'vanilla': 'Vanilla',
+  'vanilla+': 'Vanilla+',
+  'hardcore': 'Hardcore',
+  '1pp': '1PP',
+  '3pp': '3PP',
+  'pvp': 'PvP',
+  'pve': 'PvE',
+  'rp': 'RP',
+  'roleplay': 'Roleplay',
+  'deathmatch': 'Deathmatch',
+  'dm': 'Deathmatch',
+  'survival': 'Survival',
+  'modded': 'Modded',
+};
+
+String _decodePercent(String s) {
+  if (!s.contains('%') || !_pctHexRx.hasMatch(s)) return s;
+  try {
+    return Uri.decodeComponent(s);
+  } on ArgumentError {
+    return s.replaceAllMapped(_pctHexRx, (m) {
+      final v = int.tryParse(m.group(1)!, radix: 16);
+      return v != null && v >= 0x20 && v < 0x7F ? String.fromCharCode(v) : m.group(0)!;
+    });
+  }
+}
+
+/// Cleans and validates a game mode string across A2S, feed, ASE, Teeworlds, and cached rows.
+String sanitizeMode(GameDef? d, String raw) {
+  if (raw.isEmpty) return '';
+  final key = d?.key ?? '';
+  final app = d?.steamApp ?? 0;
+  var s = raw.replaceAll('\u0001', '');
+  s = stripRichTextTags(s, unityBare: isUnityRichTextGame(key, appId: app));
+  if (usesCaretColorCodes(d)) s = Q3Text.plain(s);
+  if (key == 'arma3' || app == 107410) {
+    s = _decodePercent(s);
+    s = TextSafe.stripControls(s);
+  }
+  s = s.trim();
+  if (s.isEmpty) return '';
+  if (_uuidRx.hasMatch(s)) return '';
+  if (_digitsOnlyRx.hasMatch(s)) return '';
+  if (_modeUrlRx.hasMatch(s)) return '';
+  if (_ipPortRx.hasMatch(s)) return '';
+  if (_blockArtRx.hasMatch(s)) return '';
+  if (key == 'vrising' || app == 1604030) {
+    return _vrisingAllowModes[_norm(s)] ?? '';
+  }
+  if (key == 'dayz' || app == 221100) {
+    return _dayzAllowModes[_norm(s)] ?? '';
+  }
+  if (_spamProneModeGames.contains(key) && s.runes.length > 40) return '';
+  return s.runes.length > 64 ? String.fromCharCodes(s.runes.take(64)) : s;
+}
+
 /// The mode of [f]: its own mode when it has one; else its description when that says more than the game: not a game
 /// name or keyword, not the folder or its mod name, not the start of the game's own name ("Counter-Strike" of "Counter-Strike 1.6").
 String descMode(Catalog c, GameDef d, ServerRecord f) {
@@ -277,9 +371,12 @@ String descMode(Catalog c, GameDef d, ServerRecord f) {
     if (f.mode.isNotEmpty) return f.mode;
     return dinoDDayMode(d, f.desc, keywords);
   }
-  if (f.mode.isNotEmpty) return f.mode;
-  // the cleaner keeps U+0001 (notice marker, 16 X10); a mode shows none
-  final desc = f.desc.replaceAll('\u0001', '').trim();
+  if (f.mode.isNotEmpty) return sanitizeMode(d, f.mode);
+  // Strip rich-text and caret tags before matching against game/folder names or truncating.
+  var desc = f.desc.replaceAll('\u0001', '');
+  desc = stripRichTextTags(desc, unityBare: isUnityRichTextGame(key, appId: app > 0 ? app : d.steamApp));
+  if (usesCaretColorCodes(d) || app == 282440) desc = Q3Text.plain(desc);
+  desc = desc.trim();
   final n = _norm(desc);
   if (n.isEmpty || n == _norm(f.name)) return '';
   final folder = _norm(f.folder);
@@ -295,6 +392,5 @@ String descMode(Catalog c, GameDef d, ServerRecord f) {
   }
 
   if (matchesGameName(d.name) || (f.game != d.name && matchesGameName(f.game))) return '';
-  // cut as every mode (rule 84), never inside a character
-  return desc.runes.length > 64 ? String.fromCharCodes(desc.runes.take(64)) : desc;
+  return sanitizeMode(d, desc);
 }

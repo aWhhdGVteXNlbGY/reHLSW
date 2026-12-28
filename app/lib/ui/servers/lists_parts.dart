@@ -957,13 +957,17 @@ class _FakeReportBodyState extends State<_FakeReportBody> {
       ),
       SizedBox(width: gap),
       Expanded(
-        flex: 3,
+        flex: 2,
         child: Label(row.$3, style: style, color: textColor, raw: true, ellipsis: true),
       ),
       SizedBox(width: gap),
       Expanded(
-        flex: 2,
-        child: Label(row.$4, style: style, color: mutedColor, raw: true, ellipsis: true),
+        flex: 3,
+        child: HoverTip(
+          raw: true,
+          message: () => row.$4.isEmpty ? null : row.$4,
+          child: Label(row.$4, style: style, color: mutedColor, raw: true, ellipsis: true),
+        ),
       ),
     ],
   );

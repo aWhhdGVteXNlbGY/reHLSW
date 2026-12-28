@@ -129,7 +129,7 @@
         "check": null,
         "windows": [
           {
-            "name": "CS16Client (Xash3D)",
+            "name": "Xash3D FWGS",
             "games": [
               "counterstrike16"
             ],
@@ -144,7 +144,7 @@
         ],
         "linux": [
           {
-            "name": "CS16Client (Xash3D)",
+            "name": "Xash3D FWGS",
             "games": [
               "counterstrike16"
             ],

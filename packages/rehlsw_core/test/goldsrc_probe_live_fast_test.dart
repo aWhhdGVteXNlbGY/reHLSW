@@ -405,12 +405,13 @@ void main() {
     );
     final coldMs = r.clock.nowMs() - t0;
 
-    // First partial arrives right after details (~5 ms); cold live finishes after 250 ms quiet window + players/rules.
+    // CS 1.6 does not send 0x6D alongside 0x54 on tick 1; after 0x54 times out (900 ms) it falls back to 0x6D and marks legacyGoldSrc.
     expect(partials, isNotEmpty);
-    expect(partials.first.$1, lessThan(50));
+    expect(partials.first.$1, greaterThanOrEqualTo(900));
+    expect(partials.first.$1, lessThan(1000));
     expect(partials.first.$2, 'Local Crossplay');
-    expect(coldMs, greaterThanOrEqualTo(250));
-    expect(coldMs, lessThan(450));
+    expect(coldMs, greaterThanOrEqualTo(900));
+    expect(coldMs, lessThan(1150));
     expect(r.env.gate.isLegacyGoldSrc(epLegacy.host, epLegacy.port), isTrue);
     expect(cold.protocol, 48);
     expect(cold.info?.proto, 48);
@@ -707,5 +708,80 @@ void main() {
       expect(body.startsWith('rules'), isFalse, reason: 'Source server must never receive legacy rules\\0');
       expect(body.startsWith('players'), isFalse, reason: 'Source server must never receive legacy players\\0');
     }
+  });
+
+  test('CS 1.6 tick-1 live query does not send legacy 0x6D alongside 0x54 and breaks early on repeated 0x41', () async {
+    final r = Rig(replyDelayMs: 20);
+    final cs16 = Rig.catalog.byKey('counterstrike16')!;
+    const chal1 = [0x11, 0x22, 0x33, 0x44];
+    const chal2 = [0x55, 0x66, 0x77, 0x88];
+
+    // 1) Modern CS 1.6 server: tick-1 sends only 0x54 (zero 0x6D details packets).
+    const epModern = Endpoint('198.51.100.94', 27015);
+    final srvModern = r.fake.udpServer(epModern.host, epModern.port)
+      ..on(infoReq, [
+        [...ff4, 0x41, ...chal1],
+      ])
+      ..on([...infoReq, ...chal1], [a2sInfo('CS 1.6 Clean', 'de_dust2', 2, 32, proto: 48)])
+      ..on([...ff4, 0x55, ...chal1], [players([('Alpha', 10, 120.0)])])
+      ..on([...ff4, 0x56, ...chal1], [_rulesPayload({'mp_timelimit': '20'})]);
+
+    final liveModern = await r.clock.run(() => r.q.live(cs16, epModern.host, epModern.port));
+    expect(liveModern.info?.name, 'CS 1.6 Clean');
+    expect(liveModern.players.map((p) => p.name), ['Alpha']);
+    expect(srvModern.got.any((p) => bytesEqual(p, a2sDetailsRequest)), isFalse,
+        reason: 'CS 1.6 tick-1 must not send legacy details alongside A2S_INFO');
+
+    // 2) Same-challenge 0x41 on A2S_PLAYER retries with 0xFFFFFFFF and recovers fresh challenge fast.
+    const epRecover = Endpoint('198.51.100.95', 27015);
+    final srvRecover = r.fake.udpServer(epRecover.host, epRecover.port)
+      ..on(infoReq, [
+        [...ff4, 0x41, ...chal1],
+      ])
+      ..on([...infoReq, ...chal1], [a2sInfo('CS 1.6 Recover', 'de_inferno', 1, 32, proto: 48)])
+      ..on([...ff4, 0x55, ...chal1], [
+        [...ff4, 0x41, ...chal1],
+      ])
+      ..on([...ff4, 0x55, 0xFF, 0xFF, 0xFF, 0xFF], [
+        [...ff4, 0x41, ...chal2],
+      ])
+      ..on([...ff4, 0x55, ...chal2], [players([('Bravo', 7, 80.0)])])
+      ..on([...ff4, 0x56, ...chal2], [_rulesPayload({'mp_timelimit': '25'})]);
+
+    final t1 = r.clock.nowMs();
+    final liveRecover = await r.clock.run(() => r.q.live(cs16, epRecover.host, epRecover.port));
+    final elapsedRecover = r.clock.nowMs() - t1;
+    expect(liveRecover.playersReceived, isTrue);
+    expect(liveRecover.players.map((p) => p.name), ['Bravo']);
+    expect(liveRecover.rule('mp_timelimit'), '25');
+    expect(elapsedRecover, lessThan(250), reason: 'must not burn 250ms quiet wait on same-challenge 0x41');
+    expect(srvRecover.got.any((p) => bytesEqual(p, [...ff4, 0x55, 0xFF, 0xFF, 0xFF, 0xFF])), isTrue);
+
+    // 3) Repeated identical 0x41 on both A2S_PLAYER and A2S_RULES breaks immediately without 250ms/700ms stalls.
+    const epRepeat = Endpoint('198.51.100.96', 27015);
+    r.fake.udpServer(epRepeat.host, epRepeat.port)
+      ..on(infoReq, [
+        [...ff4, 0x41, ...chal1],
+      ])
+      ..on([...infoReq, ...chal1], [a2sInfo('CS 1.6 Repeat41', 'de_nuke', 4, 32, proto: 48)])
+      ..on([...ff4, 0x55, ...chal1], [
+        [...ff4, 0x41, ...chal1],
+      ])
+      ..on([...ff4, 0x55, 0xFF, 0xFF, 0xFF, 0xFF], [
+        [...ff4, 0x41, ...chal1],
+      ])
+      ..on([...ff4, 0x56, ...chal1], [
+        [...ff4, 0x41, ...chal1],
+      ])
+      ..on([...ff4, 0x56, 0xFF, 0xFF, 0xFF, 0xFF], [
+        [...ff4, 0x41, ...chal1],
+      ]);
+
+    final t2 = r.clock.nowMs();
+    final liveRepeat = await r.clock.run(() => r.q.live(cs16, epRepeat.host, epRepeat.port));
+    final elapsedRepeat = r.clock.nowMs() - t2;
+    expect(liveRepeat.info?.name, 'CS 1.6 Repeat41');
+    expect(liveRepeat.playersReceived, isFalse);
+    expect(elapsedRepeat, lessThan(300), reason: 'repeated 0x41 must break early instead of burning 250ms/700ms x 4');
   });
 }

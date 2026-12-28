@@ -84,11 +84,13 @@ void main() {
     expect(legacy.clientName, 'ioquake3');
     expect(lib.listRows().firstWhere((r) => r.entry.id == legacy.id).note, 'ioquake3');
 
-    // Newly added ioquake3 binary gets ioquake3 clientName instead of showing 1.36.
+    // Newly added ioquake3 binary gets ioquake3 clientName instead of showing 1.36, and colliding ioquake3 entries
+    // disambiguate their displayed notes by folder name.
     final addedPort = app.addExe(q3Def, r'C:\Games\Quake-3\ioquake3.x86_64.exe')!;
     final portEntry = lib.byId(addedPort.id)!;
     expect(portEntry.clientName, 'ioquake3');
-    expect(lib.listRows().firstWhere((r) => r.entry.id == portEntry.id).note, 'ioquake3');
+    expect(lib.listRows().firstWhere((r) => r.entry.id == portEntry.id).note, 'ioquake3 (Quake-3)');
+    expect(lib.listRows().firstWhere((r) => r.entry.id == legacy.id).note, 'ioquake3 (Legacy-Q3)');
 
     // Stock quake3.exe leaves clientName empty and displays 1.32.
     final addedStock = app.addExe(q3Def, r'C:\Games\Quake-3-Stock\quake3.exe')!;

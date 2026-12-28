@@ -30,11 +30,11 @@ void main() {
     for (final n in ['ms.cs16.net', 'master1.cs16.net', 'ms.gs4u.net']) {
       r.fake.names[n] = m1.host;
     }
+    final d = r.game('Counter-Strike 1.6');
     final s1 = r.fake.udpServer(m1.host, m1.port);
-    for (final fl in valveFilters('valve:goldsrc')) {
+    for (final fl in valveFilters(d.onlineSource)) {
       s1.on([0x31, 0xFF, ...latin1.encode('0.0.0.0:0\x00$fl\x00')], [_page(fl == r'\gamedir\cstrike' ? [a, b] : const [])]);
     }
-    final d = r.game('Half-Life (Steam)');
     var stop = false;
     final res = await r.clock.run(() => InternetLists(r.env).list(d, cancelled: () => stop));
     expect(res.rows.length, 2);

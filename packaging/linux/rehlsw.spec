@@ -26,6 +26,10 @@ Requires:       libepoxy
 Requires:       xz-libs
 Requires:       libstdc++
 Requires:       xdg-utils
+Recommends:     libayatana-appindicator-gtk3
+Recommends:     p7zip
+Recommends:     zenity
+Recommends:     traceroute
 
 %description
 reHLSW is a desktop game server browser, LAN scanner, and RCON administration

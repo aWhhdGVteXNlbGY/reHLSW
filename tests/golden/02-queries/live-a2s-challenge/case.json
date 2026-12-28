@@ -50,6 +50,7 @@
           "gameport": "41010",
           "name": "CS2 Retakes",
           "proto": "17",
+          "secure": "1",
           "vac": "1",
           "version": "1.40.4.2"
         },

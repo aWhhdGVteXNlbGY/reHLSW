@@ -100,13 +100,17 @@ void main() {
       expect(bandGraphSlots(316), 103);
     });
 
-    test('band graph: fixed top of 400 ms, 80 ms fills 20 %, above 400 full height, any answer at least 1 px', () {
+    test('band graph: dynamic scale (100 ms min, 50 ms steps up to 400 ms) and >= 3 px bar floor', () {
       const area = 34.0;
+      expect(bandGraphScale(const [21]), 100);
+      expect(bandGraphScale(const [110]), 150);
+      expect(bandGraphScale(const [900]), 400);
+      expect(bandGraphBar(21, area, top: bandGraphScale(const [21])), 7);
       expect(bandGraphBar(80, area) / area, closeTo(0.20, 0.02));
       expect(bandGraphBar(70, area) / area, lessThan(0.25));
       expect(bandGraphBar(400, area), area);
       expect(bandGraphBar(900, area), area);
-      expect(bandGraphBar(1, area), 1);
+      expect(bandGraphBar(1, area), 3);
       expect(bandGraphBar(200, 100), 50);
     });
 
@@ -166,6 +170,102 @@ void main() {
       expect(heard, after);
       expect(meter.inLine.every((v) => v == 0), isTrue);
       expect(meter.inText, '0 B/s');
+    });
+
+    test('baselineDetailLines uses core antiCheatOf policies and suppresses bare P0 display version', () {
+      final cs = catalog.byKey('counterstrike16')!;
+      final rust = catalog.byKey('rust')!;
+      final dayz = catalog.byKey('dayz')!;
+      final kf2 = catalog.byKey('killingfloor2')!;
+      final soldat = catalog.byKey('soldat')!;
+      final hlWon = catalog.byKey('halflife_won')!;
+
+      final rustRec = ServerRecord(
+        name: 'Rust Box',
+        game: rust.name,
+        players: 10,
+        max: 100,
+        map: 'Procedural Map',
+        pingMs: 25,
+        host: '198.51.100.1',
+        port: 28015,
+        raw: const <String, String>{'secure': '1'},
+      );
+      expect(baselineDetailLines(catalog, rust, rustRec), contains(('Anticheat', 'Easy Anti-Cheat')));
+
+      final dayzNoBe = ServerRecord(
+        name: 'DayZ Plain',
+        game: dayz.name,
+        players: 5,
+        max: 60,
+        map: 'chernarusplus',
+        pingMs: 30,
+        host: '198.51.100.2',
+        port: 2302,
+        raw: const <String, String>{'secure': '1'},
+      );
+      expect(baselineDetailLines(catalog, dayz, dayzNoBe).where((x) => x.$1 == 'Anticheat'), isEmpty);
+
+      final dayzBe = dayzNoBe.copyWith(raw: const <String, String>{'secure': '1', 'keywords': 'battleye,1pp'});
+      expect(baselineDetailLines(catalog, dayz, dayzBe), contains(('Anticheat', 'BattlEye')));
+
+      final kf2Rec = ServerRecord(
+        name: 'KF2 Box',
+        game: kf2.name,
+        players: 4,
+        max: 6,
+        map: 'KF-BurningParis',
+        pingMs: 20,
+        host: '198.51.100.3',
+        port: 7777,
+        raw: const <String, String>{'secure': '1'},
+      );
+      expect(baselineDetailLines(catalog, kf2, kf2Rec).where((x) => x.$1 == 'Anticheat'), isEmpty);
+
+      final soldatRec = ServerRecord(
+        name: 'Soldat Box',
+        game: soldat.name,
+        players: 2,
+        max: 12,
+        map: 'ctf_Ash',
+        pingMs: 0,
+        host: '198.51.100.4',
+        port: 23073,
+        raw: const <String, String>{'anticheat': 'true'},
+      );
+      expect(baselineDetailLines(catalog, soldat, soldatRec), contains(('Anticheat', 'Yes')));
+
+      final csRec = ServerRecord(
+        name: 'CS Box',
+        game: cs.name,
+        players: 8,
+        max: 32,
+        map: 'de_dust2',
+        pingMs: 15,
+        host: '198.51.100.5',
+        port: 27015,
+        raw: const <String, String>{'secure': '1'},
+      );
+      expect(baselineDetailLines(catalog, cs, csRec), contains(('Anticheat', 'Valve Anti-Cheat')));
+
+      final wonP0 = ServerRecord(
+        name: 'WON Server',
+        game: hlWon.name,
+        players: 0,
+        max: 16,
+        map: 'crossfire',
+        pingMs: 18,
+        host: '198.51.100.6',
+        port: 27015,
+        proto: 0,
+        version: 'P0',
+      );
+      expect(baselineDetailLines(catalog, hlWon, wonP0).where((x) => x.$1 == 'Version'), isEmpty);
+      expect(baselineDetailLines(catalog, hlWon, wonP0.copyWith(version: '(P0)')).where((x) => x.$1 == 'Version'), isEmpty);
+      expect(
+        baselineDetailLines(catalog, hlWon, wonP0.copyWith(version: '1.1.1.0 (P0)')).where((x) => x.$1 == 'Version').single.$2,
+        '1.1.1.0',
+      );
     });
   });
 

@@ -869,12 +869,50 @@ static gboolean window_state_cb(GtkWidget* /*widget*/,
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wdeprecated-declarations"
 
+static bool has_status_notifier_watcher() {
+  g_autoptr(GError) error = nullptr;
+  g_autoptr(GDBusConnection) bus =
+      g_bus_get_sync(G_BUS_TYPE_SESSION, nullptr, &error);
+  if (bus == nullptr) {
+    return false;
+  }
+  g_autoptr(GVariant) res = g_dbus_connection_call_sync(
+      bus, "org.freedesktop.DBus", "/org/freedesktop/DBus",
+      "org.freedesktop.DBus", "NameHasOwner",
+      g_variant_new("(s)", "org.kde.StatusNotifierWatcher"),
+      G_VARIANT_TYPE("(b)"), G_DBUS_CALL_FLAGS_NONE, 250, nullptr, nullptr);
+  if (res == nullptr) {
+    return false;
+  }
+  gboolean has_owner = FALSE;
+  g_variant_get(res, "(b)", &has_owner);
+  if (has_owner == FALSE) {
+    return false;
+  }
+  // Check IsStatusNotifierHostRegistered as well so stock GNOME or a daemon
+  // without an active tray host does not claim a visible tray icon exists.
+  g_autoptr(GVariant) prop = g_dbus_connection_call_sync(
+      bus, "org.kde.StatusNotifierWatcher", "/StatusNotifierWatcher",
+      "org.freedesktop.DBus.Properties", "Get",
+      g_variant_new("(ss)", "org.kde.StatusNotifierWatcher",
+                    "IsStatusNotifierHostRegistered"),
+      G_VARIANT_TYPE("(v)"), G_DBUS_CALL_FLAGS_NONE, 250, nullptr, nullptr);
+  if (prop != nullptr) {
+    g_autoptr(GVariant) val = nullptr;
+    g_variant_get(prop, "(v)", &val);
+    if (val != nullptr && g_variant_is_of_type(val, G_VARIANT_TYPE_BOOLEAN)) {
+      return g_variant_get_boolean(val) != FALSE;
+    }
+  }
+  return true;
+}
+
 static bool tray_is_embedded(MyApplication* app) {
   if (app == nullptr) {
     return false;
   }
   if (app->indicator != nullptr) {
-    return true;
+    return has_status_notifier_watcher();
   }
   return app->tray_icon != nullptr &&
          gtk_status_icon_is_embedded(app->tray_icon) != FALSE;
@@ -1005,26 +1043,6 @@ static void tray_popup_menu_cb(GtkStatusIcon* icon, guint button,
   }
   gtk_menu_popup(GTK_MENU(new_menu), nullptr, nullptr,
                  gtk_status_icon_position_menu, icon, button, activate_time);
-}
-
-static bool has_status_notifier_watcher() {
-  g_autoptr(GError) error = nullptr;
-  g_autoptr(GDBusConnection) bus =
-      g_bus_get_sync(G_BUS_TYPE_SESSION, nullptr, &error);
-  if (bus == nullptr) {
-    return false;
-  }
-  g_autoptr(GVariant) res = g_dbus_connection_call_sync(
-      bus, "org.freedesktop.DBus", "/org/freedesktop/DBus",
-      "org.freedesktop.DBus", "NameHasOwner",
-      g_variant_new("(s)", "org.kde.StatusNotifierWatcher"),
-      G_VARIANT_TYPE("(b)"), G_DBUS_CALL_FLAGS_NONE, 250, nullptr, nullptr);
-  if (res == nullptr) {
-    return false;
-  }
-  gboolean has_owner = FALSE;
-  g_variant_get(res, "(b)", &has_owner);
-  return has_owner != FALSE;
 }
 
 static bool setup_app_indicator(MyApplication* app, const gchar* icon_dir) {

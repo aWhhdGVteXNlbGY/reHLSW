@@ -101,6 +101,16 @@ Encrypted = -
         'hard link field': 'Path = hlink.txt\nSize = 0\nHard Link = other.txt\n',
         'encrypted entry': 'Path = secret.bin\nSize = 10\nEncrypted = +\n',
         'size cap exceeded': 'Path = huge.bin\nSize = ${maxUnpackedBytes + 1}\nAttributes = A\n',
+        'trailing space after dotdot': 'Path = .. /evil.exe\nSize = 10\nAttributes = A\n',
+        'triple dot segment': 'Path = .../evil.exe\nSize = 10\nAttributes = A\n',
+        'trailing dot on dir': 'Path = dir./file.txt\nSize = 10\nAttributes = A\n',
+        'trailing space on file': 'Path = file.txt \nSize = 10\nAttributes = A\n',
+        'windows reserved CON': 'Path = CON\nSize = 10\nAttributes = A\n',
+        'windows reserved NUL.txt': 'Path = sub/NUL.txt\nSize = 10\nAttributes = A\n',
+        'windows reserved COM1': 'Path = COM1/data.pk3\nSize = 10\nAttributes = A\n',
+        'forbidden angle bracket': 'Path = bad<name>.txt\nSize = 10\nAttributes = A\n',
+        'forbidden pipe': 'Path = a|b.txt\nSize = 10\nAttributes = A\n',
+        'forbidden wildcard': 'Path = a?b*.txt\nSize = 10\nAttributes = A\n',
       };
       for (final e in hostile.entries) {
         expect(
@@ -110,6 +120,12 @@ Encrypted = -
         );
       }
 
+      // Directory entries also count against maxUnpackedFiles.
+      expect(
+        () => validateSevenZipSltListing('Path = emptyDir\nFolder = +\nAttributes = D\n', item, allowPrograms: true, existingFiles: maxUnpackedFiles),
+        throwsA(isA<DownloadRefused>().having((e) => e.message, 'm', 'Too many files.')),
+      );
+
       // Existing file count at cap triggers Too many files.
       expect(
         () => validateSevenZipSltListing(safe, item, allowPrograms: true, existingFiles: maxUnpackedFiles),
@@ -117,14 +133,23 @@ Encrypted = -
       );
     });
 
-    test('validateBsdtarListing rejects symlinks, hardlinks, traversal, and size cap violations', () {
+    test('validateBsdtarListing handles owner/group spaces, caps directories, and rejects hostile paths', () {
       final item = ClientItem(name: 'Xash3D');
       const okTvf = '''
 drwxr-xr-x  0 0      0           0 Dec 28 02:11 valve/
 -rw-r--r--  0 0      0        1024 Dec 28 02:11 xash3d.exe
+-rw-r--r--  0 Domain User Domain Group 4096 Jan  5  2025 libSDL2.so
 ''';
-      const okTf = 'valve/\nxash3d.exe\n';
-      expect(validateBsdtarListing(okTvf, okTf, item, allowPrograms: true), 1);
+      const okTf = 'valve/\nxash3d.exe\nlibSDL2.so\n';
+      expect(validateBsdtarListing(okTvf, okTf, item, allowPrograms: true), 2);
+      expect(
+        parseBsdtarLineSize('-rw-r--r-- 0 Domain User Domain Group 4096 Jan 5 2025 libSDL2.so'.split(RegExp(r'\s+'))),
+        4096,
+      );
+      expect(
+        () => validateBsdtarListing('drwxr-xr-x 0 0 0 0 Dec 28 02:11 d/\n', 'd/\n', item, allowPrograms: true, existingFiles: maxUnpackedFiles),
+        throwsA(isA<DownloadRefused>().having((e) => e.message, 'm', 'Too many files.')),
+      );
 
       // Symlink
       expect(
@@ -160,7 +185,7 @@ drwxr-xr-x  0 0      0           0 Dec 28 02:11 valve/
       );
     });
 
-    test('extractSevenZip unpacks a real .7z archive cleanly when system 7-Zip is installed', () async {
+    test('extractSevenZip preserves mixed-case paths and skips disguised MZ extras without aborting', () async {
       final tool = findSevenZipTool();
       if (tool == null || tool.kind != SevenZipToolKind.sevenZip) {
         return;
@@ -172,11 +197,11 @@ drwxr-xr-x  0 0      0           0 Dec 28 02:11 valve/
         }
       });
       final srcDir = Directory(pjoin(tmp.path, 'src'))..createSync();
-      Directory(pjoin(srcDir.path, 'valve')).createSync();
-      File(pjoin(srcDir.path, 'xash3d.exe')).writeAsBytesSync(const <int>[0x4D, 0x5A, 0x90, 0x00]);
-      File(pjoin(pjoin(srcDir.path, 'valve'), 'extras.pk3')).writeAsStringSync('pk3-data');
+      Directory(pjoin(srcDir.path, 'Valve')).createSync();
+      File(pjoin(srcDir.path, 'Xash3D.exe')).writeAsBytesSync(const <int>[0x4D, 0x5A, 0x90, 0x00]);
+      File(pjoin(pjoin(srcDir.path, 'Valve'), 'Extras.pk3')).writeAsStringSync('pk3-data');
       final arcPath = pjoin(tmp.path, 'sample.7z');
-      final createRes = Process.runSync(tool.executable, <String>['a', '-y', arcPath, 'xash3d.exe', 'valve'], workingDirectory: srcDir.path);
+      final createRes = Process.runSync(tool.executable, <String>['a', '-y', arcPath, 'Xash3D.exe', 'Valve'], workingDirectory: srcDir.path);
       expect(createRes.exitCode, 0, reason: '${createRes.stdout}\n${createRes.stderr}');
 
       const fs = IoLibFs();
@@ -191,11 +216,36 @@ drwxr-xr-x  0 0      0           0 Dec 28 02:11 valve/
         allowPrograms: true,
       );
       expect(count, 2);
+      expect(staged.files, containsAll(<String>['Xash3D.exe', 'Valve/Extras.pk3']));
       staged.commit();
 
-      expect(File(pjoin(target, 'xash3d.exe')).existsSync(), isTrue);
-      expect(File(pjoin(pjoin(target, 'valve'), 'extras.pk3')).readAsStringSync(), 'pk3-data');
+      expect(File(pjoin(target, 'Xash3D.exe')).existsSync(), isTrue);
+      expect(File(pjoin(pjoin(target, 'Valve'), 'Extras.pk3')).readAsStringSync(), 'pk3-data');
       expect(Directory('${staged.stage}.7z').existsSync(), isFalse);
+
+      // Extra archive containing a disguised MZ program under a .pk3 extension skips it instead of aborting.
+      final extraSrc = Directory(pjoin(tmp.path, 'extra_src'))..createSync();
+      File(pjoin(extraSrc.path, 'Fake.pk3')).writeAsBytesSync(const <int>[0x4D, 0x5A, 0x90, 0x00]);
+      File(pjoin(extraSrc.path, 'Real.pk3')).writeAsStringSync('REAL-PK3');
+      final extraArc = pjoin(tmp.path, 'extra.7z');
+      final extraRes = Process.runSync(tool.executable, <String>['a', '-y', extraArc, 'Fake.pk3', 'Real.pk3'], workingDirectory: extraSrc.path);
+      expect(extraRes.exitCode, 0, reason: '${extraRes.stdout}\n${extraRes.stderr}');
+
+      final extraTarget = pjoin(tmp.path, 'extra_out');
+      final extraStaged = StagedFiles(fs, extraTarget);
+      final extraCount = await extractSevenZip(
+        tool: tool,
+        archivePath: extraArc,
+        item: ClientItem(name: 'ExtraPack'),
+        staged: extraStaged,
+        fs: fs,
+        allowPrograms: false,
+      );
+      expect(extraCount, 1);
+      expect(extraStaged.files, <String>{'Real.pk3'});
+      extraStaged.commit();
+      expect(File(pjoin(extraTarget, 'Real.pk3')).existsSync(), isTrue);
+      expect(File(pjoin(extraTarget, 'Fake.pk3')).existsSync(), isFalse);
     });
   });
 
@@ -233,10 +283,16 @@ drwxr-xr-x  0 0      0           0 Dec 28 02:11 valve/
           );
           await t.pumpAndSettle();
 
+          expect(find.byKey(const ValueKey<String>('official:path')), findsNothing, reason: '$look ${g.key}: hide INSTALL TO for manual-only');
           expect(find.byKey(const ValueKey<String>('official:download')), findsNothing, reason: '$look ${g.key}');
           expect(find.byKey(const ValueKey<String>('official:disk')), findsNothing, reason: '$look ${g.key}');
           expect(find.byKey(const ValueKey<String>('dialog-button:Install')), findsNothing, reason: '$look ${g.key}');
           expect(find.byKey(const ValueKey<String>('dialog-button:Open download page')), findsOneWidget, reason: '$look ${g.key}');
+          if (g.key == 'ut99') {
+            final dlgH = t.getSize(find.byKey(const ValueKey<String>('dialog:official'))).height;
+            expect(dlgH, lessThan(400), reason: '$look ut99 must use compact manual-only dialog height');
+            expect(find.byKey(const ValueKey<String>('title:maximize')), findsNothing, reason: '$look install dialog must not show maximize button');
+          }
 
           await t.tap(find.byKey(const ValueKey<String>('dialog-button:Open download page')));
           await t.pumpAndSettle();
@@ -343,13 +399,15 @@ drwxr-xr-x  0 0      0           0 Dec 28 02:11 valve/
       );
       await t.pumpAndSettle();
 
-      // Initially manual-only without copyData -> Open download page shown, Install hidden.
+      // Initially manual-only without copyData -> INSTALL TO hidden, Open download page shown, Install hidden.
+      expect(find.byKey(const ValueKey<String>('official:path')), findsNothing);
       expect(find.byKey(const ValueKey<String>('dialog-button:Open download page')), findsOneWidget);
       expect(find.byKey(const ValueKey<String>('dialog-button:Install')), findsNothing);
 
-      // Tick Copy game files from existing folder -> Install appears!
+      // Tick Copy game files from existing folder -> INSTALL TO and Install appear!
       await t.tap(find.byKey(const ValueKey<String>('official:data-copy')));
       await t.pumpAndSettle();
+      expect(find.byKey(const ValueKey<String>('official:path')), findsOneWidget);
       expect(find.byKey(const ValueKey<String>('dialog-button:Install')), findsOneWidget);
       expect(find.byKey(const ValueKey<String>('dialog-button:Open download page')), findsNothing);
 

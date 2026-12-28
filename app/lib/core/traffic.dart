@@ -12,6 +12,7 @@ class TrafficMeter extends ChangeNotifier {
   final int points;
   final List<double> inRates = <double>[];
   final List<double> outRates = <double>[];
+  int _nonZeroSamples = 0;
 
   /// One sample: the rate of the last whole second, the shown rate over the last 3 s. Listeners hear it only when the
   /// graphs or the rates look different (an idle meter draws no frame).
@@ -21,14 +22,28 @@ class TrafficMeter extends ChangeNotifier {
       return;
     }
     final (i, o) = t.rate(seconds: 1);
+    final ti = inText, to = outText;
+    // Fast-path when completely idle: buffer is already flat at 0 and 3 s rate text is unchanged.
+    if (i == 0 && o == 0 && _nonZeroSamples == 0 && ti == _inText && to == _outText) {
+      if (inRates.length < points) {
+        inRates.add(0);
+        outRates.add(0);
+      }
+      return;
+    }
+    if (i != 0 || o != 0) {
+      _nonZeroSamples++;
+    }
     inRates.add(i);
     outRates.add(o);
     while (inRates.length > points) {
-      inRates.removeAt(0);
-      outRates.removeAt(0);
+      final oldI = inRates.removeAt(0);
+      final oldO = outRates.removeAt(0);
+      if (oldI != 0 || oldO != 0) {
+        _nonZeroSamples--;
+      }
     }
     final li = graphLine(inRates, points), lo = graphLine(outRates, points);
-    final ti = inText, to = outText;
     if (listEquals(li, _inLine) && listEquals(lo, _outLine) && ti == _inText && to == _outText) {
       return;
     }
@@ -39,12 +54,12 @@ class TrafficMeter extends ChangeNotifier {
     notifyListeners();
   }
 
-  late List<double> _inLine = graphLine(inRates, points), _outLine = graphLine(outRates, points);
+  late List<double> _inLine = List<double>.filled(points, 0.0), _outLine = List<double>.filled(points, 0.0);
   String _inText = rateText(0), _outText = rateText(0);
 
   /// The graph lines: [points] values (the time before the first sample is 0), a 5 s moving average.
-  List<double> get inLine => graphLine(inRates, points);
-  List<double> get outLine => graphLine(outRates, points);
+  List<double> get inLine => _inLine;
+  List<double> get outLine => _outLine;
 
   (double, double) get shown => traffic?.rate(seconds: 3) ?? (0, 0);
   String get inText => rateText(shown.$1);
@@ -103,15 +118,38 @@ String grouped(int n) {
 
 /// A graph line of [points] values from the last samples: left padded with 0, smoothed by a moving average of [window].
 List<double> graphLine(List<double> samples, int points, {int window = 5}) {
-  final raw = <double>[...List<double>.filled((points - samples.length).clamp(0, points), 0), ...samples.skip((samples.length - points).clamp(0, samples.length))];
-  return <double>[
-    for (var i = 0; i < raw.length; i++)
-      () {
-        final from = (i - window + 1).clamp(0, raw.length);
-        final part = raw.sublist(from, i + 1);
-        return part.reduce((a, b) => a + b) / part.length;
-      }(),
-  ];
+  if (points <= 0) {
+    return const <double>[];
+  }
+  final w = window < 1 ? 1 : window;
+  final pad = (points - samples.length).clamp(0, points);
+  final skip = (samples.length - points).clamp(0, samples.length);
+  double rawAt(int i) => i < pad ? 0.0 : samples[skip + i - pad];
+  final out = List<double>.filled(points, 0.0);
+  var sum = 0.0;
+  var nonZero = 0;
+  for (var i = 0; i < points; i++) {
+    final add = rawAt(i);
+    if (add != 0.0) {
+      sum += add;
+      nonZero++;
+    }
+    if (i >= w) {
+      final sub = rawAt(i - w);
+      if (sub != 0.0) {
+        sum -= sub;
+        nonZero--;
+      }
+    }
+    if (nonZero <= 0) {
+      sum = 0.0;
+      out[i] = 0.0;
+    } else {
+      final count = i + 1 < w ? i + 1 : w;
+      out[i] = (sum < 0.0 ? 0.0 : sum) / count;
+    }
+  }
+  return out;
 }
 
 /// The top of a graph: the largest value with 10 % room, at least [floor] (1 KB/s): idle traffic stays a flat line near the

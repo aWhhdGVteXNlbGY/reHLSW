@@ -34,8 +34,8 @@ extras:
   - name: Doom 3 on Steam
     manual: yes
     page: https://store.steampowered.com/app/9050/
-    group: Game data
+    group: Store
   - name: Doom 3 on GOG
     manual: yes
     page: https://www.gog.com/en/game/doom_3
-    group: Game data
+    group: Store

@@ -62,11 +62,25 @@ Future<void> udpMasterRead(QueryEnv env, String host, int port, List<int> reques
     if (cancelled?.call() ?? false) return;
     final until = env.clock.nowMs() + udpTotalMs;
     await udp.send(request);
+    var gotAny = false;
+    var retried = false;
     while (!(cancelled?.call() ?? false)) {
       final left = until - env.clock.nowMs();
       if (left <= 0) return;
-      final d = await udp.receive(left < quietMs ? left : quietMs);
-      if (d == null || (cancelled?.call() ?? false)) return;
+      final waitMs = !gotAny && !retried ? (quietMs < 1200 ? quietMs : 1200) : quietMs;
+      var d = await udp.receive(left < waitMs ? left : waitMs);
+      if (cancelled?.call() ?? false) return;
+      if (d == null && !gotAny && !retried) {
+        retried = true;
+        final left2 = until - env.clock.nowMs();
+        if (left2 <= 0) return;
+        await udp.send(request);
+        final retryWait = quietMs < 1500 ? quietMs : 1500;
+        d = await udp.receive(left2 < retryWait ? left2 : retryWait);
+        if (cancelled?.call() ?? false) return;
+      }
+      if (d == null) return;
+      gotAny = true;
       // the reader says when a packet is an answer of its protocol (rule 73a): any byte would count, so
       // junk from a master would read as "0 servers from the master"
       if (!onPacket(d)) return;

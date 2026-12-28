@@ -517,13 +517,17 @@ void main() {
       expect(net.lastViewportEndpoints.length, 16);
       expect(net.lastViewportEndpoints.map((e) => e.port).toSet(), containsAll([27031, 27038]));
 
-      // Port 27015 was silent twice in a row (consecutiveSilent == 2) -> dead-row backoff >= 120s!
+      // Port 27015 was silent twice in a row (consecutiveSilent == 2) -> offline rows now sort below online rows,
+      // and dead-row backoff >= 120s applies while it is in the viewport.
       final deadRow = m.internetList!.rows.firstWhere((r) => r.rec.port == 27015);
       expect(deadRow.consecutiveSilent, 2);
+      expect(deadRow.online, isFalse);
+      final deadIdx = m.view.indexOf(deadRow);
+      expect(deadIdx, m.view.length - 1);
 
-      // At +30s (< 120s): port 27015 must be skipped by backoff.
+      // At +30s (< 120s): port 27015 is in the viewport but must be skipped by backoff.
       clock = clock.add(const Duration(seconds: 30));
-      m.setViewport(0, 5);
+      m.setViewport(deadIdx, 5);
       await m.refreshViewport(periodic: true);
       expect(net.lastViewportEndpoints.where((e) => e.port == 27015), isEmpty, reason: 'dead-row 120s backoff');
 

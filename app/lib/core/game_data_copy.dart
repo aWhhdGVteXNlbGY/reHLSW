@@ -222,16 +222,48 @@ Future<GameDataCopyResult> copyGameDataFiles({
   final madeDirs = <String>[];
   String? part;
 
-  void makeDirs(String dir) {
-    for (var cur = dir; cur.isNotEmpty && !fs.dirExists(cur);) {
-      madeDirs.add(cur);
-      final up = pdir(cur);
-      if (up == cur) {
-        break;
-      }
-      cur = up;
+  if (!fs.dirExists(target)) {
+    if (isLink(target) || fs.exists(target)) {
+      throw DownloadRefused('Path leaves the install folder: $target');
     }
-    fs.mkdirs(dir);
+    madeDirs.add(target);
+    fs.mkdirs(target);
+  }
+  final targetReal = pnorm(fs.realPath(target));
+  final targetPrefix = targetReal.endsWith('/') ? targetReal : '$targetReal/';
+
+  void prepareDestDir(String relFromTarget) {
+    final parts = relFromTarget.split('/');
+    var cur = target;
+    for (var i = 0; i < parts.length - 1; i++) {
+      cur = pjoin(cur, parts[i]);
+      if (fs.exists(cur)) {
+        throw DownloadRefused('Path is not a folder: $relFromTarget');
+      }
+      if (isLink(cur)) {
+        throw DownloadRefused('Path leaves the install folder: $relFromTarget');
+      }
+      if (!fs.dirExists(cur)) {
+        final pre = pnorm(fs.realPath(cur));
+        if (pre != targetReal && !pre.startsWith(targetPrefix) && pre != pnorm(cur)) {
+          throw DownloadRefused('Path leaves the install folder: $relFromTarget');
+        }
+        madeDirs.add(cur);
+        try {
+          fs.mkdirs(cur);
+        } on Object {
+          throw DownloadRefused('Path leaves the install folder: $relFromTarget');
+        }
+      }
+      final rp = pnorm(fs.realPath(cur));
+      if (rp != targetReal && !rp.startsWith(targetPrefix)) {
+        throw DownloadRefused('Path leaves the install folder: $relFromTarget');
+      }
+    }
+    final destFull = pjoin(target, relFromTarget);
+    if (isLink(destFull) || fs.dirExists(destFull)) {
+      throw DownloadRefused('Path leaves the install folder: $relFromTarget');
+    }
   }
 
   Future<void> takeBack() async {
@@ -271,9 +303,13 @@ Future<GameDataCopyResult> copyGameDataFiles({
       if (job.cancelled) {
         throw const DownloadRefused('Cancelled.', kind: DownloadFailureKind.cancelled);
       }
+      final relFromTarget = intoTrim.isEmpty ? item.rel : '$intoTrim/${item.rel}';
+      if (!safeRelative(relFromTarget)) {
+        throw DownloadRefused('Path leaves the install folder: $relFromTarget');
+      }
+      prepareDestDir(relFromTarget);
       final destFull = pjoin(destBase, item.rel);
       final partFull = '$destFull.rehlsw-part';
-      makeDirs(pdir(destFull));
       final reader = fs.openRead(item.src);
       if (reader == null) {
         throw DownloadRefused('Could not read ${item.src}.', kind: DownloadFailureKind.localDisk);

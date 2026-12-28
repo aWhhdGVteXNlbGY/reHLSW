@@ -57,6 +57,7 @@
           "gameport": "27015",
           "name": "Server Name Placeholder xxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
           "proto": "48",
+          "secure": "1",
           "vac": "1",
           "version": "1.1.2.7/Stdio"
         },

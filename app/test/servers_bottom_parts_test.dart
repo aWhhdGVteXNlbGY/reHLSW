@@ -1,13 +1,18 @@
 // 05 L2, L32, 13 S34: the filter band, the button row and the navigation bar at widths where not everything fits.
+import 'dart:io';
+
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:rehlsw/core/lang.dart';
 import 'package:rehlsw/core/servers_model.dart';
 import 'package:rehlsw/core/traffic.dart';
+import 'package:rehlsw/theme/theme.dart';
 import 'package:rehlsw/ui/servers/bottom_parts.dart';
 import 'package:rehlsw/ui/servers/lists_parts.dart' show showNote;
 import 'package:rehlsw/ui/widgets/controls.dart' show ToggleSwitch;
+import 'package:rehlsw_core/rehlsw_core.dart';
+import 'package:rehlsw_platform/rehlsw_platform.dart' as plat;
 
 import 'model_test.dart' show q3Net;
 import 'skins_support.dart' show chooseTab, faces, pumpSkin, settle;
@@ -21,7 +26,7 @@ void main() {
     t.view.devicePixelRatio = 1;
     addTearDown(t.view.reset);
     final m = model(net: q3Net());
-    for (final width in const <double>[770, 1300]) {
+    for (final width in const <double>[660, 1300]) {
       await t.pumpWidget(RehlswHost(key: UniqueKey(), child: SizedBox(width: width, child: FilterBand(model: m, height: 110, mayStack: false))));
       await t.pump();
       await t.pump();
@@ -31,7 +36,7 @@ void main() {
         expect(t.getRect(key('check:$name')).right, lessThanOrEqualTo(reset.left), reason: '$name at $width');
       }
       final second = t.getRect(key('check:Hide unresponsive'));
-      expect(second.top, width < 800 ? greaterThan(first.top) : first.top, reason: '$width');
+      expect(second.top, width < 700 ? greaterThan(first.top) : first.top, reason: '$width');
     }
   });
 
@@ -81,14 +86,14 @@ void main() {
     final below = FocusNode(debugLabel: 'below');
     addTearDown(name.dispose);
     addTearDown(below.dispose);
-    // 770 wide and 110 high: the second column stands under the first and the band scrolls
+    // 660 wide and 110 high: the second column stands under the first and the band scrolls
     await t.pumpWidget(
       RehlswHost(
         // the reading order of the program's window
         child: FocusTraversalGroup(
           policy: ReadingOrderTraversalPolicy(),
           child: SizedBox(
-            width: 770,
+            width: 660,
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: <Widget>[
@@ -276,5 +281,132 @@ void main() {
     final txt = t.widget<Text>(find.text('Alle Fenster schlie\u00dfen, wenn ein Spiel gestartet wird'));
     expect(txt.maxLines, 2);
     expect(txt.softWrap, isTrue);
+  });
+
+  testWidgets('filter band at 1020 px: DayZ -> L4D2 -> Rust -> LAN keeps 2 columns and Reset unclipped in English and German', (t) async {
+    await faces(t);
+    final dayz = catalog.byKey('dayz')!.name;
+    final l4d2 = catalog.byKey('left4dead2')!.name;
+    final rust = catalog.byKey('rust')!.name;
+    final germanBytes = File('../data/lang/German.txt').readAsBytesSync();
+    final langFs = plat.MemFs()..write('/ship/lang/German.txt', germanBytes);
+    final langs = Lang.files(langFs, '/ship', '/user');
+    addTearDown(() => Lang.use('English', const <String, String>{}));
+
+    for (final lang in const <String>['English', 'German']) {
+      if (lang == 'German') {
+        await Lang.loadNow(langs, 'German');
+      } else {
+        Lang.use('English', const <String, String>{});
+      }
+      for (final density in const <String>['compact', 'default']) {
+        final net = FakeNet(
+          internet: <String, List<ServerRecord>>{
+            dayz: <ServerRecord>[rec('DayZ Official EU', '198.51.100.1', 2302, game: dayz, map: 'chernarusplus')],
+            l4d2: <ServerRecord>[
+              ServerRecord(
+                name: 'Valve Left4Dead 2 Falkenstein Server',
+                game: l4d2,
+                players: 3,
+                max: 4,
+                map: 'c2m1_highway',
+                pingMs: 28,
+                host: '138.199.142.210',
+                port: 27015,
+                folder: 'left4dead2',
+                mode: 'Coop',
+                appId: 550,
+              ),
+            ],
+            rust: <ServerRecord>[rec('Rustafied EU', '198.51.100.2', 28015, game: rust, map: 'Procedural Map')],
+          },
+          lan: <ServerRecord>[rec('LAN Box', '192.168.1.5', 27015, game: l4d2, map: 'c1m1_hotel')],
+        );
+        final (m, ui, _) = await pumpSkin(t, 'reHLSW', size: const Size(1020, 744), net: net);
+        m.settings.set('ui.density', density);
+        ui.setSidebarWidth(220);
+        ui.setFilters(true);
+        ui.setInfo(false);
+        await t.pump();
+        await t.pump();
+
+        Future<void> verify(String label, List<String> col2Checks) async {
+          await t.pump();
+          await t.pump();
+          final tag = '$lang/$density/$label';
+          final band = t.getRect(key('filter-band'));
+          final col1First = t.getRect(key('check:Server not full'));
+          final col1Last = t.getRect(key('check:Is not password protected'));
+          final reset = t.getRect(key('filter:reset'));
+          expect(col1Last.bottom, lessThanOrEqualTo(band.bottom), reason: '$tag col1 clipped');
+          expect(reset.bottom, lessThanOrEqualTo(band.bottom), reason: '$tag Reset clipped vertically');
+          expect(reset.right, lessThanOrEqualTo(band.right), reason: '$tag Reset clipped horizontally');
+          expect(key('scroll:filters'), findsNothing, reason: '$tag unexpected filter scrollbar');
+          expect(t.getRect(key('check:${col2Checks.first}')).top, col1First.top, reason: '$tag col2 wrapped under col1');
+          for (final c in col2Checks) {
+            final r = t.getRect(key('check:$c'));
+            expect(r.left, greaterThan(col1First.left), reason: '$tag $c not in column 2');
+            expect(r.right, lessThanOrEqualTo(reset.left), reason: '$tag $c overlaps Reset');
+            expect(r.bottom, lessThanOrEqualTo(band.bottom), reason: '$tag $c clipped below band');
+          }
+        }
+
+        // DayZ -> L4D2 (Official Valve servers) -> Rust -> LAN
+        m.chooseGame(dayz);
+        await t.runAsync(() => Future<void>.delayed(Duration.zero));
+        await verify('DayZ', const <String>['Hide unresponsive', 'Hide fake servers', 'No bots']);
+
+        m.chooseGame(l4d2);
+        await t.runAsync(() => Future<void>.delayed(Duration.zero));
+        await verify('L4D2', const <String>['Hide unresponsive', 'Hide fake servers', 'Official Valve servers']);
+
+        m.chooseGame(rust);
+        await t.runAsync(() => Future<void>.delayed(Duration.zero));
+        await verify('Rust', const <String>['Hide unresponsive', 'Hide fake servers', 'No bots']);
+
+        await chooseTab(t, 'reHLSW', ServersTab.lan);
+        await t.runAsync(() => Future<void>.delayed(Duration.zero));
+        await verify('LAN', const <String>['Scan only installed games', 'Hide unresponsive', 'No bots']);
+
+        // Reset button stays reachable after switching through L4D2 -> Rust -> LAN
+        m.setFilters(name: 'abc');
+        await t.pump();
+        await t.tap(key('filter:reset'));
+        await t.pump();
+        expect(m.fName, isEmpty, reason: '$lang/$density Reset tap failed');
+
+        await settle(t);
+        await t.pumpWidget(const SizedBox());
+      }
+    }
+  });
+
+  testWidgets('filter band stacks cleanly below stackBelow so heightFor and layout keep checkboxes and Reset unclipped', (t) async {
+    await faces(t);
+    final m = model(net: q3Net());
+    final metrics = metricsFor(preset: plat.SizePreset.compact, textPx: 0);
+    const narrowW = FilterBand.stackBelow - 10;
+    final h = FilterBand.heightFor(metrics, narrowW);
+    expect(h, metrics.heightBandFilters + metrics.px(72));
+    await t.pumpWidget(
+      RehlswHost(
+        child: SizedBox(
+          width: narrowW,
+          child: FilterBand(model: m, height: h, mayStack: true),
+        ),
+      ),
+    );
+    await t.pump();
+    await t.pump();
+    final band = t.getRect(key('filter-band'));
+    final first = t.getRect(key('check:Server not full'));
+    final second = t.getRect(key('check:Hide unresponsive'));
+    final reset = t.getRect(key('filter:reset'));
+    expect(second.top, first.top);
+    expect(second.left, greaterThan(first.left));
+    expect(t.getRect(key('check:No bots')).bottom, lessThanOrEqualTo(band.bottom));
+    expect(reset.bottom, lessThanOrEqualTo(band.bottom));
+    expect(key('scroll:filters'), findsNothing);
+    await t.pumpWidget(const SizedBox());
   });
 }

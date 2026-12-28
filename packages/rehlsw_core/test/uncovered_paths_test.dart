@@ -176,14 +176,18 @@ void main() {
       expect(cached, startsWith('7 servers were left out of this list.'));
     });
 
-    test('at most 5000 rows and 6 kinds', () {
+    test('at most 5000 rows with 6 top kinds, other reasons sum and cap note', () {
       final log = [
         for (var i = 0; i < 6000; i++) FakeEntry(FakeItem('203.0.113.${i % 250}', 1000 + i, 'x', 0, 32, 0, true, false), 'reason ${i % 9}')
       ];
       final (_, text) = hiddenReport(6000, log, 'G');
       final lines = text.trimRight().split('\n');
-      expect(lines.length, 1 + 6 + 5000);
+      expect(lines.length, 1 + 6 + 1 + 1 + 5000);
       expect(lines.skip(1).take(6).every((l) => RegExp(r'^\d+  reason \d$').hasMatch(l)), isTrue);
+      expect(lines[7], endsWith('  other reasons'));
+      expect(lines[8], 'Showing first 5000 of 6000 servers');
+      final kindSum = lines.skip(1).take(7).fold<int>(0, (acc, l) => acc + int.parse(l.split('  ').first));
+      expect(kindSum, 6000);
     });
   });
 

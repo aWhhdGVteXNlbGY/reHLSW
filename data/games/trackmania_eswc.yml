@@ -22,7 +22,3 @@ join-templates:
       file: TmNationsESWC.exe
       password: ['/serverpassword=<PASSWORD>']
       connect: ['/join=<CONNECTADDRPORT>']
-
-icons:
-  defs:
-    trackmania_eswc: trackmania_nf
