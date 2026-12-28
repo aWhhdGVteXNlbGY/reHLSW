@@ -860,6 +860,7 @@ GeoIP => GeoIP
 Offline GeoIP (Country & Region) => 离线 GeoIP (国家与地区)
 Split EU region into sub-regions => 将 EU 地区拆分为子地区
 Filter by country instead of region => 按国家而非地区筛选
+Russia / East => 俄罗斯 / 东部
 Font => 字体
 Default (Lucida Sans Unicode) => 默认 (Lucida Sans Unicode)
 Change value... => 修改值...

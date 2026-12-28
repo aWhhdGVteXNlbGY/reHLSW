@@ -152,6 +152,42 @@ void main() {
         countryName: 'France',
         geoRegion: 'EU',
       );
+      final ruRow = ServerRow(
+        name: 'Moscow CS',
+        game: 'Half-Life (Steam)',
+        host: '198.51.100.30',
+        port: 27015,
+        countryCode: 'RU',
+        countryName: 'Russia',
+        geoRegion: 'Russia / East',
+      );
+      final uaRow = ServerRow(
+        name: 'Kyiv CS',
+        game: 'Half-Life (Steam)',
+        host: '198.51.100.31',
+        port: 27015,
+        countryCode: 'UA',
+        countryName: 'Ukraine',
+        geoRegion: 'Russia / East',
+      );
+      final byRow = ServerRow(
+        name: 'Minsk CS',
+        game: 'Half-Life (Steam)',
+        host: '198.51.100.32',
+        port: 27015,
+        countryCode: 'BY',
+        countryName: 'Belarus',
+        geoRegion: 'Russia / East',
+      );
+      final roRow = ServerRow(
+        name: 'Bucharest CS',
+        game: 'Half-Life (Steam)',
+        host: '198.51.100.33',
+        port: 27015,
+        countryCode: 'RO',
+        countryName: 'Romania',
+        geoRegion: 'EU',
+      );
       final usRow = ServerRow(
         name: 'NYC Arena',
         game: 'Quake 3 Arena',
@@ -190,10 +226,30 @@ void main() {
       expect(fEu.narrowing, isTrue);
       expect(fEu.match(deRow, catalog), isTrue);
       expect(fEu.match(frRow, catalog), isTrue);
+      expect(fEu.match(roRow, catalog), isTrue);
+      expect(fEu.match(ruRow, catalog), isFalse);
+      expect(fEu.match(uaRow, catalog), isFalse);
+      expect(fEu.match(byRow, catalog), isFalse);
       expect(fEu.match(usRow, catalog), isFalse);
       expect(fEu.match(wdEuCentralRow, catalog), isTrue);
       expect(fEu.match(wdEuNorthRow, catalog), isTrue);
       expect(fEu.match(wdNaRow, catalog), isFalse);
+
+      final fRuEast = ServerFilter()..geoRegion = 'Russia / East';
+      expect(fRuEast.narrowing, isTrue);
+      expect(fRuEast.match(ruRow, catalog), isTrue);
+      expect(fRuEast.match(uaRow, catalog), isTrue);
+      expect(fRuEast.match(byRow, catalog), isTrue);
+      expect(fRuEast.match(deRow, catalog), isFalse);
+      expect(fRuEast.match(roRow, catalog), isFalse);
+      expect(fRuEast.match(usRow, catalog), isFalse);
+      expect(fRuEast.match(wdEuCentralRow, catalog), isFalse);
+
+      final fEuEast = ServerFilter()..geoRegion = 'EU East';
+      expect(fEuEast.match(roRow, catalog), isTrue);
+      expect(fEuEast.match(ruRow, catalog), isFalse);
+      expect(fEuEast.match(uaRow, catalog), isFalse);
+      expect(fEuEast.match(byRow, catalog), isFalse);
 
       // EU sub-region filters match matching European GeoIP rows and matching WARDOGS sub-regions only.
       final fEuCentral = ServerFilter()..geoRegion = 'EU Central';
@@ -225,6 +281,7 @@ void main() {
       const expectedNonWardogs = <String>[
         'All',
         'EU',
+        'Russia / East',
         'North America',
         'South America',
         'Asia',
@@ -314,6 +371,7 @@ void main() {
       const broadChoices = <String>[
         'All',
         'EU',
+        'Russia / East',
         'North America',
         'South America',
         'Asia',
@@ -328,6 +386,7 @@ void main() {
         'EU East',
         'EU North',
         'EU South',
+        'Russia / East',
         'North America',
         'South America',
         'Asia',
@@ -612,7 +671,7 @@ void main() {
       expect(tsv, contains('VAC'));
 
       // Global region filter narrows live rows.
-      expect(m.geoRegions, const <String>['All', 'EU', 'North America', 'South America', 'Asia', 'Oceania', 'Middle East', 'Africa']);
+      expect(m.geoRegions, const <String>['All', 'EU', 'Russia / East', 'North America', 'South America', 'Asia', 'Oceania', 'Middle East', 'Africa']);
       m.setFilters(geoRegion: 'EU');
       expect(m.view.length, 1);
       expect(m.view.first.rec.host, '198.51.100.10');

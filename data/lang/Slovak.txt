@@ -860,6 +860,7 @@ GeoIP => GeoIP
 Offline GeoIP (Country & Region) => Offline GeoIP (Krajina a Región)
 Split EU region into sub-regions => Rozdeliť región EU na podregióny
 Filter by country instead of region => Filtrovať podľa krajiny namiesto regiónu
+Russia / East => Rusko / Východ
 Font => Písmo
 Default (Lucida Sans Unicode) => Predvolené (Lucida Sans Unicode)
 Change value... => Zmeniť hodnotu...

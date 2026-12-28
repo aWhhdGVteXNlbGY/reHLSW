@@ -211,6 +211,7 @@ void main() {
         seenRegions,
         unorderedEquals([
           'EU',
+          'Russia / East',
           'North America',
           'South America',
           'Asia',
@@ -230,12 +231,25 @@ void main() {
         ]),
       );
 
+      for (final cc in const <String>['RU', 'BY', 'UA', 'MD', 'GE', 'AM', 'AZ', 'KZ', 'KG', 'TJ', 'TM', 'UZ']) {
+        final loc = OfflineGeoIp.byCountryCode(cc);
+        expect(loc, isNotNull, reason: cc);
+        expect(loc!.regionKey, GeoRegion.russiaEast.key, reason: cc);
+        expect(loc.regionLabel, 'Russia / East', reason: cc);
+        expect(loc.subRegionKey, isEmpty, reason: cc);
+        expect(loc.subRegionLabel, isEmpty, reason: cc);
+      }
+
       expect(OfflineGeoIp.byCountryCode('de')?.regionLabel, 'EU');
       expect(OfflineGeoIp.byCountryCode('de')?.subRegionLabel, 'EU Central');
+      expect(OfflineGeoIp.byCountryCode('pl')?.regionLabel, 'EU');
+      expect(OfflineGeoIp.byCountryCode('pl')?.subRegionLabel, 'EU Central');
       expect(OfflineGeoIp.byCountryCode('fr')?.regionLabel, 'EU');
       expect(OfflineGeoIp.byCountryCode('fr')?.subRegionLabel, 'EU West');
-      expect(OfflineGeoIp.byCountryCode('ua')?.regionLabel, 'EU');
-      expect(OfflineGeoIp.byCountryCode('ua')?.subRegionLabel, 'EU East');
+      expect(OfflineGeoIp.byCountryCode('ro')?.regionLabel, 'EU');
+      expect(OfflineGeoIp.byCountryCode('ro')?.subRegionLabel, 'EU East');
+      expect(OfflineGeoIp.byCountryCode('bg')?.regionLabel, 'EU');
+      expect(OfflineGeoIp.byCountryCode('bg')?.subRegionLabel, 'EU East');
       expect(OfflineGeoIp.byCountryCode('fi')?.regionLabel, 'EU');
       expect(OfflineGeoIp.byCountryCode('fi')?.subRegionLabel, 'EU North');
       expect(OfflineGeoIp.byCountryCode('it')?.regionLabel, 'EU');

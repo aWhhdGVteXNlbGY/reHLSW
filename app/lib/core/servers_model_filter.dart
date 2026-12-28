@@ -978,6 +978,7 @@ mixin _ServersModelFilter on _ServersModelBase {
     }
     return switch (geoRegionKeyOf(trimmed)) {
       'eu' => 'EU',
+      'russia_east' => 'RU/East',
       'north_america' => 'NA',
       'south_america' => 'SA',
       'asia' => 'AS',

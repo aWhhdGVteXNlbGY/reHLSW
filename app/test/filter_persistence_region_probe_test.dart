@@ -84,7 +84,10 @@ void main() {
     geoDb = OfflineGeoIp.fromBytes(
       OfflineGeoIp.encodeCsv(
         '8.8.1.0,8.8.1.255,DE\n'
-        '9.9.1.0,9.9.1.255,US\n',
+        '9.9.1.0,9.9.1.255,US\n'
+        '5.5.1.0,5.5.1.255,RU\n'
+        '5.5.2.0,5.5.2.255,UA\n'
+        '5.5.3.0,5.5.3.255,BY\n',
       ),
     );
     ServerRow.setGeoLookup(geoDb.lookup);
@@ -253,10 +256,17 @@ void main() {
     expect(toggleLabel('Filters (NA)'), findsOneWidget);
     expect(buttonLabel('Change filters (NA)'), findsOneWidget);
 
+    // Only Russia / East active: compact (RU/East) label.
+    m.setFilters(geoRegion: 'Russia / East');
+    await t.pump();
+    expect(m.activeFilterIndicator, 'RU/East');
+    expect(toggleLabel('Filters (RU/East)'), findsOneWidget);
+    expect(buttonLabel('Change filters (RU/East)'), findsOneWidget);
+
     // SkinButton.label remains the base key so existing predicates keep working.
     final btn = t.widget<SkinButton>(find.byKey(const ValueKey<String>('button:filters')));
     expect(btn.label, 'Change filters');
-    expect(btn.suffix, ' (NA)');
+    expect(btn.suffix, ' (RU/East)');
 
     // Reset clears both indicators.
     m.resetFilters();
@@ -272,6 +282,9 @@ void main() {
       rec('EU Bravo', '8.8.1.11', 27960, game: _q3, ping: 0),
       rec('NA Alpha', '9.9.1.10', 27960, game: _q3, ping: 0),
       rec('NA Bravo', '9.9.1.11', 27960, game: _q3, ping: 0),
+      rec('RU Moscow', '5.5.1.10', 27960, game: _q3, ping: 0),
+      rec('UA Kyiv', '5.5.2.10', 27960, game: _q3, ping: 0),
+      rec('BY Minsk', '5.5.3.10', 27960, game: _q3, ping: 0),
     ];
     final net = _RegionAwareFakeNet(internet: <String, List<ServerRecord>>{_q3: rows});
     final m = model(net: net)..geoLookupOverride = geoDb.lookup;
@@ -285,12 +298,16 @@ void main() {
     expect(net.lastProbeHost, isNotNull);
     expect(net.lastProbeHost!('8.8.1.10'), isTrue);
     expect(net.lastProbeHost!('9.9.1.10'), isFalse);
+    expect(net.lastProbeHost!('5.5.1.10'), isFalse);
+    expect(net.lastProbeHost!('5.5.2.10'), isFalse);
+    expect(net.lastProbeHost!('5.5.3.10'), isFalse);
     expect(net.lastProbeHost!('198.51.100.1'), isFalse);
     expect(net.probeTargetDuringScan, 2);
 
-    // View shows only the 2 EU servers, while all 4 stay in the game list without NA marked silent.
+    // View shows only the 2 EU servers (excluding NA and RU/UA/BY), while all 7 stay in the list without out-of-region marked silent.
     expect(m.view.length, 2);
-    expect(m.internetList!.rows.length, 4);
+    expect(m.view.map((r) => r.rec.host).toSet(), <String>{'8.8.1.10', '8.8.1.11'});
+    expect(m.internetList!.rows.length, 7);
     final naRows = m.internetList!.rows.where((r) => r.rec.host.startsWith('9.9.')).toList();
     expect(naRows.length, 2);
     for (final r in naRows) {
@@ -298,11 +315,18 @@ void main() {
       expect(r.consecutiveSilent, 0);
     }
 
-    // Switching Region back to All reveals NA rows and immediately triggers viewport refresh for unprobed visible rows.
+    // Switching Region to Russia / East shows RU/UA/BY rows and quick refresh probes only those IPs.
+    m.setFilters(geoRegion: 'Russia / East');
+    await Future<void>.delayed(Duration.zero);
+    expect(m.view.map((r) => r.rec.host).toSet(), <String>{'5.5.1.10', '5.5.2.10', '5.5.3.10'});
+    await m.quickRefresh();
+    expect(net.lastRequeryEndpoints.map((e) => e.host).toSet(), <String>{'5.5.1.10', '5.5.2.10', '5.5.3.10'});
+
+    // Switching Region back to All reveals all 7 rows and triggers viewport refresh for unprobed visible rows.
     final vpBefore = net.viewportRequeries;
     m.setFilters(geoRegion: '');
     await Future<void>.delayed(Duration.zero);
-    expect(m.view.length, 4);
+    expect(m.view.length, 7);
     expect(net.viewportRequeries, greaterThan(vpBefore));
     expect(
       net.lastViewportEndpoints.map((e) => e.host),

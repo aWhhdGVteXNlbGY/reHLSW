@@ -860,6 +860,7 @@ GeoIP => GeoIP
 Offline GeoIP (Country & Region) => GeoIP εκτός σύνδεσης (Χώρα και Περιοχή)
 Split EU region into sub-regions => Διαίρεση περιοχής EU σε υποπεριοχές
 Filter by country instead of region => Φιλτράρισμα κατά χώρα αντί περιοχής
+Russia / East => Ρωσία / Ανατολή
 Font => Γραμματοσειρά
 Default (Lucida Sans Unicode) => Προεπιλογή (Lucida Sans Unicode)
 Change value... => Αλλαγή τιμής...

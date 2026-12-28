@@ -860,6 +860,7 @@ GeoIP => GeoIP
 Offline GeoIP (Country & Region) => Çevrimdışı GeoIP (Ülke ve Bölge)
 Split EU region into sub-regions => EU bölgesini alt bölgelere ayır
 Filter by country instead of region => Bölge yerine ülkeye göre filtrele
+Russia / East => Rusya / Doğu
 Font => Yazı tipi
 Default (Lucida Sans Unicode) => Varsayılan (Lucida Sans Unicode)
 Change value... => Değeri değiştir...

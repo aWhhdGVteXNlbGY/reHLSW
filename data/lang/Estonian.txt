@@ -860,6 +860,7 @@ GeoIP => GeoIP
 Offline GeoIP (Country & Region) => Võrguühenduseta GeoIP (Riik ja Piirkond)
 Split EU region into sub-regions => Jaga EU piirkond alampiirkondadeks
 Filter by country instead of region => Filtreeri riigi, mitte piirkonna järgi
+Russia / East => Venemaa / Ida
 Font => Font
 Default (Lucida Sans Unicode) => Vaikimisi (Lucida Sans Unicode)
 Change value... => Muuda väärtust...

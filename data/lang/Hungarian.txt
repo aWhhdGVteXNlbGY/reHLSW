@@ -860,6 +860,7 @@ GeoIP => GeoIP
 Offline GeoIP (Country & Region) => Offline GeoIP (Ország és Régió)
 Split EU region into sub-regions => EU régió bontása alrégiókra
 Filter by country instead of region => Szűrés ország szerint régió helyett
+Russia / East => Oroszország / Kelet
 Font => Betűtípus
 Default (Lucida Sans Unicode) => Alapértelmezett (Lucida Sans Unicode)
 Change value... => Érték módosítása...

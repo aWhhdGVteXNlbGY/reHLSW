@@ -448,11 +448,14 @@ class ServerRow {
 String geoRegionKeyOf(String raw) {
   final s = raw.trim().toLowerCase();
   if (s.isEmpty) return '';
-  final slug = s.replaceAll(RegExp(r'[\s\-]+'), '_');
+  final slug = s.replaceAll(RegExp(r'[\s\-/]+'), '_');
   for (final r in GeoRegion.values) {
     if (slug == r.key || s == r.label.toLowerCase()) {
       return r.key;
     }
+  }
+  if (slug == 'russia' || slug == 'russia_east' || slug == 'ru_east' || slug == 'cis') {
+    return GeoRegion.russiaEast.key;
   }
   if (slug.startsWith('na_') || slug == 'na' || slug == 'north_america') return GeoRegion.northAmerica.key;
   if (slug.startsWith('sa_') || slug == 'south_america') return GeoRegion.southAmerica.key;

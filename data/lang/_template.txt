@@ -861,6 +861,7 @@ GeoIP =>
 Offline GeoIP (Country & Region) => 
 Split EU region into sub-regions => 
 Filter by country instead of region => 
+Russia / East => 
 Font => 
 Default (Lucida Sans Unicode) => 
 Change value... => 
