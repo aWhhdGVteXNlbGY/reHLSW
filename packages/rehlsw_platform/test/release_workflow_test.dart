@@ -219,8 +219,10 @@ void main() {
     expect(signJob, contains(r'gh release create "$env:REF_NAME" --draft --verify-tag'));
     expect(signJob, contains(r'--notes-file "$env:RUNNER_TEMP\gh_release_body.md"'));
     expect(signJob, contains('### Downloads'));
-    expect(signJob, contains('### SHA-256 Checksums'));
+    expect(signJob, contains('### Changelog'));
+    expect(signJob, contains('### Checksums'));
     expect(signJob, contains("dist/release/SHA256SUMS.txt"));
+    expect(signJob, contains("Join-Path (Get-Location) 'release/CHANGELOG.txt'"));
     expect(signJob, contains("Join-Path (Get-Location) 'release/NOTES.txt'"));
   });
 

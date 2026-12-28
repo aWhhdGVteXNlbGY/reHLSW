@@ -258,11 +258,15 @@ class CatalogAdapter extends AreaAdapter {
         'master.gonespy.com',
         'gsm.qtracker.com',
         'master.oldunreal.com',
+        'master.errorist.eu',
+        'ms4u.gs4u.net',
         'master.hypercoop.tk',
       ];
+      m['gamespy-skip'] = ['ms4u.gs4u.net/unreal'];
       m['ut2k4'] = [
         'ut2004master.333networks.com',
         'ut2004master.gonespy.com',
+        'ut2004master.errorist.eu',
         'master.frag-net.com',
         'ut2004master.noccer.de',
       ];
