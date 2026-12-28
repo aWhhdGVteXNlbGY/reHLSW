@@ -261,7 +261,7 @@ addons:
       ParamRule: amx_version
     - Type: Plugin
       Name: AMXX
-      LongName: AMXMODX
+      LongName: AMX Mod X
       ParamRule: amxmodx_version
     - Type: AntiCheatTool
       Name: SC
@@ -343,6 +343,14 @@ addons:
       Name: YAPB
       LongName: YAPB Bot
       ParamRule: yb_version
+    - Type: Plugin
+      Name: jk_botti # official name is in lowercase
+      LongName: JK Botti
+      ParamRule: jk_botti_version
+    - Type: Plugin
+      Name: RCBot
+      LongName: RC Bot
+      ParamRule: rcbot_ver
     - Type: Ranking
       Name: Sentinel
       LongName: Sentinel
@@ -392,6 +400,14 @@ addons:
       LongName: FastDL-WON
       ParamRule: fastdl_won_version
       ActiveRule: sv_won_downloadurl
+    - Type: Plugin
+      Name: Reunion
+      LongName: Reunion
+      ParamRule: reu_version
+    - Type: Plugin
+      Name: Dproto
+      LongName: Dproto
+      ParamRule: dp_version
   UT2:
     - Type: Plugin
       Name: GameSpeed

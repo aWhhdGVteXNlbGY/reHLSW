@@ -1,0 +1,13 @@
+games:
+  hcfrenzy:
+    title: Headcrab Frenzy
+    steam: 354900
+    icon: hl_hcfrenzy.png
+    keywords: hcfrenzy, half-life headcrab frenzy
+    query:
+      family: goldsrc
+      lan-ports: 27015
+    masters: valve:appid=354900;valve:mod=hcfrenzy
+    join:
+      args: +connect <ADDRPORT>
+    folders: hcfrenzy

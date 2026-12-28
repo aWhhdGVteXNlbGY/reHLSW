@@ -187,6 +187,7 @@ icons:
       bg: hl_bg
       brainbread: hl_bb
       bshift: bshift
+      buzzybots: hl_buzzybots
       cstrike: hl_cs
       cstrike_beta: hl_csbeta
       czero: hl_cz
@@ -201,6 +202,7 @@ icons:
       flf: hl_frontline
       frontline: hl_frontline
       gearbox: gearbox
+      hcfrenzy: hl_hcfrenzy
       hlrally: hl_rally
       hostileintent: hl_hostileintent
       hunger: hl_th
@@ -254,6 +256,7 @@ icons:
       bg: hl_bg
       brainbread: hl_bb
       bshift: bshift
+      buzzybots: hl_buzzybots
       cstrike: hl_cs
       cstrike_beta: hl_csbeta
       czero: hl_cz
