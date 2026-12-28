@@ -212,7 +212,7 @@ class _SettingsHostState extends State<SettingsHost> {
   }
 }
 
-/// Settings top-level window (13 S19; design window-11-settings, 580 x 590 with the colour sliders, 4 tabs).
+/// Settings top-level window (13 S19; design window-11-settings, 580 x 596).
 class SettingsWindow extends StatelessWidget {
   const SettingsWindow({
     super.key,
@@ -231,10 +231,10 @@ class SettingsWindow extends StatelessWidget {
   final void Function(GameDef? preset)? onAddGame;
   final bool webLite;
 
-  static const Size defaultSize = Size(580, 560);
+  static const Size defaultSize = Size(580, 596);
 
-  /// 2003 Original: keeps the full 540 px height required by the Master Servers tab.
-  static const Size size2003 = Size(560, 540);
+  /// 2003 Original: fits the Interface bottom row (y 480 + 16 px) with breathing room above the Apply/Close bar.
+  static const Size size2003 = Size(560, 550);
 
   /// 13 S19g: the size of the window under the look and text step of [ui], as the runner shows it. The old window of
   /// 2003 keeps its size, wider only where the language in use needs it (13 S65h); the others are the design at the

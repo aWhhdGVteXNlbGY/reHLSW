@@ -15,12 +15,17 @@ master-lists:
     - master.gonespy.com
     - gsm.qtracker.com
     - master.oldunreal.com
+    - master.errorist.eu
+    - ms4u.gs4u.net
     - master.hypercoop.tk
+  gamespy-skip:             # master/name: that master answers the name with another game's list (03 rule 26a)
+    - ms4u.gs4u.net/unreal
   gamespy2:                 # GameSpy 2 lists (enctypeX): Halo after GameSpy
     - hosthpc.com/28910
   ut2k4:
     - ut2004master.333networks.com
     - ut2004master.gonespy.com
+    - ut2004master.errorist.eu
     - master.frag-net.com
     - ut2004master.noccer.de
   powerserver:              # Operation Flashpoint: Resistance after GameSpy (PowerServer)

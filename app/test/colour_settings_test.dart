@@ -220,8 +220,8 @@ void main() {
       return (ui, ctl);
     }
 
-    testWidgets('window 580 x 560; Customize theme... and Import... replace inline sliders, Reset appears on custom edit', (t) async {
-      expect(SettingsWindow.defaultSize, const Size(580, 560));
+    testWidgets('window 580 x 596; Customize theme... and Import... replace inline sliders, Reset appears on custom edit', (t) async {
+      expect(SettingsWindow.defaultSize, const Size(580, 596));
       final (ui, _) = await pump(t);
       expect(find.byKey(const ValueKey<String>('settings:theme-customize')), findsOneWidget);
       expect(find.byKey(const ValueKey<String>('settings:theme-import')), findsOneWidget);

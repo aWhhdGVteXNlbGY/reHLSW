@@ -9,6 +9,7 @@ import 'package:rehlsw/core/lang.dart';
 import 'package:rehlsw/core/servers_model.dart';
 import 'package:rehlsw/core/settings_controller.dart';
 import 'package:rehlsw/core/ui_settings.dart';
+import 'package:rehlsw/main.dart' show Skin;
 import 'package:rehlsw/theme/classic_skins.g.dart';
 import 'package:rehlsw/theme/theme.dart';
 import 'package:rehlsw/ui/classic/pixel_parts.dart';
@@ -22,6 +23,7 @@ import 'package:rehlsw/ui/widgets/controls.dart' show SkinButton;
 import 'package:rehlsw/ui/widgets/desktop_app.dart' show DesktopAppNotice, desktopAppUrl, openDesktopApp;
 import 'package:rehlsw/ui/widgets/field.dart' show SkinField;
 import 'package:rehlsw/ui/widgets/paint.dart' show SkinIcon;
+import 'package:rehlsw/ui/window/native_window.dart';
 import 'package:rehlsw/ui/window/window_frame.dart';
 import 'package:rehlsw/ui/window/window_keys.dart';
 import 'package:rehlsw/ui/window/window_views.dart';
@@ -884,6 +886,178 @@ void main() {
 
       await t.pumpWidget(const SizedBox());
     }
+  });
+
+  testWidgets('Interface tab fits without vertical scrolling across Compact, Default, Large, and text zoom in Modern', (t) async {
+    await t.runAsync(loadRealFonts);
+    addTearDown(() => NativeWindow.heightShift = 0);
+
+    for (final (skin, preset, textStep) in const <(String, plat.SizePreset, int)>[
+      ('reHLSW', plat.SizePreset.compact, 0),
+      ('reHLSW', plat.SizePreset.normal, 0),
+      ('reHLSW', plat.SizePreset.large, 0),
+      ('reHLSW', plat.SizePreset.compact, 2),
+      ('reHLSW', plat.SizePreset.normal, 2),
+      ('reHLSW', plat.SizePreset.large, 2),
+      ('reHLSW Retro', plat.SizePreset.normal, 0),
+    ]) {
+      NativeWindow.heightShift = 0;
+      final s = plat.Settings()
+        ..set('ui.skin', skin)
+        ..set('ui.density', preset.name);
+      final ui = UiSettings(s);
+      if (textStep != 0) {
+        ui.stepText(textStep);
+      }
+      final ctl = SettingsController(ui: ui, catalog: catalog, fs: plat.MemFs(), userDir: '/user');
+      addTearDown(ctl.dispose);
+      final size = SettingsWindow.visibleSizeFor(ui);
+      await t.binding.setSurfaceSize(Size(size.width + 80, size.height + 80));
+      addTearDown(() => t.binding.setSurfaceSize(null));
+
+      await t.pumpWidget(
+        Directionality(
+          textDirection: TextDirection.ltr,
+          child: Skin(
+            ui: ui,
+            child: Overlay(
+              initialEntries: <OverlayEntry>[
+                OverlayEntry(
+                  builder: (_) => Center(
+                    child: SizedBox(
+                      width: size.width,
+                      height: size.height,
+                      child: SettingsWindow(ctl: ctl, iconOf: (_) => 'quake3', onClose: () {}),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+
+      final tag = '$skin ${preset.name} step=$textStep';
+      final sv = t.widget<SingleChildScrollView>(
+        find.descendant(of: find.byType(SettingsInterfaceTab), matching: find.byType(SingleChildScrollView)),
+      );
+      expect(sv.controller!.position.maxScrollExtent, 0.0, reason: 'Interface must not require scrolling ($tag)');
+
+      final applyRect = t.getRect(find.byKey(const ValueKey<String>('settings:apply')));
+      final resetRect = t.getRect(find.byKey(const ValueKey<String>('settings:reset-filters-game-switch')));
+      final geoCountryRect = t.getRect(find.byKey(const ValueKey<String>('settings:filter-by-country')));
+      expect(resetRect.bottom, lessThan(applyRect.top), reason: 'Left bottom row above footer ($tag)');
+      expect(geoCountryRect.bottom, lessThan(applyRect.top), reason: 'Right bottom row above footer ($tag)');
+
+      await t.pumpWidget(const SizedBox());
+    }
+
+    // German translation with one wrapped toggle label still fits without scrolling at default size.
+    Lang.use('German', const <String, String>{
+      'Check for updates automatically': 'Automatisch nach Updates suchen',
+      'Auto-refresh visible servers': 'Sichtbare Server automatisch aktualisieren',
+      'Reset filters when switching games': 'Filter beim Spielwechsel zuruecksetzen',
+      'Close all windows when a game starts': 'Fenster beim Spielstart schliessen',
+      'Offline GeoIP (Country & Region)': 'Offline-GeoIP (Land & Region)',
+      'Split EU region into sub-regions': 'EU-Region in Unterregionen aufteilen',
+      'Filter by country instead of region': 'Nach Land statt nach Region filtern',
+    });
+    addTearDown(() => Lang.use('English', const <String, String>{}));
+    NativeWindow.heightShift = 0;
+    final uiDe = UiSettings(plat.Settings());
+    final ctlDe = SettingsController(ui: uiDe, catalog: catalog, fs: plat.MemFs(), userDir: '/user');
+    addTearDown(ctlDe.dispose);
+    final sizeDe = SettingsWindow.visibleSizeFor(uiDe);
+    await t.binding.setSurfaceSize(Size(sizeDe.width + 80, sizeDe.height + 80));
+    await t.pumpWidget(
+      Directionality(
+        textDirection: TextDirection.ltr,
+        child: Skin(
+          ui: uiDe,
+          child: Overlay(
+            initialEntries: <OverlayEntry>[
+              OverlayEntry(
+                builder: (_) => Center(
+                  child: SizedBox(
+                    width: sizeDe.width,
+                    height: sizeDe.height,
+                    child: SettingsWindow(ctl: ctlDe, iconOf: (_) => 'quake3', onClose: () {}),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    await t.pumpAndSettle();
+    final svDe = t.widget<SingleChildScrollView>(
+      find.descendant(of: find.byType(SettingsInterfaceTab), matching: find.byType(SingleChildScrollView)),
+    );
+    expect(svDe.controller!.position.maxScrollExtent, 0.0, reason: 'German Interface fits without scrolling');
+  });
+
+  testWidgets('Interface tab fits comfortably in 2003 Classic without overlap', (t) async {
+    await t.runAsync(loadRealFonts);
+    addTearDown(() => NativeWindow.heightShift = 0);
+
+    // 2003 Classic: bottom row (y=480) stays well clear of the page frame border and Apply/Close bar.
+    NativeWindow.heightShift = 0;
+    final ui2003 = UiSettings(plat.Settings()..set('ui.skin', '2003'));
+    final ctl2003 = SettingsController(ui: ui2003, catalog: catalog, fs: plat.MemFs(), userDir: '/user');
+    addTearDown(ctl2003.dispose);
+    final size2003 = SettingsWindow.visibleSizeFor(ui2003);
+    await t.binding.setSurfaceSize(Size(size2003.width + 80, size2003.height + 80));
+    addTearDown(() => t.binding.setSurfaceSize(null));
+
+    await t.pumpWidget(
+      Directionality(
+        textDirection: TextDirection.ltr,
+        child: Skin(
+          ui: ui2003,
+          child: Overlay(
+            initialEntries: <OverlayEntry>[
+              OverlayEntry(
+                builder: (_) => Center(
+                  child: SizedBox(
+                    width: size2003.width,
+                    height: size2003.height,
+                    child: SettingsWindow(ctl: ctl2003, iconOf: (_) => 'quake3', onClose: () {}),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    await t.pumpAndSettle();
+
+    final winRect = t.getRect(find.byKey(const ValueKey<String>('settings-window')));
+    final autoToggleRect = t.getRect(find.byKey(const ValueKey<String>('settings:auto-refresh-toggle')));
+    final autoChoiceRect = t.getRect(find.byKey(const ValueKey<String>('settings:auto-refresh-seconds')));
+    final resetRect = t.getRect(find.byKey(const ValueKey<String>('settings:reset-filters-game-switch')));
+    final geoCountryRect = t.getRect(find.byKey(const ValueKey<String>('settings:filter-by-country')));
+    final applyRect = t.getRect(find.byKey(const ValueKey<String>('settings:apply')));
+    final frameBottom = winRect.bottom - 38;
+
+    expect(resetRect.top, greaterThanOrEqualTo(autoToggleRect.bottom), reason: 'No overlap with auto-refresh checkbox');
+    expect(resetRect.top, greaterThanOrEqualTo(autoChoiceRect.bottom), reason: 'No overlap with auto-refresh dropdown');
+    expect(frameBottom - resetRect.bottom, greaterThanOrEqualTo(14), reason: 'Comfortable bottom margin above 2003 frame');
+    expect(frameBottom - geoCountryRect.bottom, greaterThanOrEqualTo(14), reason: 'Comfortable right-column bottom margin');
+    expect(resetRect.bottom, lessThan(applyRect.top), reason: 'Bottom row stays clear of Apply/Close bar');
+  });
+
+  testWidgets('Settings overlay clamps height on short viewports and scrolls cleanly instead of overflowing', (t) async {
+    final m = model(net: q3Net());
+    await pumpApp(t, m, ui: UiSettings(m.settings), store: MemStore(), size: const Size(700, 460));
+    await t.tap(find.text('Settings'));
+    await t.pumpAndSettle();
+    final floating = t.getRect(find.byKey(const ValueKey<String>('settings-floating')));
+    expect(floating.height, lessThanOrEqualTo(440), reason: 'Overlay clamps to short viewport height');
+    expect(floating.bottom, lessThanOrEqualTo(460), reason: 'Overlay stays inside viewport');
+    expect(t.takeException(), isNull);
   });
 }
 

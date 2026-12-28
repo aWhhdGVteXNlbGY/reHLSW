@@ -425,23 +425,30 @@ jobs:
           GITHUB_REPO: ${{ github.repository }}
           REF_NAME: ${{ github.ref_name }}
         run: |
-          $notesRaw = [IO.File]::ReadAllText((Join-Path (Get-Location) 'release/NOTES.txt')) -replace "`r`n", "`n"
-          $notesLines = $notesRaw -split "`n"
-          $inSection = $false
-          $sectionLines = [System.Collections.Generic.List[string]]::new()
-          foreach ($line in $notesLines) {
-            if ($line -match '^##\s+(.+?)\s*$') {
-              if ($inSection) { break }
-              if ($Matches[1] -eq $env:VERSION) { $inSection = $true }
-              continue
+          function Read-ReleaseSection([string]$path, [string]$ver) {
+            if (-not (Test-Path -LiteralPath $path)) { return '' }
+            $raw = [IO.File]::ReadAllText($path) -replace "`r`n", "`n"
+            $inSec = $false
+            $out = [System.Collections.Generic.List[string]]::new()
+            foreach ($line in ($raw -split "`n")) {
+              if ($line -match '^##\s+(.+?)\s*$') {
+                if ($inSec) { break }
+                if ($Matches[1] -eq $ver) { $inSec = $true }
+                continue
+              }
+              if ($inSec) { $out.Add($line) }
             }
-            if ($inSection) {
-              $sectionLines.Add($line)
-            }
+            if (-not $inSec) { return '' }
+            return ($out -join "`n").Trim()
           }
-          $sectionText = ($sectionLines -join "`n").Trim()
-          if (-not $inSection -or -not $sectionText) {
-            Write-Error "release/NOTES.txt is missing a non-empty '## $($env:VERSION)' section"
+          $changelogPath = Join-Path (Get-Location) 'release/CHANGELOG.txt'
+          $notesPath = Join-Path (Get-Location) 'release/NOTES.txt'
+          $sectionText = Read-ReleaseSection $changelogPath $env:VERSION
+          if (-not $sectionText) {
+            $sectionText = Read-ReleaseSection $notesPath $env:VERSION
+          }
+          if (-not $sectionText) {
+            Write-Error "release/CHANGELOG.txt and release/NOTES.txt are missing a non-empty '## $($env:VERSION)' section"
             exit 1
           }
 

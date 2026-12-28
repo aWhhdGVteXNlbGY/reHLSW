@@ -250,9 +250,10 @@ void main() {
     }
 
     test('skipped master is not asked for unreal, its servers are not queried; ut still asks it', () async {
-      expect(cat.masterLists['gamespy'], isNot(contains('ms4u.gs4u.net')));
-      expect(cat.masterLists['gamespy'], isNot(contains('master.errorist.eu')));
-      expect(cat.masterLists['ut2k4'], isNot(contains('ut2004master.errorist.eu')));
+      expect(cat.masterLists['gamespy'], contains('ms4u.gs4u.net'));
+      expect(cat.masterLists['gamespy-skip'], contains('ms4u.gs4u.net/unreal'));
+      expect(cat.masterLists['gamespy'], contains('master.errorist.eu'));
+      expect(cat.masterLists['ut2k4'], contains('ut2004master.errorist.eu'));
       expect(skipCat.masterLists['gamespy-skip'], contains('skip.example.org/unreal'));
       final unreal = await scan('unreal');
       expect(unreal.sentTo.where((e) => e.host.startsWith('9.9.9.3')), isEmpty);
