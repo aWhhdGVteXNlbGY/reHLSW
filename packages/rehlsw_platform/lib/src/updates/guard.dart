@@ -34,11 +34,13 @@ class GuardOutcome {
 }
 
 class _State {
-  const _State(this.phase, this.from, this.to, this.exe, this.tries);
+  const _State(this.phase, this.from, this.to, this.exe, this.tries, {this.notesShown = false});
   final GuardPhase phase;
   final String from, to, exe;
   final int tries;
-  _State withPhase(GuardPhase p, {int? tries}) => _State(p, from, to, exe, tries ?? this.tries);
+  final bool notesShown;
+  _State withPhase(GuardPhase p, {int? tries, bool? notesShown}) =>
+      _State(p, from, to, exe, tries ?? this.tries, notesShown: notesShown ?? this.notesShown);
 }
 
 /// The start guard after a self update (14 U23 to U32): the new version must confirm its start or the old one comes back.
@@ -99,6 +101,10 @@ class UpdateGuard {
       case GuardPhase.trying when s.to == current:
         return await _rollBack(s) ? GuardOutcome(GuardKind.rolledBack, s.from, s.to) : const GuardOutcome(GuardKind.normal);
       case GuardPhase.notes when s.to == current:
+        if (s.notesShown) {
+          _clear();
+          return const GuardOutcome(GuardKind.normal);
+        }
         return GuardOutcome(GuardKind.notes, s.from, s.to);
       case GuardPhase.back when s.from == current:
         _markBad(s.to);
@@ -110,11 +116,16 @@ class UpdateGuard {
     }
   }
 
-  /// 10 s after the windows are up (U26): trying becomes notes, `.old` goes. True = it was the try.
+  /// 10 s after the windows are up (U26): trying confirms and `.old` goes.
+  /// Clears state when notes were already shown, otherwise enters phase `notes`. True = it was the try.
   bool confirm(String current) {
     final s = _load();
     if (s == null || s.phase != GuardPhase.trying || s.to != current || !_sameExe(s.exe)) return false;
-    _save(s.withPhase(GuardPhase.notes));
+    if (s.notesShown) {
+      _clear();
+    } else {
+      _save(s.withPhase(GuardPhase.notes));
+    }
     _tryDelete(_old);
     return true;
   }
@@ -133,13 +144,25 @@ class UpdateGuard {
     return s != null && s.phase == GuardPhase.trying && s.to == current && _sameExe(s.exe) && await _rollBack(s);
   }
 
-  /// What's New (U33): the version updated from and the signed list, once; the state is cleared.
+  /// What's New (U33): the version updated from and the signed list, once.
+  /// During `trying`, keeps the guard active until confirmation and records that notes were shown.
+  /// During `notes`, clears the guard state.
   ({String? from, String? list}) takeNotes(String current) {
     final s = _load();
-    if (s == null || s.phase != GuardPhase.notes || s.to != current || !_sameExe(s.exe)) return (from: null, list: null);
-    final b = fs.read(listFile, max: maxList);
-    _clear();
-    return (from: s.from, list: b == null ? null : utf8.decode(b, allowMalformed: true));
+    if (s == null || s.to != current || !_sameExe(s.exe)) return (from: null, list: null);
+    if (s.phase == GuardPhase.notes) {
+      final b = fs.read(listFile, max: maxList);
+      _clear();
+      if (s.notesShown) return (from: null, list: null);
+      return (from: s.from, list: b == null ? null : utf8.decode(b, allowMalformed: true));
+    }
+    if (s.phase == GuardPhase.trying && !s.notesShown) {
+      final b = fs.read(listFile, max: maxList);
+      _save(s.withPhase(GuardPhase.trying, notesShown: true));
+      _tryDelete(listFile);
+      return (from: s.from, list: b == null ? null : utf8.decode(b, allowMalformed: true));
+    }
+    return (from: null, list: null);
   }
 
   /// The old file stays while the try runs (U32).
@@ -191,7 +214,7 @@ class UpdateGuard {
       _clear();
       return false;
     }
-    _save(s.withPhase(GuardPhase.back));
+    _save(s.withPhase(GuardPhase.back, notesShown: false));
     log?.line('Update: ${s.to} did not start, ${s.from} is back');
     return true;
   }
@@ -217,13 +240,15 @@ class UpdateGuard {
     final from = d['from'] ?? '', to = d['to'] ?? '', exePath = d['exe'] ?? '';
     if (phase == null || !Version.valid(from) || !Version.valid(to) || exePath.isEmpty || !_rooted(exePath)) return null;
     final tries = int.tryParse(d['tries'] ?? '') ?? 0;
-    return _State(phase, from, to, exePath, tries.clamp(0, 99));
+    final notesShown = (d['notes'] ?? '').toLowerCase() == 'shown';
+    return _State(phase, from, to, exePath, tries.clamp(0, 99), notesShown: notesShown);
   }
 
   void _save(_State s) {
     try {
       fs.mkdirs(dataDir);
-      fs.writeAtomic(stateFile, utf8.encode('phase=${s.phase.name}\nfrom=${s.from}\nto=${s.to}\nexe=${s.exe}\ntries=${s.tries}\n'));
+      final notes = s.notesShown ? 'notes=shown\n' : '';
+      fs.writeAtomic(stateFile, utf8.encode('phase=${s.phase.name}\nfrom=${s.from}\nto=${s.to}\nexe=${s.exe}\ntries=${s.tries}\n$notes'));
     } on Object catch (e) {
       log?.line('Update state: $e');
     }

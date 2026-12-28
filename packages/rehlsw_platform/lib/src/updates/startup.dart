@@ -90,10 +90,11 @@ class StartUp {
   /// What's New: the version and its notes, newest first (U33, U36: none = the version without notes).
   final void Function(String version, List<UpdateNote> notes)? onWhatsNew;
 
-  static const Duration whatsNewAfter = Duration(seconds: 2);
+  static const Duration whatsNewAfter = Duration(seconds: 1);
   GuardKind _kind = GuardKind.normal;
   bool _confirmed = false;
   TimerHandle? _confirm;
+  TimerHandle? _whatsNewTimer;
   GuardKind get kind => _kind;
 
   /// After the lock, before any window. A second start hands its request over and ends.
@@ -112,7 +113,7 @@ class StartUp {
       case GuardKind.back:
         onRolledBack?.call(current);
       case GuardKind.notes:
-        timers.after(whatsNewAfter, _whatsNew);
+        _whatsNewTimer = timers.after(whatsNewAfter, _whatsNew);
       case GuardKind.trying || GuardKind.normal:
         break;
     }
@@ -120,10 +121,12 @@ class StartUp {
     return StartResult.run;
   }
 
-  /// The windows are up: a try confirms 10 s later (U26), then What's New right away.
+  /// The windows are up: What's New shows after 1 s while the try confirms 10 s later (U26).
   void windowsUp() {
     if (_kind != GuardKind.trying || _confirm != null) return;
+    _whatsNewTimer = timers.after(whatsNewAfter, _whatsNew);
     _confirm = timers.after(UpdateGuard.confirmAfter, () {
+      _whatsNewTimer?.cancel();
       if (!guard.confirm(current)) return;
       _confirmed = true;
       _whatsNew();
@@ -148,6 +151,7 @@ class StartUp {
   /// A clean end (also before the confirmation): the try counts, at most 3 (U27).
   void cleanEnd() {
     _confirm?.cancel();
+    _whatsNewTimer?.cancel();
     if (_kind == GuardKind.trying && !_confirmed) guard.interrupted(current);
     lock.release();
   }
@@ -155,6 +159,7 @@ class StartUp {
   /// A terminating crash while trying (U28): the crash report is written first by the caller; the lock goes, the old program starts.
   Future<bool> crashed() async {
     _confirm?.cancel();
+    _whatsNewTimer?.cancel();
     if (_kind != GuardKind.trying || _confirmed) return false;
     if (!await guard.crashed(current)) return false;
     lock.release();
