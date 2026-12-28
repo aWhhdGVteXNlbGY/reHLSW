@@ -528,5 +528,6 @@ jobs:
       attestations: write
       id-token: write
     uses: ./.github/workflows/package-repo.yml
+    secrets: inherit
     with:
       tag: ${{ github.ref_name }}
