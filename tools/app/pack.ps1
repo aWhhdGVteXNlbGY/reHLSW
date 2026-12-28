@@ -1,5 +1,5 @@
 # Packs the Windows release (14 U49): dist/release/rehlsw-VERSION-win-x64.zip, the installer rehlsw-VERSION-setup.exe,
-# a .sha256 beside each, and dist/release/reHLSW (program, README.txt, LICENSE.txt, LICENSES/, data) to start here.
+# a .sha256 beside each, and dist/release/reHLSW (program, README.txt, LICENSE.txt, TRADEMARKS.md, LICENSES/, data) to start here.
 # All is made and checked in dist/release/.stage-PID first, a folder that never stays. dist/release/reHLSW is brought up
 # to date last, and only while no rehlsw.exe runs: its profile (data/user) and the files of the user in data/ are never
 # touched. The pdb lies beside the zip, never in it.
@@ -192,7 +192,7 @@ try {
     Write-Host ("packing {0}, built {1:yyyy-MM-dd HH:mm} UTC" -f $Release, $built)
 
     # the program folder without pdb, crash dumps, logs, and root files that ship in LICENSES
-    $leaveOut = @('*.pdb', 'crash', '*.dmp', '*.log', 'LICENSE', 'LICENSE.txt', 'THIRD-PARTY-NOTICES.md', 'LICENSES', 'native_assets.json')
+    $leaveOut = @('*.pdb', 'crash', '*.dmp', '*.log', 'LICENSE', 'LICENSE.txt', 'TRADEMARKS.md', 'THIRD-PARTY-NOTICES.md', 'LICENSES', 'native_assets.json')
     foreach ($item in @(Get-ChildItem -LiteralPath $Release -Force)) {
         if (-not ($leaveOut | Where-Object { $item.Name -like $_ })) { Copy-Item -Recurse -Force -LiteralPath $item.FullName $stage }
     }
@@ -204,6 +204,7 @@ try {
     $readme = (Get-Content -Raw (Join-Path $PSScriptRoot 'release-README.txt')).Replace('VERSION', $version)
     [IO.File]::WriteAllText((Join-Path $stage 'README.txt'), $readme.Replace("`r`n", "`n").Replace("`n", "`r`n"))
     Copy-Item -Force (Join-Path $root 'LICENSE.txt') (Join-Path $stage 'LICENSE.txt')
+    Copy-Item -Force (Join-Path $root 'TRADEMARKS.md') (Join-Path $stage 'TRADEMARKS.md')
     if (Test-Path (Join-Path $root 'LICENSES')) {
         Copy-Item -Recurse -Force (Join-Path $root 'LICENSES') (Join-Path $stage 'LICENSES')
     }

@@ -18,6 +18,10 @@ void main() {
 
   test('every file the page names is there, below the folder it is served from', () {
     expect(page, contains('<base href="./">'));
+    expect(page, contains('<link rel="license" href="https://www.gnu.org/licenses/agpl-3.0.html">'));
+    expect(page, contains('<noscript>'));
+    expect(page, contains('https://github.com/triple030/reHLSW'));
+    expect(page, contains('web_assets/licenses/LICENSE.txt'));
     final named = <String>[for (final m in RegExp(r'(?:src|href)="([^"]+)"').allMatches(page)) m[1]!]..remove('./');
     expect(named, containsAll(<String>['styles.css', 'web_keys.js', 'flutter_bootstrap.js']));
     final hasWebAssets = Directory('web/web_assets').existsSync();

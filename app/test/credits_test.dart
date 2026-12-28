@@ -17,7 +17,11 @@ void main() {
   group('Credits (S98k)', () {
     test('lines: version, headings, https links anywhere in a line, gaps; no dead masters or trace of the reference tool', () {
       final l = creditsLines('1.0.0');
-      expect(l.first.text, 'Author: triple');
+      expect(l[0].text, 'Copyright (C) 2026 triple030 and reHLSW contributors');
+      expect(l[1].text, 'Licensed under GNU AGPL-3.0-or-later. Comes with ABSOLUTELY NO WARRANTY.');
+      expect(l[2].text, 'Source code: github.com/triple030/reHLSW');
+      expect(l[2].pieces.last, (text: 'github.com/triple030/reHLSW', url: 'https://github.com/triple030/reHLSW'));
+      expect(l[4].text, 'Author: triple');
       expect(
         l.where((x) => x.kind == 1).map((x) => x.text),
         ['BUILT WITH', 'COMMUNITY MASTER SERVERS', 'DATA & LICENSES', 'GAME ICONS AND TRADEMARKS', 'THANKS & SHOUTOUT'],
@@ -55,7 +59,7 @@ void main() {
       expect(l.last.kind, isNot(2));
       for (final x in l) {
         expect(foreignName.hasMatch(x.text), isFalse, reason: x.text);
-        expect(x.text.contains('—') || x.text.contains('–') || x.text.contains(';'), isFalse, reason: x.text);
+        expect(x.text.contains('\u2014') || x.text.contains('\u2013') || x.text.contains(';'), isFalse, reason: x.text);
         expect(x.text.contains('http://'), isFalse, reason: x.text);
         for (final p in x.pieces) {
           expect(p.url.isEmpty || (p.url.startsWith('https://') && Uri.tryParse(p.url)?.host.isNotEmpty == true), isTrue, reason: p.url);
@@ -76,10 +80,13 @@ void main() {
       expect(find.text('Credits'), findsOneWidget);
       expect(find.byKey(const ValueKey<String>('credits:logo')), findsOneWidget);
       expect(find.byKey(const ValueKey<String>('credits:disclaimer')), findsOneWidget);
-      final rich = t.widget<RichText>(find.descendant(of: find.byKey(const ValueKey<String>('credits-line:0')), matching: find.byType(RichText)));
+      final srcRich = t.widget<RichText>(find.descendant(of: find.byKey(const ValueKey<String>('credits-line:2')), matching: find.byType(RichText)));
+      final srcSpan = (srcRich.text as TextSpan).children!.whereType<TextSpan>().expand((s) => s.children ?? [s]).whereType<TextSpan>().firstWhere((s) => s.text == 'github.com/triple030/reHLSW');
+      (srcSpan.recognizer! as TapGestureRecognizer).onTap!();
+      final rich = t.widget<RichText>(find.descendant(of: find.byKey(const ValueKey<String>('credits-line:4')), matching: find.byType(RichText)));
       final span = (rich.text as TextSpan).children!.whereType<TextSpan>().expand((s) => s.children ?? [s]).whereType<TextSpan>().firstWhere((s) => s.text == 'triple');
       (span.recognizer! as TapGestureRecognizer).onTap!();
-      expect(opened, ['https://github.com/triple030']);
+      expect(opened, ['https://github.com/triple030/reHLSW', 'https://github.com/triple030']);
       await t.tap(find.byKey(const ValueKey<String>('dialog-button:Close')));
       await t.pumpAndSettle();
       expect(find.byKey(const ValueKey<String>('credits:text')), findsNothing);

@@ -6,3 +6,16 @@ html, body {
   overflow: hidden;
   background-color: #111317;
 }
+
+.noscript-notice {
+  max-width: 520px;
+  margin: 48px auto;
+  padding: 0 20px;
+  color: #e5e7eb;
+  font-family: system-ui, -apple-system, sans-serif;
+  line-height: 1.5;
+}
+
+.noscript-notice a {
+  color: #93c5fd;
+}

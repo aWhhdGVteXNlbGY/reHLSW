@@ -151,7 +151,7 @@ jobs:
           $stage = 'dist/ci-portable/reHLSW'
           if (Test-Path -LiteralPath 'dist/ci-portable') { Remove-Item -Recurse -Force -LiteralPath 'dist/ci-portable' }
           New-Item -ItemType Directory -Force $stage | Out-Null
-          $leaveOut = @('*.pdb', 'crash', '*.dmp', '*.log', 'LICENSE', 'LICENSE.txt', 'THIRD-PARTY-NOTICES.md', 'LICENSES', 'native_assets.json')
+          $leaveOut = @('*.pdb', 'crash', '*.dmp', '*.log', 'LICENSE', 'LICENSE.txt', 'TRADEMARKS.md', 'THIRD-PARTY-NOTICES.md', 'LICENSES', 'native_assets.json')
           foreach ($item in @(Get-ChildItem -LiteralPath $releaseDir -Force)) {
             if (-not ($leaveOut | Where-Object { $item.Name -like $_ })) {
               Copy-Item -Recurse -Force -LiteralPath $item.FullName $stage
@@ -164,6 +164,7 @@ jobs:
           $readme = (Get-Content -Raw 'tools/app/release-README.txt').Replace('VERSION', $version)
           [IO.File]::WriteAllText((Join-Path (Resolve-Path $stage).Path 'README.txt'), $readme.Replace("`r`n", "`n").Replace("`n", "`r`n"), [Text.UTF8Encoding]::new($false))
           Copy-Item -Force 'LICENSE.txt' (Join-Path $stage 'LICENSE.txt')
+          Copy-Item -Force 'TRADEMARKS.md' (Join-Path $stage 'TRADEMARKS.md')
           Copy-Item -Recurse -Force 'LICENSES' (Join-Path $stage 'LICENSES')
           $requiredFiles = @(
             'rehlsw.exe',
@@ -179,7 +180,9 @@ jobs:
             'data/shipped/icons/flags_atlas.json',
             'README.txt',
             'LICENSE.txt',
-            'LICENSES/THIRD-PARTY-NOTICES.md'
+            'TRADEMARKS.md',
+            'LICENSES/THIRD-PARTY-NOTICES.md',
+            'LICENSES/MIT.txt'
           )
           foreach ($rel in $requiredFiles) {
             if (-not (Test-Path -LiteralPath (Join-Path $stage $rel) -PathType Leaf)) {
@@ -425,6 +428,7 @@ jobs:
           rm -f "$STAGE/native_assets.json" "$STAGE/lib/native_assets.json"
           sed "s/VERSION/$VERSION/g" tools/app/release-README-linux.txt > "$STAGE/README.txt"
           cp LICENSE.txt "$STAGE/LICENSE.txt"
+          cp TRADEMARKS.md "$STAGE/TRADEMARKS.md"
           cp -r LICENSES "$STAGE/LICENSES"
           test -x "$STAGE/rehlsw"
           test -f "$STAGE/lib/libapp.so"
@@ -441,7 +445,9 @@ jobs:
           test -f "$STAGE/data/rehlsw.png"
           test -f "$STAGE/README.txt"
           test -f "$STAGE/LICENSE.txt"
+          test -f "$STAGE/TRADEMARKS.md"
           test -f "$STAGE/LICENSES/THIRD-PARTY-NOTICES.md"
+          test -f "$STAGE/LICENSES/MIT.txt"
           test ! -e "$STAGE/data/user"
           test ! -e "$STAGE/native_assets.json"
           test ! -e "$STAGE/lib/native_assets.json"
@@ -520,6 +526,10 @@ jobs:
           test -s app/build/web/_headers
           test -s app/build/web/index.html
           test -s app/build/web/web_assets/shipped_catalog.json
+          test -s app/build/web/web_assets/licenses/LICENSE.txt
+          test -s app/build/web/web_assets/licenses/TRADEMARKS.md
+          test -s app/build/web/web_assets/licenses/THIRD-PARTY-NOTICES.md
+          test -s app/build/web/web_assets/licenses/MIT.txt
           if find app/build/web -name '_rcon.yml' | grep -q .; then
             echo "Error: _rcon.yml must not be present in app/build/web" >&2
             exit 1

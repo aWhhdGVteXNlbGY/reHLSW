@@ -290,10 +290,13 @@ jobs:
           sed "s/VERSION/$VERSION/g" tools/app/release-README-linux.txt > "$STAGE/README.txt"
           rm -f "$STAGE/native_assets.json" "$STAGE/lib/native_assets.json"
           cp LICENSE.txt "$STAGE/LICENSE.txt"
+          cp TRADEMARKS.md "$STAGE/TRADEMARKS.md"
           cp -r LICENSES "$STAGE/LICENSES"
           test -f "$STAGE/README.txt" || { echo "missing README.txt in Linux bundle" >&2; exit 1; }
           test -f "$STAGE/LICENSE.txt" || { echo "missing LICENSE.txt in Linux bundle" >&2; exit 1; }
+          test -f "$STAGE/TRADEMARKS.md" || { echo "missing TRADEMARKS.md in Linux bundle" >&2; exit 1; }
           test -f "$STAGE/LICENSES/THIRD-PARTY-NOTICES.md" || { echo "missing LICENSES/THIRD-PARTY-NOTICES.md in Linux bundle" >&2; exit 1; }
+          test -f "$STAGE/LICENSES/MIT.txt" || { echo "missing LICENSES/MIT.txt in Linux bundle" >&2; exit 1; }
           test ! -e "$STAGE/LICENSE" || { echo "unexpected root LICENSE in Linux bundle" >&2; exit 1; }
           test ! -e "$STAGE/THIRD-PARTY-NOTICES.md" || { echo "unexpected root THIRD-PARTY-NOTICES.md in Linux bundle" >&2; exit 1; }
           test ! -e "$STAGE/native_assets.json" || { echo "unexpected native_assets.json in Linux bundle" >&2; exit 1; }

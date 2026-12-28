@@ -1,4 +1,8 @@
 /// Zandronum: server query, Huffman coded answers with the fixed tree (02-queries zandronum).
+///
+/// The fixed Huffman tree ([zanTree]) and bit decoding layout derive from the
+/// Zandronum source (`huffman.cpp`, `huffcodec.cpp`), Copyright (c) 2009
+/// Timothy Landers, licensed under the MIT License (see `LICENSES/MIT.txt`).
 library;
 
 import 'dart:typed_data';
