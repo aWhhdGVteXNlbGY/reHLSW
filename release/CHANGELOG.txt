@@ -12,6 +12,7 @@ New Features:
 - Debug mode: launch via command line with --debug-log (writes debug.log to %APPDATA%\reHLSW on Windows, ~/.config/rehlsw on Linux, or data/user in portable builds).
 
 Changes & Improvements:
+- Automatic update checks now run once on startup using HTTP ETag (304 Not Modified) and every 24 hours while open.
 - Hide fake servers is now enabled by default on desktop and reHLSW Web.
 - Expanded fake detection: ARK fake farms, CS2/CS:S live clone floods, and frozen zero-score bot rosters.
 - Upgraded the Hidden servers dialog into a copyable table with accurate category totals.

@@ -156,7 +156,8 @@ abstract final class UpdateList {
   /// A newer version for [rid], or null. [lastPublished]: the newest signed date seen; [published] gets the date of this list.
   /// U5: a list without a valid published date and bounded `until` timestamp is refused (the release tool always writes both).
   static UpdateInfo? read(String text, {required String current, required String rid, required String publicKey, required String lastPublished,
-      required UpdateSource source, Map<String, String>? trustedKeys, void Function(String published)? published, DateTime? now}) {
+      required UpdateSource source, Map<String, String>? trustedKeys, void Function(String published)? published,
+      void Function(DateTime until)? onUntil, DateTime? now}) {
     final root = payload(text, publicKey, trustedKeys: trustedKeys);
     final pb = root['published'];
     if (pb is! String || !_published.hasMatch(pb)) throw DataError(noDate);
@@ -180,6 +181,7 @@ abstract final class UpdateList {
       throw DataError(expired);
     }
     published?.call(pb);
+    onUntil?.call(untilUtc);
     final v = root['version'];
     final ver = Version.parse(v is String ? v : null), cur = Version.parse(current);
     if (ver == null || cur == null || ver <= cur) return null;

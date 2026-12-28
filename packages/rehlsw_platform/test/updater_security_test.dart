@@ -565,6 +565,491 @@ void main() {
     expect(fs.exists(up.setupFile), isFalse);
     expect(fs.dirExists(parentOf(up.setupFile)), isFalse);
   });
+
+  test('UpdateFlow ETag sanitization enforces strict RFC 9110 syntax and scoped TTL/until binding', () {
+    const sourceUrl = 'https://github.com/triple030/reHLSW/releases/latest/download/update.json';
+    final now = DateTime.utc(2026, 12, 28, 12);
+    final until = DateTime.utc(2027, 6, 20);
+
+    expect(UpdateFlow.sanitizeEtag('"0x8DF62786B9D9873"'), '"0x8DF62786B9D9873"');
+    expect(UpdateFlow.sanitizeEtag(' W/"abc-123" '), 'W/"abc-123"');
+    expect(UpdateFlow.sanitizeEtag('"a|b"'), '"a|b"');
+    expect(UpdateFlow.sanitizeEtag('"${'a' * 254}"'), '"${'a' * 254}"');
+    expect(UpdateFlow.sanitizeEtag('W/"${'a' * 252}"'), 'W/"${'a' * 252}"');
+
+    for (final bad in <String?>[
+      null,
+      '',
+      '   ',
+      '*',
+      '""',
+      'W/""',
+      'w/"abc"',
+      'unquoted',
+      'a' * 256,
+      '"a", "b"',
+      '"a", *',
+      '"a b"',
+      '"a" "b"',
+      '"abc"\r\nX-Injected: 1',
+      '"abc"\r\n',
+      '\n"abc"',
+      '"abc"\x00',
+      '"abc"\x1F',
+      '"abc"\x7F',
+      '"abc\u00E9"',
+      '"${'a' * 255}"',
+      'W/"${'a' * 253}"',
+    ]) {
+      expect(UpdateFlow.sanitizeEtag(bad), isNull, reason: 'bad etag: $bad');
+    }
+
+    final encoded = UpdateFlow.encodeEtag(
+      currentVersion: '1.0.0',
+      rid: 'win-x64',
+      sourceUrl: sourceUrl,
+      verifiedAt: now,
+      until: until,
+      rawEtag: '"ok|pipe"',
+    );
+    expect(encoded, isNotEmpty);
+    expect(
+      UpdateFlow.decodeEtag(encoded, currentVersion: '1.0.0', rid: 'win-x64', sourceUrl: sourceUrl, now: now),
+      '"ok|pipe"',
+    );
+    expect(
+      UpdateFlow.encodeEtag(
+        currentVersion: '1.0.0',
+        rid: 'win-x64',
+        sourceUrl: sourceUrl,
+        verifiedAt: now,
+        until: until,
+        rawEtag: '"bad"\r\nEvil: 1',
+      ),
+      '',
+    );
+
+    // Mismatched version, rid, or sourceUrl invalidates cached ETag.
+    expect(UpdateFlow.decodeEtag(encoded, currentVersion: '1.1.0', rid: 'win-x64', sourceUrl: sourceUrl, now: now), '');
+    expect(UpdateFlow.decodeEtag(encoded, currentVersion: '1.0.0', rid: 'linux-x64', sourceUrl: sourceUrl, now: now), '');
+    expect(
+      UpdateFlow.decodeEtag(encoded, currentVersion: '1.0.0', rid: 'win-x64', sourceUrl: 'https://other.example/update.json', now: now),
+      '',
+    );
+
+    // 7-day max TTL enforcement.
+    expect(
+      UpdateFlow.decodeEtag(
+        encoded,
+        currentVersion: '1.0.0',
+        rid: 'win-x64',
+        sourceUrl: sourceUrl,
+        now: now.add(const Duration(days: 6, hours: 23, minutes: 59, seconds: 59)),
+      ),
+      '"ok|pipe"',
+    );
+    expect(
+      UpdateFlow.decodeEtag(
+        encoded,
+        currentVersion: '1.0.0',
+        rid: 'win-x64',
+        sourceUrl: sourceUrl,
+        now: now.add(UpdateFlow.maxEtagAge),
+      ),
+      '',
+    );
+
+    // Clock rollback invalidates cached ETag.
+    expect(
+      UpdateFlow.decodeEtag(
+        encoded,
+        currentVersion: '1.0.0',
+        rid: 'win-x64',
+        sourceUrl: sourceUrl,
+        now: now.subtract(const Duration(seconds: 1)),
+      ),
+      '',
+    );
+
+    // Manifest `until` expiry invalidates cached ETag even within 7-day TTL.
+    final shortUntil = now.add(const Duration(hours: 2));
+    final shortEncoded = UpdateFlow.encodeEtag(
+      currentVersion: '1.0.0',
+      rid: 'win-x64',
+      sourceUrl: sourceUrl,
+      verifiedAt: now,
+      until: shortUntil,
+      rawEtag: '"short"',
+    );
+    expect(
+      UpdateFlow.decodeEtag(
+        shortEncoded,
+        currentVersion: '1.0.0',
+        rid: 'win-x64',
+        sourceUrl: sourceUrl,
+        now: shortUntil.subtract(const Duration(seconds: 1)),
+      ),
+      '"short"',
+    );
+    expect(
+      UpdateFlow.decodeEtag(
+        shortEncoded,
+        currentVersion: '1.0.0',
+        rid: 'win-x64',
+        sourceUrl: sourceUrl,
+        now: shortUntil,
+      ),
+      '',
+    );
+
+    // Out-of-range verifiedSec / untilSec values return '' without throwing DateTime range errors.
+    final srcHash = encoded.split('|')[2];
+    final validVerifiedSec = now.millisecondsSinceEpoch ~/ 1000;
+    for (final badRange in <String>[
+      '1.0.0|win-x64|$srcHash|253402300800|0|"ok"',
+      '1.0.0|win-x64|$srcHash|999999999999999|0|"ok"',
+      '1.0.0|win-x64|$srcHash|99999999999999999999999|0|"ok"',
+      '1.0.0|win-x64|$srcHash|0|0|"ok"',
+      '1.0.0|win-x64|$srcHash|$validVerifiedSec|253402300800|"ok"',
+      '1.0.0|win-x64|$srcHash|$validVerifiedSec|999999999999999|"ok"',
+    ]) {
+      expect(
+        UpdateFlow.decodeEtag(badRange, currentVersion: '1.0.0', rid: 'win-x64', sourceUrl: sourceUrl, now: now),
+        '',
+        reason: 'out-of-range epoch: $badRange',
+      );
+    }
+
+    // Legacy 2-part format and malformed strings are rejected.
+    expect(UpdateFlow.decodeEtag('1.0.0|"ok"', currentVersion: '1.0.0', rid: 'win-x64', sourceUrl: sourceUrl, now: now), '');
+    expect(UpdateFlow.decodeEtag('no-separator', currentVersion: '1.0.0', rid: 'win-x64', sourceUrl: sourceUrl, now: now), '');
+    expect(keyDef('update.etag')?.kind, KeyKind.text);
+    expect(keyDef('update.etag')?.def, '');
+    expect(isDroppedKey('update.etag'), isFalse);
+  });
+
+  test('Updater.check forwards If-None-Match across allowed HTTPS redirects, never persists 304 ETag, retries mismatched 304, and rejects unsafe cases', () async {
+    const etag = '"0x8DF62786B9D9873"';
+    final fs = MemFs()..write('/app/rehlsw.exe', <int>[1, 2, 3]);
+    final clock = FakeClock(DateTime.utc(2026, 12, 28, 12));
+    final sent = <HttpReq>[];
+    final redirectNet = _StubTransport((req) async {
+      sent.add(req);
+      final u = req.url.toString();
+      if (u == 'https://github.com/triple030/reHLSW/releases/latest/download/update.json') {
+        return HttpAns.bytes(302, const {'location': 'https://github.com/triple030/reHLSW/releases/download/v1.0.0/update.json'}, const []);
+      }
+      if (u == 'https://github.com/triple030/reHLSW/releases/download/v1.0.0/update.json') {
+        return HttpAns.bytes(302, const {'location': 'https://release-assets.githubusercontent.com/asset/update.json?sig=1'}, const []);
+      }
+      return HttpAns.bytes(304, const {'ETag': etag}, const []);
+    });
+
+    final updater = Updater(
+      source: src,
+      plain: redirectNet,
+      fs: fs,
+      clock: clock,
+      program: '/app/rehlsw.exe',
+      pid: 1,
+      userAgent: 'reHLSW/1.0.0',
+      publicKey: testPub,
+    );
+    var looked = '';
+    var etagCalls = 0;
+    final res = await updater.check(
+      current: '1.0.0',
+      rid: 'win-x64',
+      lastPublished: '',
+      ifNoneMatch: etag,
+      onPublished: (_) {},
+      onLooked: (w) => looked = w,
+      onEtag: (_, _) => etagCalls++,
+    );
+    expect(res, isNull);
+    expect(looked, clock.now().toIso8601String());
+    expect(etagCalls, 0, reason: '304 Not Modified must never overwrite stored ETag');
+    expect(sent.length, 3);
+    for (final req in sent) {
+      expect(req.headers['If-None-Match'], etag, reason: 'missing If-None-Match on ${req.url}');
+    }
+
+    // 304 with no ETag header also succeeds without touching stored ETag.
+    final noEtag304Net = _StubTransport((_) async => HttpAns.bytes(304, const {}, const []));
+    final noEtag304Updater = Updater(
+      source: src,
+      plain: noEtag304Net,
+      fs: fs,
+      clock: clock,
+      program: '/app/rehlsw.exe',
+      pid: 1,
+      userAgent: 'reHLSW/1.0.0',
+      publicKey: testPub,
+    );
+    var noEtagCalls = 0;
+    expect(
+      await noEtag304Updater.check(
+        current: '1.0.0',
+        rid: 'win-x64',
+        lastPublished: '',
+        ifNoneMatch: etag,
+        onPublished: (_) {},
+        onLooked: (_) {},
+        onEtag: (_, _) => noEtagCalls++,
+      ),
+      isNull,
+    );
+    expect(noEtagCalls, 0);
+
+    // 304 with mismatched ETag clears cache and retries unconditionally once to verify signed 200 OK.
+    final sha = c.sha256.convert(<int>[1, 2, 3]).toString();
+    final sameVerList = _signList(<String, Object?>{
+      'schema': 1,
+      'version': '1.0.0',
+      'published': '2026-12-25',
+      'until': '2027-06-20T00:00:00Z',
+      'files': <String, Object?>{
+        'win-x64': <String, Object?>{
+          'url': 'https://github.com/triple030/reHLSW/releases/download/v1.0.0/setup.exe',
+          'size': 3,
+          'sha256': sha,
+        },
+      },
+    });
+    final mismatchReqs = <HttpReq>[];
+    final mismatchNet = _StubTransport((req) async {
+      mismatchReqs.add(req);
+      if (req.headers.containsKey('If-None-Match')) {
+        return HttpAns.bytes(304, const {'ETag': '"different-etag"'}, const []);
+      }
+      return HttpAns.bytes(200, const {'ETag': '"fresh-200"'}, utf8.encode(sameVerList));
+    });
+    final mismatchUpdater = Updater(
+      source: src,
+      plain: mismatchNet,
+      fs: fs,
+      clock: clock,
+      program: '/app/rehlsw.exe',
+      pid: 1,
+      userAgent: 'reHLSW/1.0.0',
+      publicKey: testPub,
+    );
+    final mismatchEvents = <(String, DateTime?)>[];
+    final mismatchRes = await mismatchUpdater.check(
+      current: '1.0.0',
+      rid: 'win-x64',
+      lastPublished: '',
+      ifNoneMatch: etag,
+      onPublished: (_) {},
+      onLooked: (_) {},
+      onEtag: (e, u) => mismatchEvents.add((e, u)),
+    );
+    expect(mismatchRes, isNull);
+    expect(mismatchReqs.length, 2);
+    expect(mismatchReqs[0].headers['If-None-Match'], etag);
+    expect(mismatchReqs[1].headers.containsKey('If-None-Match'), isFalse);
+    expect(mismatchEvents, <(String, DateTime?)>[
+      ('', null),
+      ('"fresh-200"', DateTime.utc(2027, 6, 20)),
+    ]);
+
+    // 304 with weak-equivalent ETag matches without overwriting stored ETag.
+    final weak304Net = _StubTransport((_) async => HttpAns.bytes(304, const {'ETag': 'W/$etag'}, const []));
+    final weak304Updater = Updater(
+      source: src,
+      plain: weak304Net,
+      fs: fs,
+      clock: clock,
+      program: '/app/rehlsw.exe',
+      pid: 1,
+      userAgent: 'reHLSW/1.0.0',
+      publicKey: testPub,
+    );
+    var weakCalls = 0;
+    expect(
+      await weak304Updater.check(
+        current: '1.0.0',
+        rid: 'win-x64',
+        lastPublished: '',
+        ifNoneMatch: etag,
+        onPublished: (_) {},
+        onLooked: (_) {},
+        onEtag: (_, _) => weakCalls++,
+      ),
+      isNull,
+    );
+    expect(weakCalls, 0);
+
+    // 304 with malformed ETag clears cache and retries once; repeated 304 fails closed.
+    final bad304Reqs = <HttpReq>[];
+    final bad304Net = _StubTransport((req) async {
+      bad304Reqs.add(req);
+      return HttpAns.bytes(304, const {'ETag': '"a", "b"'}, const []);
+    });
+    final bad304Updater = Updater(
+      source: src,
+      plain: bad304Net,
+      fs: fs,
+      clock: clock,
+      program: '/app/rehlsw.exe',
+      pid: 1,
+      userAgent: 'reHLSW/1.0.0',
+      publicKey: testPub,
+    );
+    final bad304Events = <(String, DateTime?)>[];
+    await expectLater(
+      bad304Updater.check(
+        current: '1.0.0',
+        rid: 'win-x64',
+        lastPublished: '',
+        ifNoneMatch: etag,
+        onPublished: (_) {},
+        onLooked: (_) {},
+        onEtag: (e, u) => bad304Events.add((e, u)),
+      ),
+      throwsA(isA<LookError>()),
+    );
+    expect(bad304Reqs.length, 2);
+    expect(bad304Reqs[1].headers.containsKey('If-None-Match'), isFalse);
+    expect(bad304Events, <(String, DateTime?)>[('', null)]);
+
+    // 304 with present-but-empty or whitespace-only ETag clears cache and retries unconditionally.
+    for (final emptyEtag in const <String>['', '   ']) {
+      final emptyReqs = <HttpReq>[];
+      final emptyNet = _StubTransport((req) async {
+        emptyReqs.add(req);
+        if (req.headers.containsKey('If-None-Match')) {
+          return HttpAns.bytes(304, <String, String>{'ETag': emptyEtag}, const []);
+        }
+        return HttpAns.bytes(200, const {'ETag': '"retried-ok"'}, utf8.encode(sameVerList));
+      });
+      final emptyUpdater = Updater(
+        source: src,
+        plain: emptyNet,
+        fs: fs,
+        clock: clock,
+        program: '/app/rehlsw.exe',
+        pid: 1,
+        userAgent: 'reHLSW/1.0.0',
+        publicKey: testPub,
+      );
+      final emptyEvents = <(String, DateTime?)>[];
+      final emptyRes = await emptyUpdater.check(
+        current: '1.0.0',
+        rid: 'win-x64',
+        lastPublished: '',
+        ifNoneMatch: etag,
+        onPublished: (_) {},
+        onLooked: (_) {},
+        onEtag: (e, u) => emptyEvents.add((e, u)),
+      );
+      expect(emptyRes, isNull);
+      expect(emptyReqs.length, 2, reason: 'empty ETag "$emptyEtag" on 304 must retry unconditionally');
+      expect(emptyReqs[0].headers['If-None-Match'], etag);
+      expect(emptyReqs[1].headers.containsKey('If-None-Match'), isFalse);
+      expect(emptyEvents, <(String, DateTime?)>[
+        ('', null),
+        ('"retried-ok"', DateTime.utc(2027, 6, 20)),
+      ]);
+    }
+
+    // Unsolicited 304 (no If-None-Match sent) must fail closed.
+    await expectLater(
+      updater.check(
+        current: '1.0.0',
+        rid: 'win-x64',
+        lastPublished: '',
+        onPublished: (_) {},
+        onLooked: (_) {},
+      ),
+      throwsA(isA<LookError>()),
+    );
+
+    // Malicious ETag in If-None-Match is stripped before sending, and malicious response ETag is never persisted.
+    final badHeaderSent = <HttpReq>[];
+    final poisonNet = _StubTransport((req) async {
+      badHeaderSent.add(req);
+      return HttpAns.bytes(200, const {'ETag': '"evil"\r\nX-Injected: 1'}, utf8.encode(sameVerList));
+    });
+    final poisonUpdater = Updater(
+      source: src,
+      plain: poisonNet,
+      fs: fs,
+      clock: clock,
+      program: '/app/rehlsw.exe',
+      pid: 1,
+      userAgent: 'reHLSW/1.0.0',
+      publicKey: testPub,
+    );
+    var gotEtag = 'unchanged';
+    await poisonUpdater.check(
+      current: '1.0.0',
+      rid: 'win-x64',
+      lastPublished: '',
+      ifNoneMatch: '"poison"\r\nX-Bad: 1',
+      onPublished: (_) {},
+      onLooked: (_) {},
+      onEtag: (e, _) => gotEtag = e,
+    );
+    expect(badHeaderSent.single.headers.containsKey('If-None-Match'), isFalse);
+    expect(gotEtag, '');
+
+    // Unsigned 200 OK with valid ETag must throw DataError and never call onEtag.
+    final unsignedNet = _StubTransport((_) async => HttpAns.bytes(200, const {'ETag': etag}, utf8.encode('not-signed')));
+    final unsignedUpdater = Updater(
+      source: src,
+      plain: unsignedNet,
+      fs: fs,
+      clock: clock,
+      program: '/app/rehlsw.exe',
+      pid: 1,
+      userAgent: 'reHLSW/1.0.0',
+      publicKey: testPub,
+    );
+    var calledEtag = false;
+    await expectLater(
+      unsignedUpdater.check(
+        current: '1.0.0',
+        rid: 'win-x64',
+        lastPublished: '',
+        onPublished: (_) {},
+        onLooked: (_) {},
+        onEtag: (_, _) => calledEtag = true,
+      ),
+      throwsA(isA<DataError>()),
+    );
+    expect(calledEtag, isFalse);
+
+    // Redirect to disallowed host is refused before forwarding If-None-Match.
+    final evilSent = <HttpReq>[];
+    final evilRedirectNet = _StubTransport((req) async {
+      evilSent.add(req);
+      return HttpAns.bytes(302, const {'location': 'https://evil.example/update.json'}, const []);
+    });
+    final evilUpdater = Updater(
+      source: src,
+      plain: evilRedirectNet,
+      fs: fs,
+      clock: clock,
+      program: '/app/rehlsw.exe',
+      pid: 1,
+      userAgent: 'reHLSW/1.0.0',
+      publicKey: testPub,
+    );
+    await expectLater(
+      evilUpdater.check(
+        current: '1.0.0',
+        rid: 'win-x64',
+        lastPublished: '',
+        ifNoneMatch: etag,
+        onPublished: (_) {},
+        onLooked: (_) {},
+      ),
+      throwsA(isA<LookError>()),
+    );
+    expect(evilSent.length, 1);
+    expect(evilSent.single.url.host, 'github.com');
+  });
 }
 
 class _MotwMemFs extends MemFs {

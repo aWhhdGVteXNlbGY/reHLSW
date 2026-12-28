@@ -1,6 +1,7 @@
 /// App level platform steps on the fake clock: settings batching, --restart start, update looks and install, backend schedules.
 library;
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -180,6 +181,8 @@ void main() {
 
     UpdateService make({
       bool game = false,
+      bool Function()? gameRunningFn,
+      String current = '0.2.33',
       String updateUrl = 'https://github.com/o/r/update.json',
       String releaseUrl = '',
       SetupHold? holdSetup,
@@ -189,11 +192,11 @@ void main() {
     }) {
       final up = Updater(
           source: UpdateSource(updateUrl: updateUrl, releaseUrl: releaseUrl), plain: net,
-          fs: fs, clock: clock, program: exe, pid: 7, userAgent: 'reHLSW/0.2.33', publicKey: testPub, tempDir: 'C:/Temp');
+          fs: fs, clock: clock, program: exe, pid: 7, userAgent: 'reHLSW/$current', publicKey: testPub, tempDir: 'C:/Temp');
       return UpdateService(
           updater: up, guard: UpdateGuard(fs: fs, dataDir: data, exe: exe, clock: clock, windows: true), clock: clock, timers: timers,
-          current: '0.2.33', rid: 'win-x64', getSetting: (k) => settings[k] ?? '', setSetting: (k, v) => settings[k] = v,
-          gameRunning: () => game, launch: (e, a) async => launched.add((e, a)), exit: () => exits++, onOffer: offered.add,
+          current: current, rid: 'win-x64', getSetting: (k) => settings[k] ?? '', setSetting: (k, v) => settings[k] = v,
+          gameRunning: gameRunningFn ?? () => game, launch: (e, a) async => launched.add((e, a)), exit: () => exits++, onOffer: offered.add,
           holdSetup: omitHold ? null : (holdSetup ?? _noopHold), expectedPublisher: expectedPublisher, verifyPublisher: verifyPublisher);
     }
 
@@ -217,7 +220,7 @@ void main() {
       net = FakeTransport((q) => q.url.path.endsWith('update.json') ? HttpAns.bytes(200, {}, utf8.encode(listText.first)) : HttpAns.bytes(200, {}, file));
     });
 
-    test('the automatic look runs 20 s after the start, then not before 20 h', () async {
+    test('the automatic look runs 20 s after the start, then not before 24 h while open', () async {
       make().start();
       await timers.advance(const Duration(seconds: 19));
       expect(net.sent, isEmpty);
@@ -225,23 +228,371 @@ void main() {
       expect(offered.single.version, '0.3.0');
       expect(settings['update.lastCheck'], clock.now().toIso8601String());
       expect(settings['update.published'], '2026-11-20');
-      await timers.advance(const Duration(hours: 19));
+      await timers.advance(const Duration(hours: 23, minutes: 59));
       expect(net.sent.length, 1);
-      await timers.advance(const Duration(hours: 1, seconds: 1));
+      await timers.advance(const Duration(minutes: 1, seconds: 1));
       expect(net.sent.length, 2);
     });
 
-    test('no automatic look when switched off, while a game runs, or 20 h have not passed', () async {
+    test('no automatic look when switched off or while a game runs', () async {
       settings['update.auto'] = '0';
       make().start();
       await timers.advance(const Duration(minutes: 1));
       settings.remove('update.auto');
       make(game: true).start();
       await timers.advance(const Duration(minutes: 1));
-      settings['update.lastCheck'] = clock.now().subtract(const Duration(hours: 2)).toIso8601String();
-      make().start();
-      await timers.advance(const Duration(minutes: 1));
       expect(net.sent, isEmpty);
+    });
+
+    test('startup auto-check runs even when lastCheck was 1 h ago and handles 304 Not Modified with 0 bytes', () async {
+      const etag = '"0x8DF62786B9D9873"';
+      const srcUrl = 'https://github.com/o/r/update.json';
+      final stored = UpdateFlow.encodeEtag(
+        currentVersion: '0.2.33',
+        rid: 'win-x64',
+        sourceUrl: srcUrl,
+        verifiedAt: clock.now().subtract(const Duration(hours: 1)),
+        until: DateTime.utc(2027, 5, 19),
+        rawEtag: etag,
+      );
+      settings['update.lastCheck'] = clock.now().subtract(const Duration(hours: 1)).toIso8601String();
+      settings['update.etag'] = stored;
+      net = FakeTransport((q) {
+        if (q.headers['If-None-Match'] == etag) {
+          return HttpAns.bytes(304, {'ETag': etag}, const []);
+        }
+        return HttpAns.bytes(200, {'ETag': etag}, utf8.encode(signedList(version: '0.2.33')));
+      });
+
+      final svc = make();
+      svc.start();
+      await timers.advance(const Duration(seconds: 20));
+      expect(net.sent.length, 1);
+      expect(net.sent.single.headers['If-None-Match'], etag);
+      expect(offered, isEmpty);
+      expect(settings['update.lastCheck'], clock.now().toIso8601String());
+      expect(settings['update.etag'], stored);
+
+      // Does not re-poll while app stays open for < 24 h.
+      await timers.advance(const Duration(hours: 23, minutes: 59));
+      expect(net.sent.length, 1);
+      await timers.advance(const Duration(minutes: 1));
+      expect(net.sent.length, 2);
+      expect(net.sent.last.headers['If-None-Match'], etag);
+      svc.stop();
+    });
+
+    test('update.etag saved only when up to date, cleared on update offer, and invalidated on version upgrade', () async {
+      const srcUrl = 'https://github.com/o/r/update.json';
+      var currentList = signedList(version: '0.2.33');
+      var currentEtag = '"etag-0233"';
+      net = FakeTransport((q) {
+        if (q.headers['If-None-Match'] == currentEtag) {
+          return HttpAns.bytes(304, {'ETag': currentEtag}, const []);
+        }
+        return HttpAns.bytes(200, {'ETag': currentEtag}, utf8.encode(currentList));
+      });
+
+      // Launch 1: up-to-date -> saves scoped ETag.
+      final s1 = make();
+      s1.start();
+      await timers.advance(const Duration(seconds: 20));
+      expect(net.sent.last.headers.containsKey('If-None-Match'), isFalse);
+      expect(
+        UpdateFlow.decodeEtag(settings['update.etag'], currentVersion: '0.2.33', rid: 'win-x64', sourceUrl: srcUrl, now: clock.now()),
+        currentEtag,
+      );
+      expect(offered, isEmpty);
+      s1.stop();
+
+      // Launch 2 (10 min later): still up-to-date -> sends If-None-Match -> 304.
+      await timers.advance(const Duration(minutes: 10));
+      final s2 = make();
+      s2.start();
+      await timers.advance(const Duration(seconds: 20));
+      expect(net.sent.last.headers['If-None-Match'], currentEtag);
+      expect(offered, isEmpty);
+      s2.stop();
+
+      // New release 0.3.0 published with a new ETag -> Launch 3 gets 200, offers 0.3.0, and clears update.etag.
+      currentList = signedList(version: '0.3.0');
+      currentEtag = '"etag-0300"';
+      await timers.advance(const Duration(minutes: 10));
+      final s3 = make();
+      s3.start();
+      await timers.advance(const Duration(seconds: 20));
+      expect(net.sent.last.headers['If-None-Match'], '"etag-0233"');
+      expect(offered.length, 1);
+      expect(offered.single.version, '0.3.0');
+      expect(settings['update.etag'], '');
+      s3.stop();
+
+      // User clicked "Later" -> Launch 4 has empty ETag, so it does NOT get a silent 304 and offers 0.3.0 again.
+      await timers.advance(const Duration(minutes: 10));
+      final s4 = make();
+      s4.start();
+      await timers.advance(const Duration(seconds: 20));
+      expect(net.sent.last.headers.containsKey('If-None-Match'), isFalse);
+      expect(offered.length, 2);
+      expect(settings['update.etag'], '');
+      s4.stop();
+
+      // User upgrades to 0.3.0 while an old 0.2.33 ETag was stored -> old ETag is ignored and replaced with 0.3.0 ETag.
+      settings['update.etag'] = UpdateFlow.encodeEtag(
+        currentVersion: '0.2.33',
+        rid: 'win-x64',
+        sourceUrl: srcUrl,
+        verifiedAt: clock.now(),
+        until: DateTime.utc(2027, 5, 19),
+        rawEtag: '"stale-etag"',
+      );
+      final s5 = make(current: '0.3.0');
+      s5.start();
+      await timers.advance(const Duration(seconds: 20));
+      expect(net.sent.last.headers.containsKey('If-None-Match'), isFalse);
+      expect(
+        UpdateFlow.decodeEtag(settings['update.etag'], currentVersion: '0.3.0', rid: 'win-x64', sourceUrl: srcUrl, now: clock.now()),
+        currentEtag,
+      );
+      expect(offered.length, 2);
+      s5.stop();
+    });
+
+    test('manual check bypasses If-None-Match, refreshes ETag when up to date, and clears ETag when update available', () async {
+      const srcUrl = 'https://github.com/o/r/update.json';
+      const etag1 = '"etag-1"';
+      const etag2 = '"etag-2"';
+      settings['update.etag'] = UpdateFlow.encodeEtag(
+        currentVersion: '0.2.33',
+        rid: 'win-x64',
+        sourceUrl: srcUrl,
+        verifiedAt: clock.now(),
+        until: DateTime.utc(2027, 5, 19),
+        rawEtag: etag1,
+      );
+      var respList = signedList(version: '0.2.33');
+      var respEtag = etag2;
+      net = FakeTransport((q) => HttpAns.bytes(200, {'ETag': respEtag}, utf8.encode(respList)));
+
+      final svc = make();
+      final upToDate = await svc.look(manual: true);
+      expect(upToDate.info, isNull);
+      expect(upToDate.message, 'reHLSW 0.2.33 is up to date.');
+      expect(net.sent.last.headers.containsKey('If-None-Match'), isFalse);
+      expect(
+        UpdateFlow.decodeEtag(settings['update.etag'], currentVersion: '0.2.33', rid: 'win-x64', sourceUrl: srcUrl, now: clock.now()),
+        etag2,
+      );
+
+      respList = signedList(version: '0.3.0');
+      respEtag = '"etag-3"';
+      final avail = await svc.look(manual: true);
+      expect(avail.info?.version, '0.3.0');
+      expect(net.sent.last.headers.containsKey('If-None-Match'), isFalse);
+      expect(settings['update.etag'], '');
+    });
+
+    test('game running at startup keeps startup check armed and runs 5 minutes later once game exits', () async {
+      settings['update.lastCheck'] = clock.now().subtract(const Duration(hours: 1)).toIso8601String();
+      var running = true;
+      final svc = make(gameRunningFn: () => running);
+      svc.start();
+
+      // At t = 20s: game is running, no network call.
+      await timers.advance(const Duration(seconds: 20));
+      expect(net.sent, isEmpty);
+
+      // At t = 5m20s: still running, still no network call.
+      await timers.advance(const Duration(minutes: 5));
+      expect(net.sent, isEmpty);
+
+      // Game exits before the next 5-minute tick -> startup check runs even though lastCheck was < 24 h ago.
+      running = false;
+      await timers.advance(const Duration(minutes: 5));
+      expect(net.sent.length, 1);
+      expect(offered.single.version, '0.3.0');
+      svc.stop();
+    });
+
+    test('startup network error retries with bounded backoff (5m, 30m, 2h) before falling back to 24h', () async {
+      settings['update.lastCheck'] = clock.now().subtract(const Duration(hours: 1)).toIso8601String();
+      var fail = true;
+      net = FakeTransport((q) {
+        if (fail) throw StateError('offline');
+        return HttpAns.bytes(200, const {}, utf8.encode(listText.first));
+      });
+
+      final svc = make();
+      svc.start();
+
+      // Attempt 1 at t = 20s fails -> retry 1 at +5m.
+      await timers.advance(const Duration(seconds: 20));
+      expect(net.sent.length, 1);
+      await timers.advance(const Duration(minutes: 4, seconds: 59));
+      expect(net.sent.length, 1);
+      await timers.advance(const Duration(seconds: 1));
+      expect(net.sent.length, 2);
+
+      // Retry 1 fails -> retry 2 at +30m.
+      await timers.advance(const Duration(minutes: 29, seconds: 59));
+      expect(net.sent.length, 2);
+      await timers.advance(const Duration(seconds: 1));
+      expect(net.sent.length, 3);
+
+      // Retry 2 fails -> retry 3 at +2h.
+      await timers.advance(const Duration(hours: 1, minutes: 59, seconds: 59));
+      expect(net.sent.length, 3);
+      await timers.advance(const Duration(seconds: 1));
+      expect(net.sent.length, 4);
+
+      // Retry 3 fails -> startup retries exhausted, falls back to 24h.
+      fail = false;
+      await timers.advance(const Duration(hours: 23, minutes: 59));
+      expect(net.sent.length, 4);
+      await timers.advance(const Duration(minutes: 1));
+      expect(net.sent.length, 5);
+      expect(offered.single.version, '0.3.0');
+      svc.stop();
+    });
+
+    test('manual look while auto check is in flight awaits auto check and runs a fresh unconditional manual check', () async {
+      const srcUrl = 'https://github.com/o/r/update.json';
+      const etag = '"etag-old"';
+      settings['update.etag'] = UpdateFlow.encodeEtag(
+        currentVersion: '0.2.33',
+        rid: 'win-x64',
+        sourceUrl: srcUrl,
+        verifiedAt: clock.now(),
+        until: DateTime.utc(2027, 5, 19),
+        rawEtag: etag,
+      );
+      final firstAuto = Completer<HttpAns>();
+      net = FakeTransport((q) {
+        if (q.headers['If-None-Match'] == etag) return firstAuto.future;
+        return HttpAns.bytes(200, const {'ETag': '"etag-new"'}, utf8.encode(listText.first));
+      });
+
+      final svc = make();
+      svc.start();
+      await timers.advance(const Duration(seconds: 20));
+      expect(svc.looking, isTrue);
+      expect(net.sent.length, 1);
+      expect(net.sent.single.headers['If-None-Match'], etag);
+
+      // Another auto call while in-flight returns immediately without queueing.
+      final skippedAuto = await svc.look(manual: false);
+      expect(skippedAuto.info, isNull);
+      expect(skippedAuto.message, isEmpty);
+
+      // Manual check waits for in-flight auto check, then runs fresh unconditional GET.
+      var manualDone = false;
+      final manualFuture = svc.look(manual: true).then((r) {
+        manualDone = true;
+        return r;
+      });
+      await Future<void>.delayed(Duration.zero);
+      expect(manualDone, isFalse);
+
+      firstAuto.complete(HttpAns.bytes(304, const {'ETag': etag}, const []));
+      final manualRes = await manualFuture;
+      expect(manualDone, isTrue);
+      expect(manualRes.info?.version, '0.3.0');
+      expect(net.sent.length, 2);
+      expect(net.sent.last.headers.containsKey('If-None-Match'), isFalse);
+      svc.stop();
+    });
+
+    test('stop and start during in-flight auto-check does not duplicate timers or clear restarted startup check', () async {
+      settings['update.lastCheck'] = clock.now().subtract(const Duration(hours: 1)).toIso8601String();
+      final firstCall = Completer<HttpAns>();
+      var callNum = 0;
+      net = FakeTransport((q) {
+        callNum++;
+        if (callNum == 1) return firstCall.future;
+        return HttpAns.bytes(200, const {}, utf8.encode(listText.first));
+      });
+
+      final svc = make();
+      svc.start();
+      await timers.advance(const Duration(seconds: 20));
+      expect(net.sent.length, 1);
+
+      // Restart while the first auto-check is still in flight.
+      svc.stop();
+      svc.start();
+
+      // Complete the stale first auto-check: must not call onOffer, clear _startupCheck, or schedule a duplicate timer.
+      firstCall.complete(HttpAns.bytes(200, const {}, utf8.encode(listText.first)));
+      await Future<void>.delayed(Duration.zero);
+      expect(offered, isEmpty);
+
+      // At +20s after restart, the new startup check runs even though lastCheck was just updated.
+      await timers.advance(const Duration(seconds: 20));
+      expect(net.sent.length, 2);
+      expect(offered.single.version, '0.3.0');
+
+      // Only one 24h timer is scheduled (no duplicate from the stale check).
+      await timers.advance(const Duration(hours: 23, minutes: 59));
+      expect(net.sent.length, 2);
+      await timers.advance(const Duration(minutes: 1));
+      expect(net.sent.length, 3);
+      svc.stop();
+    });
+
+    test('onError throwing during look leaves no unhandled async error and does not wedge inFlight', () async {
+      final uncaught = <Object>[];
+      await runZonedGuarded(() async {
+        var fail = true;
+        final gate = Completer<HttpAns>();
+        var callNum = 0;
+        net = FakeTransport((q) {
+          callNum++;
+          if (callNum == 1) return gate.future;
+          if (fail) throw StateError('network down');
+          return HttpAns.bytes(200, const {}, utf8.encode(listText.first));
+        });
+        final up = Updater(
+          source: UpdateSource(updateUrl: 'https://github.com/o/r/update.json', releaseUrl: ''),
+          plain: net,
+          fs: fs,
+          clock: clock,
+          program: exe,
+          pid: 7,
+          userAgent: 'reHLSW/0.2.33',
+          publicKey: testPub,
+        );
+        final svc = UpdateService(
+          updater: up,
+          guard: UpdateGuard(fs: fs, dataDir: data, exe: exe, clock: clock, windows: true),
+          clock: clock,
+          timers: timers,
+          current: '0.2.33',
+          rid: 'win-x64',
+          getSetting: (k) => settings[k] ?? '',
+          setSetting: (k, v) => settings[k] = v,
+          gameRunning: () => false,
+          launch: (_, _) async {},
+          exit: () {},
+          onError: (_) => throw StateError('log sink failed'),
+        );
+
+        final first = svc.look(manual: true);
+        final second = svc.look(manual: true);
+        await Future<void>.delayed(Duration.zero);
+        fail = false;
+        gate.completeError(StateError('network down'));
+
+        await expectLater(first, throwsA(isA<StateError>()));
+        final secondRes = await second;
+        expect(secondRes.info?.version, '0.3.0');
+        expect(svc.looking, isFalse);
+
+        // Subsequent look also works cleanly (not wedged).
+        final thirdRes = await svc.look(manual: true);
+        expect(thirdRes.info?.version, '0.3.0');
+        await Future<void>.delayed(Duration.zero);
+      }, (err, _) => uncaught.add(err));
+      expect(uncaught, isEmpty);
     });
 
     test('a bad version: not offered automatically, offered with its line when the user looks', () async {

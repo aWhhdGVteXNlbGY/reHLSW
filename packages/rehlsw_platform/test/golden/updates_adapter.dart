@@ -84,6 +84,11 @@ class UpdatesAdapter extends AreaAdapter {
         m['rows'] = [
           {'retry': 'each move up to 20 times, 500 ms apart, on in-use or access errors; any other error stops the step'},
         ];
+      case 'flow':
+        // Startup auto-check runs once per launch with conditional GET; while open, re-checks every 24 h.
+        final auto = (e! as Map)['auto'] as Map;
+        final onlyIf = auto['only if'] as List;
+        onlyIf[1] = 'update.lastCheck 24 h or more ago (or unreadable)';
     }
     return e;
   }
@@ -402,12 +407,12 @@ class UpdatesAdapter extends AreaAdapter {
 
   Object? _flow() {
     final now = DateTime.utc(2026, 11, 27, 12);
-    final old = now.subtract(const Duration(hours: 21)).toIso8601String();
+    final old = now.subtract(const Duration(hours: 25)).toIso8601String();
     bool auto({String a = '', String last = '', bool game = false, bool can = true, bool looking = false}) =>
         UpdateFlow.autoLook(updateAuto: a, lastCheck: last.isEmpty ? old : last, now: now, gameRunning: game, canReplace: can, looking: looking);
     final conds = [
       if (auto() && !auto(a: '0')) 'update.auto is not 0',
-      if (!auto(last: now.subtract(const Duration(hours: 19)).toIso8601String()) && auto(last: 'garbage')) 'update.lastCheck 20 h or more ago (or unreadable)',
+      if (!auto(last: now.subtract(const Duration(hours: 23)).toIso8601String()) && auto(last: 'garbage')) 'update.lastCheck 24 h or more ago (or unreadable)',
       if (!auto(game: true)) 'no game running',
       if (!auto(can: false)) 'the program can replace itself',
       if (!auto(looking: true)) 'no look running',

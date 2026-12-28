@@ -1,5 +1,6 @@
 // Platform services wired into the app (14 GitHub updates): nothing sent without URLs,
 // no backend server, no news feed, no telemetry, no crash report uploads. All with fakes, nothing on the wire.
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -29,7 +30,7 @@ class _FakeLock implements plat.InstanceLock {
 makeServices({
   Map<String, String> ini = const {},
   String releaseUrl = '',
-  plat.HttpAns Function(plat.HttpReq req)? respond,
+  FutureOr<plat.HttpAns> Function(plat.HttpReq req)? respond,
   String publicKey = plat.releasePublicKey,
   plat.SystemInfo system = const plat.SystemInfo('windows', '10.0.22631.1', 'x64'),
   String exe = '/app/rehlsw.exe',
@@ -46,7 +47,7 @@ makeServices({
   final seen = <plat.HttpReq>[];
   final http = plat.FakeTransport((req) async {
     seen.add(req);
-    return respond?.call(req) ?? plat.HttpAns(200, const {}, const Stream<Uint8List>.empty());
+    return await respond?.call(req) ?? plat.HttpAns(200, const {}, const Stream<Uint8List>.empty());
   });
   final svc = AppServices(
     settings: settings,
@@ -155,5 +156,108 @@ void main() {
     expect(offers, isEmpty);
     expect(line, 'reHLSW $next is available. ${s.svc.updater.packageManagedMessage}');
     expect(line, contains('apt'));
+  });
+
+  test('AppServices startup auto-check uses conditional GET with persisted update.etag and checkNow bypasses If-None-Match', () async {
+    const updateUrl = 'https://updates.example.org/update.json';
+    final key = plat.newP256Key();
+    final exe = utf8.encode('runner');
+    final upToDateList = plat.signedEnvelope(utf8.encode(jsonEncode({
+      'schema': 1, 'version': appVersion, 'published': '2026-11-30', 'until': '2027-05-29T00:00:00Z',
+      'files': {'win-x64': {'url': 'https://updates.example.org/rehlsw.exe', 'size': exe.length, 'sha256': plat.sha256Hex(exe)}},
+    })), key);
+    const etag = '"0x8DF62786B9D9873"';
+    final storedEtag = plat.UpdateFlow.encodeEtag(
+      currentVersion: appVersion,
+      rid: 'win-x64',
+      sourceUrl: updateUrl,
+      verifiedAt: DateTime.utc(2026, 11, 29, 11),
+      until: DateTime.utc(2027, 5, 29),
+      rawEtag: etag,
+    );
+    final s = makeServices(
+      ini: {
+        'update.url': updateUrl,
+        'update.lastCheck': DateTime.utc(2026, 11, 29, 11).toIso8601String(),
+        'update.etag': storedEtag,
+      },
+      publicKey: plat.p256PublicKeyBase64(key),
+      respond: (req) {
+        if (req.headers['If-None-Match'] == etag) {
+          return plat.HttpAns.bytes(304, const {'ETag': etag}, const []);
+        }
+        return plat.HttpAns.bytes(200, const {'ETag': etag}, utf8.encode(upToDateList));
+      },
+    );
+    s.fs.write('/app/rehlsw.exe', exe);
+
+    s.svc.start();
+    await s.timers.advance(const Duration(seconds: 20));
+    expect(s.seen.length, 1);
+    expect(s.seen.single.headers['If-None-Match'], etag);
+    expect(s.settings.get('update.etag'), storedEtag);
+
+    final line = await s.svc.checkNow((_, _) {});
+    expect(line, plat.UpdateFlow.upToDate(appVersion));
+    expect(s.seen.length, 2);
+    expect(s.seen.last.headers.containsKey('If-None-Match'), isFalse);
+    expect(
+      plat.UpdateFlow.decodeEtag(
+        s.settings.get('update.etag'),
+        currentVersion: appVersion,
+        rid: 'win-x64',
+        sourceUrl: updateUrl,
+        now: s.clock.now(),
+      ),
+      etag,
+    );
+    s.svc.stop();
+  });
+
+  test('AppServices.checkNow while startup auto-check is in flight awaits it and runs fresh manual check', () async {
+    const updateUrl = 'https://updates.example.org/update.json';
+    final key = plat.newP256Key();
+    final next = '${int.parse(appVersion.split('.').first) + 1}.0.0';
+    final exe = utf8.encode('runner');
+    final newerList = plat.signedEnvelope(utf8.encode(jsonEncode({
+      'schema': 1, 'version': next, 'published': '2026-11-30', 'until': '2027-05-29T00:00:00Z',
+      'files': {'win-x64': {'url': 'https://updates.example.org/rehlsw.exe', 'size': exe.length, 'sha256': plat.sha256Hex(exe)}},
+    })), key);
+    const etag = '"etag-prev"';
+    final storedEtag = plat.UpdateFlow.encodeEtag(
+      currentVersion: appVersion,
+      rid: 'win-x64',
+      sourceUrl: updateUrl,
+      verifiedAt: DateTime.utc(2026, 11, 29, 11),
+      until: DateTime.utc(2027, 5, 29),
+      rawEtag: etag,
+    );
+    final autoGate = Completer<plat.HttpAns>();
+    final s = makeServices(
+      ini: {
+        'update.url': updateUrl,
+        'update.etag': storedEtag,
+      },
+      publicKey: plat.p256PublicKeyBase64(key),
+      respond: (req) {
+        if (req.headers['If-None-Match'] == etag) return autoGate.future;
+        return plat.HttpAns.bytes(200, const {'ETag': '"etag-next"'}, utf8.encode(newerList));
+      },
+    );
+    s.fs.write('/app/rehlsw.exe', exe);
+
+    s.svc.start();
+    await s.timers.advance(const Duration(seconds: 20));
+    expect(s.seen.length, 1);
+
+    final offers = <String>[];
+    final checkFuture = s.svc.checkNow((info, _) => offers.add(info.version));
+    autoGate.complete(plat.HttpAns.bytes(304, const {'ETag': etag}, const []));
+    final line = await checkFuture;
+    expect(line, plat.UpdateFlow.available(next));
+    expect(offers, [next]);
+    expect(s.seen.length, 2);
+    expect(s.seen.last.headers.containsKey('If-None-Match'), isFalse);
+    s.svc.stop();
   });
 }

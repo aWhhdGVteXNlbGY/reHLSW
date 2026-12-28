@@ -96,12 +96,17 @@ class Updater {
   }
 
   /// GET without automatic redirects: at most 5 followed, each over https to an allowed host (U11).
-  Future<HttpAns> _get(String url, {required bool big}) async {
+  Future<HttpAns> _get(String url, {required bool big, String? ifNoneMatch}) async {
+    final cleanEtag = UpdateFlow.sanitizeEtag(ifNoneMatch);
     var u = Uri.parse(url);
     for (var hop = 0;; hop++) {
-      final r = await plain.send(HttpReq('GET', u, headers: {'User-Agent': userAgent}), timeout: big ? downloadTimeout : listTimeout);
+      final headers = <String, String>{
+        'User-Agent': userAgent,
+        if (cleanEtag != null) 'If-None-Match': cleanEtag,
+      };
+      final r = await plain.send(HttpReq('GET', u, headers: headers), timeout: big ? downloadTimeout : listTimeout);
       final loc = r.headers['location'];
-      if (r.status < 300 || r.status > 399 || loc == null) return r;
+      if (r.status == 304 || r.status < 300 || r.status > 399 || loc == null) return r;
       await r.drain();
       final nextUri = u.resolve(loc);
       final next = nextUri.toString();
@@ -112,18 +117,43 @@ class Updater {
     }
   }
 
-  /// A newer version for this system, or null (U12 to U15). [lastPublished] / [onPublished]: update.published; [onLooked]: update.lastCheck.
+  static String _opaqueEtag(String tag) => tag.startsWith('W/') ? tag.substring(2) : tag;
+
+  static bool _etagWeakMatch(String a, String b) => _opaqueEtag(a) == _opaqueEtag(b);
+
+  /// A newer version for this system, or null (U12 to U15). [lastPublished] / [onPublished]: update.published;
+  /// [onLooked]: update.lastCheck; [ifNoneMatch] / [onEtag]: conditional GET ETag handling.
   Future<UpdateInfo?> check({
     required String current,
     required String rid,
     required String lastPublished,
     required void Function(String published) onPublished,
     required void Function(String when) onLooked,
+    String? ifNoneMatch,
+    void Function(String etag, DateTime? until)? onEtag,
   }) async {
     final src = source.list;
     if (src.isEmpty) return null;
     if (!source.hostAllowed(src)) throw LookError(redirectRefused);
-    final r = await _get(src, big: false);
+    final cleanIfNoneMatch = UpdateFlow.sanitizeEtag(ifNoneMatch);
+    var r = await _get(src, big: false, ifNoneMatch: cleanIfNoneMatch);
+    if (r.status == 304 && cleanIfNoneMatch != null) {
+      await r.drain();
+      final rawRespEtag = r.headers['etag'];
+      if (rawRespEtag != null) {
+        final respEtag = UpdateFlow.sanitizeEtag(rawRespEtag);
+        if (respEtag == null || !_etagWeakMatch(respEtag, cleanIfNoneMatch)) {
+          onEtag?.call('', null);
+          r = await _get(src, big: false);
+        } else {
+          onLooked(clock.now().toUtc().toIso8601String());
+          return null;
+        }
+      } else {
+        onLooked(clock.now().toUtc().toIso8601String());
+        return null;
+      }
+    }
     if (r.status == 404) {
       await r.drain();
       return null;
@@ -139,11 +169,17 @@ class Updater {
     final body = await readBounded(r.body, UpdateList.maxText, timeout: listTimeout);
     if (body == null) throw DataError(UpdateList.tooBig);
     String? pub;
+    DateTime? manifestUntil;
     final info = UpdateList.read(utf8Lenient(body),
         current: current, rid: rid, publicKey: publicKey, trustedKeys: trustedKeys, lastPublished: lastPublished, source: source,
-        published: (p) => pub = p, now: clock.now().toUtc());
+        published: (p) => pub = p, onUntil: (u) => manifestUntil = u, now: clock.now().toUtc());
     onLooked(clock.now().toUtc().toIso8601String());
     if (pub != null && pub!.compareTo(lastPublished) > 0) onPublished(pub!);
+    if (info == null) {
+      onEtag?.call(UpdateFlow.sanitizeEtag(r.headers['etag']) ?? '', manifestUntil);
+    } else {
+      onEtag?.call('', null);
+    }
     return info;
   }
 

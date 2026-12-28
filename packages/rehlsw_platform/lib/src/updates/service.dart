@@ -26,7 +26,7 @@ typedef SetupPublisherCheck = String? Function(String file, String expectedPubli
 
 /// What a look gave.
 class LookResult {
-  const LookResult(this.info, this.message, {this.badBefore = false});
+  const LookResult(this.info, this.message, {this.badBefore = false, this.failed = false});
 
   /// The version to offer, null = none.
   final UpdateInfo? info;
@@ -36,6 +36,9 @@ class LookResult {
 
   /// The offered version did not start last time (U31): the offer says so.
   final bool badBefore;
+
+  /// True when the look failed due to a network, timeout, or manifest verification error.
+  final bool failed;
 }
 
 /// The update flow of a running program (14 U37 to U41, U22): automatic look, manual look, install, restart.
@@ -90,67 +93,170 @@ class UpdateService {
   /// An automatic look found a version to offer (the dialog of the app).
   final void Function(UpdateInfo info)? onOffer;
 
+  static const Duration gameRunningRetry = Duration(minutes: 5);
+  static const List<Duration> startupRetryBackoff = <Duration>[
+    Duration(minutes: 5),
+    Duration(minutes: 30),
+    Duration(hours: 2),
+  ];
+
   bool _looking = false;
   bool _stopped = false;
+  bool _startupCheck = false;
+  int _startupRetries = 0;
+  int _generation = 0;
+  Future<void>? _inFlight;
   TimerHandle? _next;
   bool get looking => _looking;
 
-  /// The automatic look 20 s after the start, then again 20 h after the last look (U37).
+  /// One automatic look 20 s after startup (with conditional GET when cached),
+  /// then again every 24 h while the app stays open (U37).
   /// Disabled when installed via a system package manager (APT, DNF, Flatpak).
   void start() {
+    _generation++;
     _stopped = false;
+    _startupCheck = true;
+    _startupRetries = 0;
     _next?.cancel();
+    _next = null;
     if (updater.isPackageManaged) return;
     _next = timers.after(UpdateFlow.firstLook, _auto);
   }
 
   void stop() {
+    _generation++;
     _stopped = true;
+    _startupCheck = false;
+    _startupRetries = 0;
     _next?.cancel();
     _next = null;
   }
 
   Future<void> _auto() async {
-    if (_stopped) return;
+    final gen = _generation;
+    if (_stopped || gen != _generation) return;
+    final auto = getSetting('update.auto');
     final can = updater.canCheck;
+    if (auto == '0' || !can) {
+      _startupCheck = false;
+      _startupRetries = 0;
+      return;
+    }
+    if (gameRunning()) {
+      _next = timers.after(gameRunningRetry, _auto);
+      return;
+    }
+    if (_looking) {
+      _next = timers.after(const Duration(minutes: 1), _auto);
+      return;
+    }
     final ok = UpdateFlow.autoLook(
-        updateAuto: getSetting('update.auto'), lastCheck: getSetting('update.lastCheck'), now: clock.now(),
-        gameRunning: gameRunning(), canReplace: can, looking: _looking);
+      updateAuto: auto,
+      lastCheck: getSetting('update.lastCheck'),
+      now: clock.now(),
+      gameRunning: false,
+      canReplace: can,
+      looking: _looking,
+      startup: _startupCheck,
+    );
+    var wait = UpdateFlow.between;
     if (ok) {
       final r = await look(manual: false);
-      if (_stopped) return;
-      if (r.info != null) onOffer?.call(r.info!);
+      if (_stopped || gen != _generation) return;
+      if (!r.failed) {
+        _startupCheck = false;
+        _startupRetries = 0;
+        if (r.info != null) onOffer?.call(r.info!);
+      } else if (_startupCheck && _startupRetries < startupRetryBackoff.length) {
+        wait = startupRetryBackoff[_startupRetries];
+        _startupRetries++;
+      } else {
+        _startupCheck = false;
+        _startupRetries = 0;
+      }
+    } else {
+      final last = DateTime.tryParse(getSetting('update.lastCheck'));
+      if (last != null) {
+        final left = UpdateFlow.between - clock.now().difference(last.toUtc());
+        if (left > Duration.zero && left < UpdateFlow.between) wait = left;
+      }
     }
-    if (_stopped) return;
-    final last = DateTime.tryParse(getSetting('update.lastCheck'));
-    var wait = UpdateFlow.between;
-    if (last != null) {
-      final left = UpdateFlow.between - clock.now().difference(last.toUtc());
-      if (left > Duration.zero && left < UpdateFlow.between) wait = left;
-    }
-    if (!_stopped && getSetting('update.auto') != '0' && can) {
+    if (!_stopped && gen == _generation && getSetting('update.auto') != '0' && updater.canCheck) {
       _next = timers.after(wait < const Duration(minutes: 1) ? const Duration(minutes: 1) : wait, _auto);
     }
   }
 
-  /// One look at a time. Manual (Settings, "Check for updates"): always, a bad version offered with its line (U31, U38).
+  /// One look at a time. Manual (Settings, "Check for updates"): waits for any in-flight look to finish,
+  /// then always fetches fresh without If-None-Match, and offers a bad version with its line (U31, U38).
   Future<LookResult> look({required bool manual}) async {
-    if (_looking) return const LookResult(null, '');
+    while (_inFlight != null) {
+      if (!manual) return const LookResult(null, '');
+      await _inFlight;
+      if (_stopped) return const LookResult(null, '');
+    }
     if (updater.source.list.isEmpty) return LookResult(null, manual ? UpdateFlow.noSource : '');
+    final done = Completer<void>();
+    _inFlight = done.future;
     _looking = true;
     try {
+      return await _runLook(manual: manual);
+    } finally {
+      _inFlight = null;
+      _looking = false;
+      done.complete();
+    }
+  }
+
+  Future<LookResult> _runLook({required bool manual}) async {
+    final gen = _generation;
+    try {
+      final srcUrl = updater.source.list;
+      final decoded = manual
+          ? ''
+          : UpdateFlow.decodeEtag(
+              getSetting('update.etag'),
+              currentVersion: current,
+              rid: rid,
+              sourceUrl: srcUrl,
+              now: clock.now(),
+            );
+      final ifNoneMatch = decoded.isEmpty ? null : decoded;
       final info = await updater.check(
-          current: current, rid: rid, lastPublished: getSetting('update.published'),
-          onPublished: (p) => setSetting('update.published', p), onLooked: (w) => setSetting('update.lastCheck', w));
+        current: current,
+        rid: rid,
+        lastPublished: getSetting('update.published'),
+        ifNoneMatch: ifNoneMatch,
+        onPublished: (p) => setSetting('update.published', p),
+        onLooked: (w) => setSetting('update.lastCheck', w),
+        onEtag: (e, until) {
+          final encoded = e.isEmpty
+              ? ''
+              : UpdateFlow.encodeEtag(
+                  currentVersion: current,
+                  rid: rid,
+                  sourceUrl: srcUrl,
+                  verifiedAt: clock.now(),
+                  until: until,
+                  rawEtag: e,
+                );
+          if (getSetting('update.etag') != encoded) setSetting('update.etag', encoded);
+        },
+      );
+      if (!_stopped && gen == _generation) {
+        _startupCheck = false;
+        _startupRetries = 0;
+      }
       if (info == null || !guard.shouldOffer(info.version, manual: manual)) {
         return LookResult(null, manual ? UpdateFlow.upToDate(current) : '');
       }
       return LookResult(info, '', badBefore: guard.isBad(info.version));
     } on Object catch (e) {
       onError?.call(e);
-      return LookResult(null, manual ? UpdateFlow.lookFailed(UpdateFlow.reasonOf(e, UpdateFlow.unreachable)) : '');
-    } finally {
-      _looking = false;
+      return LookResult(
+        null,
+        manual ? UpdateFlow.lookFailed(UpdateFlow.reasonOf(e, UpdateFlow.unreachable)) : '',
+        failed: true,
+      );
     }
   }
 

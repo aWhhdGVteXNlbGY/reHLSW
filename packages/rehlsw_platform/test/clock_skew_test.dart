@@ -15,9 +15,22 @@ void main() {
     expect(look(now.add(const Duration(minutes: 5)).toIso8601String(), now), isTrue);
   });
 
-  test('a look 2 hours ago is not due, 20 hours ago is', () {
+  test('a look 2 hours ago is not due while open, 24 hours ago is, and startup runs regardless', () {
     final now = DateTime.utc(2026, 12, 2, 12);
     expect(look(now.subtract(const Duration(hours: 2)).toIso8601String(), now), isFalse);
-    expect(look(now.subtract(const Duration(hours: 20)).toIso8601String(), now), isTrue);
+    expect(look(now.subtract(const Duration(hours: 23)).toIso8601String(), now), isFalse);
+    expect(look(now.subtract(const Duration(hours: 24)).toIso8601String(), now), isTrue);
+    expect(
+      UpdateFlow.autoLook(
+        updateAuto: '',
+        lastCheck: now.subtract(const Duration(hours: 1)).toIso8601String(),
+        now: now,
+        gameRunning: false,
+        canReplace: true,
+        looking: false,
+        startup: true,
+      ),
+      isTrue,
+    );
   });
 }

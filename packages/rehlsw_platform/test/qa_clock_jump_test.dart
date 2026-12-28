@@ -16,7 +16,7 @@ void main() {
     expect(look(DateTime.utc(2038, 1, 19, 3, 14, 7).toIso8601String(), now), isTrue);
     // the normal cases stay
     expect(look(now.subtract(const Duration(hours: 2)).toIso8601String(), now), isFalse);
-    expect(look(now.subtract(const Duration(hours: 21)).toIso8601String(), now), isTrue);
+    expect(look(now.subtract(const Duration(hours: 25)).toIso8601String(), now), isTrue);
     expect(look('', now), isTrue);
     expect(look('not a date', now), isTrue);
   });
