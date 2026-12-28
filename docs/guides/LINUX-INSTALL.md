@@ -21,7 +21,7 @@ sudo apt-get install rehlsw
 To install a downloaded `.deb` file directly from GitHub Releases:
 
 ```bash
-sudo apt-get install ./rehlsw_1.0.0_amd64.deb
+sudo apt-get install ./rehlsw_1.1.0_amd64.deb
 ```
 
 ## Fedora, RHEL, Rocky, and AlmaLinux (DNF)
@@ -41,7 +41,7 @@ sudo dnf install rehlsw
 To install a downloaded `.rpm` file directly:
 
 ```bash
-sudo dnf install ./rehlsw-1.0.0-1.x86_64.rpm
+sudo dnf install ./rehlsw-1.1.0-1.x86_64.rpm
 ```
 
 ## Flatpak
@@ -64,7 +64,7 @@ flatpak override --user --filesystem=/path/to/games:ro io.github.triple030.reHLS
 Unpack the release archive and run `./rehlsw`:
 
 ```bash
-tar -xzf rehlsw-1.0.0-linux-x64.tar.gz
+tar -xzf rehlsw-1.1.0-linux-x64.tar.gz
 cd reHLSW
 ./rehlsw
 ```

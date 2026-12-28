@@ -42,6 +42,11 @@
   </keywords>
   <content_rating type="oars-1.1" />
   <releases>
+    <release version="1.1.0" date="2026-12-28">
+      <description>
+        <p>Local map previews, region and country filters, auto-refresh, DayZ Workshop mod detection, rolling client installs, expanded fake-server filtering, and protocol and stability fixes.</p>
+      </description>
+    </release>
     <release version="1.0.0" date="2026-12-24">
       <description>
         <p>First public release for Windows and Linux.</p>

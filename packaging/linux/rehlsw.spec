@@ -1,6 +1,6 @@
 %bcond_without desktop
 
-%{!?pkg_version:%define pkg_version 1.0.0}
+%{!?pkg_version:%define pkg_version 1.1.0}
 %{!?pkg_release:%define pkg_release 1}
 %{!?bundle_dir:%define bundle_dir %{_sourcedir}/bundle}
 %{!?repo_root:%define repo_root %{_sourcedir}/repo}
@@ -122,5 +122,8 @@ fi
 %endif
 
 %changelog
+* Mon Dec 28 2026 triple <rehlsw@proton.me> - 1.1.0-1
+- Update to reHLSW 1.1.0
+
 * Thu Dec 24 2026 triple <rehlsw@proton.me> - 1.0.0-1
 - Initial RPM packaging for rehlsw

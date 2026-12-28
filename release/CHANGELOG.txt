@@ -1,0 +1,53 @@
+## 1.1.0
+New Features:
+- Persistent global filters across game switches, with active filter indicator and Settings reset option.
+- Region-filtered UDP probing skips out-of-region servers during scans.
+- Added Russia / East region, monochrome region icons, EU sub-regions, and country filter with flags.
+- Local map previews from installed game files across 25 games (Source, id Tech 3, CoD, BF2/2142).
+- Left 4 Dead 2 mode and Official Valve filters, plus readable map names for L4D1, L4D2, and HLL.
+- Auto-refresh for visible servers, viewport refresh on scroll, refresh on select, and right-click Refresh.
+- Rolling GitHub build installs (SHA-256 verified) for OpenJK, TaystJK, Q2PRO, Q2REPRO, oDFe, CS16Client, Xash3D FWGS, and Quake3e.
+- Added .7z extraction in the client installer via system 7-Zip or bsdtar (Windows 11 and Linux).
+- DayZ Steam Workshop mod detection, missing-mod warnings, and automatic -mod= join arguments.
+- Debug mode: launch via command line with --debug-log (writes debug.log to %APPDATA%\reHLSW on Windows, ~/.config/rehlsw on Linux, or data/user in portable builds).
+
+Changes & Improvements:
+- Hide fake servers is now enabled by default on desktop and reHLSW Web.
+- Expanded fake detection: ARK fake farms, CS2/CS:S live clone floods, and frozen zero-score bot rosters.
+- Upgraded the Hidden servers dialog into a copyable table with accurate category totals.
+- Preview updates: Player Time column (GoldSrc/Source), dynamic ping graph scaling, better Light-theme graph contrast, and exact Cvars counts.
+- Removed the redundant Refresh button from the Preview header and mobile server details.
+- Clearer Games update indicator in the bottom bar with game-name tooltip and clickable Update links.
+- Players sorting now breaks ties by lowest latency.
+- Improved client installer: manual-download fallback, fixed Smokin' Guns links, CS 1.6 Xash3D size math, and duplicate Quake 3 separation.
+- Startup rescans detect newly installed games and source ports without re-adding removed entries.
+- Fixed mislabeled Valve datacenter GeoIP blocks (Sydney, Hong Kong, Mumbai, Chennai, Madrid, Stockholm).
+- Faster exit saves, no game-switch stall, immediate cleanup of aborted UDP sockets, and taller Settings window (no scrolling on Interface).
+- Renamed web build to reHLSW Web with updated notices, filter suffix, and strict cache headers.
+- Updated all 28 languages (including localized Limits) and added Linux DEB/RPM Recommends for 7zip.
+
+Game & Protocol Fixes:
+- UT99 and UT2004: fixed bulk UDP probing and parsing, faster UT2004 live queries, and Tick-2 cvar preservation.
+- Call of Duty 4: added UDP master retry, recovering 1,000+ live servers.
+- Doom / Zandronum / Odamex: fixed carrier routing and combined scan progress.
+- Half-Life (Steam): scoped master query to app ID 70 / valve to stop CS 1.6 overlap.
+- Valheim: filtered unrelated mods from static and Web API feeds.
+- GoldSrc / Source: sequential A2S live queries with retry handling and reHLDSWON crossplay fallback.
+- OpenRA, Luanti, and Soldat: enabled Live status with 10-second HTTPS polling.
+- Unified Anticheat detection: BattlEye (DayZ, ARK, Arma, Unturned, Conan), EAC (HLL, Rust, 7D2D), and removed false VAC labels on non-VAC games.
+- Fixed metadata and modes for Black Mesa, HLL, SS14, Rust (>255 players), KF2, RO2, NS2, Space Engineers, ARK, Zomboid, Xonotic, BF2, Doom 3, Unreal, and Quake 3 mods.
+- Added GameSpy 3 split-packet tracking and SWAT 4 multi-packet parsing and color stripping.
+- Cleaned up QuakeWorld/Q2 conchars, SA-MP UTF-8 and {RRGGBB} colors, caret colors, Unity/TF2 RichText tags, and bot accounting.
+- Fixed TrackMania, Space Engineers, Rainbow Six 3, and Halo icons.
+
+Bug Fixes:
+- Fixed Windows shutdown hang on exit during active scans or queries.
+- Fixed native window resize race where stale liveSize replies overwrote newer sizes.
+- Fixed Windows UDP WSAECONNRESET (10054) rebind storms during scans.
+- Fixed joining Steam Counter-Strike 1.6 and GoldSrc servers while the game is already running.
+- Fixed orphaned Left 4 Dead 2 ghost rows and click RangeError crashes during live scans.
+- Fixed fake-filter false positives: Valve "Max Players" sentinel, multi-port Steam hosts, game-scoped auto-bans, and strict clone hashing.
+- Fixed Auto-retry treating servers with bots or open human slots as full.
+- Fixed Linux GNOME tray detection via StatusNotifierWatcher D-Bus check.
+- Fixed 1020px layout clipping in 2003 Classic, L4D2 filter column collapse, Dark tray graphic, and German label clipping.
+- Hardened .7z extraction and --debug-log paths against path traversal and symlink escapes.

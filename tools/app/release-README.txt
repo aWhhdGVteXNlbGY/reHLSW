@@ -80,6 +80,20 @@
 
  4. CHANGELOG
  ------------
+ v1.1.0 (2026-12-28)
+ - Local map previews from installed files for 25 games, L4D2 mode
+   and Official Valve filters, Russia / East region, optional EU
+   sub-regions, country filtering, and persistent global filters.
+ - Optional auto-refresh for visible servers, viewport refresh on
+   scroll, refresh on select, right-click Refresh, DayZ Workshop mod
+   detection, rolling GitHub client installs, .7z extraction, and
+   --debug-log mode.
+ - Hide fake servers enabled by default with expanded detection,
+   better preview details, and latency tie-breaking on Players sort.
+ - Fixed Windows exit hangs, Steam CS 1.6 joining while running,
+   GeoIP datacenter blocks, Linux tray detection, and game/protocol
+   queries across UT, CoD 4, Doom, Half-Life, Valheim, and more.
+
  v1.0.0 (2026-12-24)
  - First public release for Windows (x64) and Linux (x64 and arm64).
  - Live server browser for 172 games, LAN/VPN scanner, fake-server

@@ -1,3 +1,26 @@
+## 1.1.0
+New Features:
+- Local map previews from installed files for 25 games (Source, Source 2, id Tech 3, Call of Duty, Battlefield 2/2142).
+- Left 4 Dead 2 mode and Official Valve filters, plus readable map names for L4D1, L4D2, and Hell Let Loose.
+- Russia / East region, filter icons, optional EU sub-regions, and country filtering.
+- Optional auto-refresh for visible servers, viewport refresh on scroll, refresh on select, and right-click Refresh.
+- Rolling GitHub build installs (SHA-256 verified) and .7z extraction via system 7-Zip or bsdtar.
+- DayZ Workshop mod detection when joining modded servers.
+- Option to reset filters on game switch and opt-in debug logging (--debug-log).
+
+Changes:
+- Hide fake servers is now on by default on desktop and web, with fewer false positives.
+- Players sorting now breaks ties by lowest latency.
+- Added source-port detection, clearer Games update links, and mode labels for Unreal, UT, Doom 3, and BF2.
+- Updated reHLSW Web notices and caching, and stripped workshop/ map prefixes.
+
+Bug Fixes:
+- Fixed Windows shutdown hangs during active scans or queries.
+- Fixed joining Steam Counter-Strike 1.6 servers when already running.
+- Fixed GeoIP for mislabeled Valve datacenter IPs and multi-port Steam API fetches.
+- Fixed startup rescans re-adding removed games and Linux tray detection when no tray host is active.
+- Fixed server limits translation, Half-Life (Steam) master queries, and quick-refresh filtering.
+
 ## 1.0.0
 First public release of reHLSW for Windows and Linux.
 - Game server browser, LAN scanner, and favorites across 172 PC games and 14 query engines.
