@@ -126,6 +126,57 @@ void main() {
       expect(linkCalls, <bool>[false], reason: skin);
       expect(saved, 2, reason: skin);
     });
+
+    testWidgets('Settings disables update.auto and links.register toggles when package-managed ($skin)', (t) async {
+      final s = plat.Settings();
+      final ui = UiSettings(s)..setSkin(skin);
+      var saved = 0;
+      final linkCalls = <bool>[];
+      final ctl = SettingsController(
+        ui: ui,
+        catalog: catalog,
+        fs: plat.MemFs(),
+        userDir: '/user',
+        saveNow: () => saved++,
+        onRegisterLinks: linkCalls.add,
+        packageManaged: true,
+        linksManagedExternally: true,
+      );
+      addTearDown(ctl.dispose);
+      final size = skin == '2003' ? SettingsWindow.size2003 : SettingsWindow.defaultSize;
+      await t.pumpWidget(
+        RehlswHost(
+          colors: ui.colors,
+          child: SizedBox(
+            width: size.width,
+            height: size.height,
+            child: SettingsWindow(ctl: ctl, iconOf: (_) => 'quake3', onClose: () {}),
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+
+      await t.tap(find.byKey(const ValueKey<String>('settings:update-auto')));
+      await t.pumpAndSettle();
+      await t.tap(find.byKey(const ValueKey<String>('settings:links-register')));
+      await t.pumpAndSettle();
+      expect(linkCalls, isEmpty, reason: skin);
+      expect(saved, 0, reason: skin);
+      expect(
+        WinDesktopPlatform.isWindowsDeepLinkManagedExternally(
+          r'C:\Program Files\WindowsApps\triple030.reHLSW\rehlsw.exe',
+          fileExists: (p) => p == r'C:\Program Files\WindowsApps\triple030.reHLSW\.packaged',
+        ),
+        isTrue,
+      );
+      expect(
+        WinDesktopPlatform.isWindowsDeepLinkManagedExternally(
+          r'C:\Users\Peer\AppData\Local\Programs\reHLSW\rehlsw.exe',
+          fileExists: (_) => false,
+        ),
+        isFalse,
+      );
+    });
   }
 
   test('13 S19m: Apply says Settings saved only when settings.json took it; a held file or a refused folder is said in red', () {

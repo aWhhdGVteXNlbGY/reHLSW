@@ -215,5 +215,52 @@ void main() {
 
       expect(UpdateList.rids, containsAll(['win-x64', 'linux-x64', 'linux-arm64']));
     });
+
+    test('Windows MSIX .packaged (package=msstore) marks install as package-managed and disables self-update', () async {
+      const exe = r'C:\Program Files\WindowsApps\triple030.reHLSW_1.1.0.0_x64__abc\rehlsw.exe';
+      final fs = MemFs()
+        ..write(exe, const [1])
+        ..write(r'C:\Program Files\WindowsApps\triple030.reHLSW_1.1.0.0_x64__abc\data\app.so', const [1])
+        ..write(r'C:\Program Files\WindowsApps\triple030.reHLSW_1.1.0.0_x64__abc\.packaged', utf8.encode('package=msstore\nversion=1.1.0\n'));
+      final clock = FakeClock();
+      final timers = FakeTimers(clock);
+      final net = FakeTransport((_) => HttpAns.bytes(200, {}, utf8.encode(signedList())));
+      final offered = <UpdateInfo>[];
+      final up = makeUpdater(fs: fs, program: exe, transport: net);
+
+      expect(up.isPackageManaged, isTrue);
+      expect(up.isMsStoreManaged, isTrue);
+      expect(up.canCheck, isFalse);
+      expect(up.canReplace, isFalse);
+      expect(up.packageManagedMessage, contains('Microsoft Store'));
+
+      final svc = UpdateService(
+        updater: up,
+        guard: UpdateGuard(fs: fs, dataDir: r'C:\Users\u\AppData\Roaming\reHLSW', exe: exe, clock: clock, windows: true),
+        clock: clock,
+        timers: timers,
+        current: '1.1.0',
+        rid: 'win-x64',
+        getSetting: (_) => '',
+        setSetting: (_, _) {},
+        gameRunning: () => false,
+        launch: (_, _) async {},
+        exit: () {},
+        onOffer: offered.add,
+      );
+
+      svc.start();
+      await timers.advance(const Duration(hours: 25));
+      expect(net.sent, isEmpty);
+      expect(offered, isEmpty);
+
+      final manual = await svc.look(manual: true);
+      expect(manual.info, isNull);
+      expect(manual.message, up.packageManagedMessage);
+      expect(net.sent, isEmpty);
+
+      final info = UpdateInfo('1.2.0', 'https://github.com/triple030/reHLSW/releases/download/v1.2.0/rehlsw-1.2.0-setup.exe', 100, 'a' * 64);
+      expect(await svc.install(info), UpdateFlow.failed(up.packageManagedMessage));
+    });
   });
 }

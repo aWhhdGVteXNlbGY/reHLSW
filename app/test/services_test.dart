@@ -158,6 +158,35 @@ void main() {
     expect(line, contains('apt'));
   });
 
+  test('Windows MSIX .packaged (package=msstore) disables auto and manual GitHub self-updates', () async {
+    const exe = r'C:\Program Files\WindowsApps\triple030.reHLSW_1.1.0.0_x64__abc\rehlsw.exe';
+    final s = makeServices(
+      ini: {'update.url': 'https://updates.example.org/update.json'},
+      system: const plat.SystemInfo('windows', '10.0.26100.0', 'x64'),
+      exe: exe,
+    );
+    s.fs
+      ..write(exe, utf8.encode('runner'))
+      ..write(r'C:\Program Files\WindowsApps\triple030.reHLSW_1.1.0.0_x64__abc\data\app.so', utf8.encode('app'))
+      ..write(r'C:\Program Files\WindowsApps\triple030.reHLSW_1.1.0.0_x64__abc\.packaged', utf8.encode('package=msstore\n'));
+
+    expect(s.svc.updater.isPackageManaged, isTrue);
+    expect(s.svc.updater.isMsStoreManaged, isTrue);
+    expect(s.svc.updater.canCheck, isFalse);
+    expect(s.svc.updater.canReplace, isFalse);
+
+    s.svc.start();
+    await s.timers.advance(const Duration(hours: 25));
+    expect(s.seen, isEmpty);
+
+    final offers = <String>[];
+    final line = await s.svc.checkNow((info, bad) => offers.add(info.version));
+    expect(offers, isEmpty);
+    expect(s.seen, isEmpty);
+    expect(line, contains('Microsoft Store'));
+    s.svc.stop();
+  });
+
   test('AppServices startup auto-check uses conditional GET with persisted update.etag and checkNow bypasses If-None-Match', () async {
     const updateUrl = 'https://updates.example.org/update.json';
     final key = plat.newP256Key();

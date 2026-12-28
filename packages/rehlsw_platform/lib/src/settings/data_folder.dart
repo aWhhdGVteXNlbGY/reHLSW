@@ -29,7 +29,8 @@ class DataFolders {
         d.startsWith('/lib64/') ||
         d.startsWith('/app/') ||
         d.startsWith('/snap/') ||
-        lower.contains('/program files');
+        lower.contains('/program files') ||
+        lower.contains('/windowsapps/');
   }
 
   /// A developer run never uses a portable folder (S5): dart or the Flutter tester.

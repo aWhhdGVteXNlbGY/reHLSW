@@ -609,6 +609,8 @@ Future<void> _start(List<String> args, ErrorLog log) async {
     saveNow: env.store.saveNow,
     saveProblem: () => SettingsController.problemOf(env.store),
     checkUpdates: () => services.checkNow((info, bad) => model.offerUpdate(info, badBefore: bad, canReplace: services.updater.canReplace)),
+    packageManaged: services.updater.isPackageManaged,
+    linksManagedExternally: services.updater.isPackageManaged,
     onRegisterLinks: check.on
         ? null
         : (on) => unawaited(
@@ -1086,6 +1088,8 @@ class RehlswApp extends StatelessWidget {
     this.saveProblem,
     this.checkUpdates,
     this.onRegisterLinks,
+    this.packageManaged = false,
+    this.linksManagedExternally = false,
   });
 
   final String shippedDir;
@@ -1095,6 +1099,8 @@ class RehlswApp extends StatelessWidget {
   final String Function()? saveProblem;
   final Future<String> Function()? checkUpdates;
   final void Function(bool enabled)? onRegisterLinks;
+  final bool packageManaged;
+  final bool linksManagedExternally;
 
   /// True only when `--design-sample` is passed by the design compare script.
   final bool designSample;
@@ -1193,6 +1199,8 @@ class RehlswApp extends StatelessWidget {
                             saveNow: saveNow,
                             checkUpdates: checkUpdates,
                             onRegisterLinks: onRegisterLinks,
+                            packageManaged: packageManaged,
+                            linksManagedExternally: linksManagedExternally,
                             queryEnv: model.net.queryEnv,
                             servers: model,
                             saveProblem: saveProblem,

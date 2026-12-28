@@ -74,11 +74,47 @@ class WinDesktopPlatform extends DesktopPlatform {
   @override
   bool reduceMotion() => Win32.animationsOff();
 
-  @override
-  Future<void> registerDeepLink(String exePath) => Win32.registerScheme(exePath, userAction: isExplicitDeepLink);
+  /// True when the Windows install carries a `.packaged` marker beside [exePath] (such as an MSIX Store package
+  /// declaring `windows.protocol` in `AppxManifest.xml`), so the app must not overwrite HKCU directly.
+  static bool isWindowsDeepLinkManagedExternally(
+    String exePath, {
+    bool Function(String path)? fileExists,
+  }) {
+    final p = exePath.trim();
+    if (p.isEmpty) {
+      return false;
+    }
+    final norm = p.replaceAll(r'\', '/');
+    final slash = norm.lastIndexOf('/');
+    if (slash <= 0) {
+      return false;
+    }
+    final dir = p.substring(0, slash);
+    final sep = p.contains(r'\') ? r'\' : '/';
+    final marker = '$dir$sep.packaged';
+    final exists = fileExists ?? (String path) => File(path).existsSync();
+    try {
+      return exists(marker);
+    } on Object {
+      return false;
+    }
+  }
 
   @override
-  Future<void> unregisterDeepLink(String exePath) => Win32.unregisterScheme(exePath, userAction: isExplicitDeepLink);
+  Future<void> registerDeepLink(String exePath) async {
+    if (isWindowsDeepLinkManagedExternally(exePath)) {
+      return;
+    }
+    await Win32.registerScheme(exePath, userAction: isExplicitDeepLink);
+  }
+
+  @override
+  Future<void> unregisterDeepLink(String exePath) async {
+    if (isWindowsDeepLinkManagedExternally(exePath)) {
+      return;
+    }
+    await Win32.unregisterScheme(exePath, userAction: isExplicitDeepLink);
+  }
 
   static T _runWinComDialog<T>(T Function() fn) {
     final ole = DynamicLibrary.open('ole32.dll');
