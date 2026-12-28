@@ -14,6 +14,7 @@ abstract class ServerNet {
     RowSink? found,
     SourcesSink? sources,
     bool dropFakes = true,
+    bool Function(String host)? probeHost,
     bool Function()? cancelled,
   });
 

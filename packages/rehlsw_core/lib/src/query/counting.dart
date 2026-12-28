@@ -173,11 +173,26 @@ class CountingNetwork implements Network, PinnedHttp, CancellableHttp, UdpHealth
   }
 }
 
-class _CountUdp implements UdpLink {
+class _CountUdp implements UdpLink, LocalPortUdp, GatedUdpMetrics, TimedUdpLink, ReusableUdpLink {
   _CountUdp(this.n, this.l, this.ep);
   final CountingNetwork n;
   final UdpLink l;
   final Endpoint ep;
+
+  @override
+  int get localPort => l is LocalPortUdp ? (l as LocalPortUdp).localPort : 0;
+
+  @override
+  int get gateWaitMs => l is GatedUdpMetrics ? (l as GatedUdpMetrics).gateWaitMs : 0;
+
+  @override
+  bool get isAlive => l is ReusableUdpLink ? (l as ReusableUdpLink).isAlive : true;
+
+  @override
+  void drain() {
+    if (l is ReusableUdpLink) (l as ReusableUdpLink).drain();
+  }
+
   @override
   Future<void> send(List<int> b) {
     n._add(ep, b, 'udp');
@@ -186,6 +201,15 @@ class _CountUdp implements UdpLink {
 
   @override
   Future<Uint8List?> receive(int timeoutMs) => l.receive(timeoutMs);
+
+  @override
+  Future<(Uint8List, int)?> receiveTimed(int timeoutMs) async {
+    final inner = l;
+    if (inner is TimedUdpLink) return (inner as TimedUdpLink).receiveTimed(timeoutMs);
+    final b = await l.receive(timeoutMs);
+    return b == null ? null : (b, n.clock.nowMs());
+  }
+
   @override
   void close() => l.close();
 }

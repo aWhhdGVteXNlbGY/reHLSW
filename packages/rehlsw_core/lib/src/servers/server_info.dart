@@ -5,8 +5,10 @@ import 'dart:math';
 
 import '../catalog/catalog.dart';
 import '../catalog/game_def.dart';
+import '../common/text.dart' show compareNatural;
 import '../join/join_templates.dart';
 import '../query/family.dart' show tableMode;
+import '../query/q3.dart' show Q3Text;
 import '../query/record.dart';
 import '../query/rehldswon.dart';
 
@@ -54,7 +56,10 @@ List<(String, String)> detailLines(Catalog c, GameDef d, LiveResult r, {String r
   if (d.family != 'goldsrc' && rconVersion.isNotEmpty) add('Server version', rconVersion);
   switch (d.family) {
     case 'goldsrc':
-      final tl = detailNum(rr('mp_timelimit'));
+      final rawTl = detailNum(rr('mp_timelimit'));
+      final tl = rawTl == null
+          ? null
+          : (d.key == 'blackmesa' ? detailNum('${double.parse(rawTl) / 60}') : rawTl);
       if (tl != null) {
         final left = rr('amx_timeleft');
         lim.add('$tl min${left != null && left.isNotEmpty && left != '0' ? ' ($left left)' : ''}');
@@ -62,6 +67,16 @@ List<(String, String)> detailLines(Catalog c, GameDef d, LiveResult r, {String r
       limit('mp_fraglimit', 'frags');
       limit('mp_winlimit', 'wins');
       limit('mp_maxrounds', 'rounds');
+      if (d.key == 'quakelive') {
+        limit('timelimit', 'min');
+        limit('fraglimit', 'frags');
+        final qlGt = (rr('g_gametype') ?? '').trim();
+        final qlMode = (r.info?.mode ?? '').trim().toLowerCase();
+        final qlFfa = qlGt == '0' || qlMode == 'free for all' || qlMode == 'ffa';
+        if (!qlFfa) limit('capturelimit', 'caps');
+      } else if (d.key == 'arma2') {
+        limit('timeleft', 'min left');
+      }
       add('Friendly Fire', yesNo(rr('mp_friendlyfire')));
       final infoGv = (r.info?.version ?? '').replaceAll(RegExp(r'\s*\(P\d+\)$|^P\d+$'), '').trim();
       final gp = r.protocol > 0 ? r.protocol : (r.info?.proto ?? 0);
@@ -117,7 +132,12 @@ List<(String, String)> detailLines(Catalog c, GameDef d, LiveResult r, {String r
       } else {
         protoMeta = gp > 0 ? 'Protocol $gp' : '';
       }
-      final meta = [r.os, if (!hasWonProtos) r.type, if (protoMeta.isNotEmpty) protoMeta].where((x) => x.isNotEmpty).join(', ');
+      final displayType = (d.key == 'killingfloor2' || r.info?.appId == 232090) &&
+              r.os == 'Linux' &&
+              r.type == 'Listen'
+          ? 'Dedicated'
+          : r.type;
+      final meta = [r.os, if (!hasWonProtos) displayType, if (protoMeta.isNotEmpty) protoMeta].where((x) => x.isNotEmpty).join(', ');
       add('Version', gv.isNotEmpty ? '$gv${meta.isNotEmpty ? ' ($meta)' : ''}' : meta);
       if (rwInfo != null && rwInfo.clients.isNotEmpty) {
         add('Clients', formatWonClients(rwInfo.clients));
@@ -125,14 +145,32 @@ List<(String, String)> detailLines(Catalog c, GameDef d, LiveResult r, {String r
       final p = r.info?.proto ?? 0;
       if (p > 0 && p < 40) add('Server version', r.info!.version);
     case 'q3':
-      limit('timelimit', 'min');
+      final q3Tl = detailNum(rr('timelimit'));
+      if (q3Tl != null) {
+        lim.add('$q3Tl min');
+      } else {
+        final mt = (rr('g_match_time') ?? '').trim();
+        if (mt.isNotEmpty) {
+          final mtn = detailNum(mt);
+          if (mtn != null) {
+            lim.add('$mtn min');
+          } else if (mt != '0' && mt != '0:00' && mt != '00:00') {
+            lim.add(mt);
+          }
+        }
+      }
       limit('fraglimit', 'frags');
-      limit('capturelimit', 'caps');
+      final q3Gt = (rr('g_gametype') ?? '').trim();
+      final q3Mode = (r.info?.mode ?? '').trim().toLowerCase();
+      final q3Ffa = q3Gt == '0' || q3Mode == 'free for all';
+      if (!q3Ffa) limit('capturelimit', 'caps');
       limit('roundlimit', 'rounds');
       // S2: Call of Duty names it scr_friendlyfire
       add('Friendly Fire', yesNo(rr('g_friendlyFire') ?? rr('scr_friendlyfire')));
-      final fg = rr('fs_game') ?? '', gn = rr('gamename') ?? '';
-      add('Mod', fg.isNotEmpty ? fg : (gn.isNotEmpty ? gn : rr('com_gamename')));
+      final fg = Q3Text.plain(rr('fs_game') ?? '').trim();
+      final gn = Q3Text.plain(rr('gamename') ?? '').trim();
+      final cg = Q3Text.plain(rr('com_gamename') ?? '').trim();
+      add('Mod', fg.isNotEmpty ? fg : (gn.isNotEmpty ? gn : cg));
       // a shortversion without a digit (CoD4X sends -) is none
       final svr = rr('shortversion') ?? '', sv = svr.contains(RegExp(r'\d')) ? svr : '', pr = rr('protocol') ?? '';
       add('Version', sv.isNotEmpty ? 'v$sv${pr.isNotEmpty ? ' (Protocol $pr)' : ''}' : rr('version'));
@@ -161,15 +199,24 @@ List<(String, String)> detailLines(Catalog c, GameDef d, LiveResult r, {String r
       add('Mode', rr('si_gameType'));
     case 'gs3':
       // S4a: Battlefield 2 and 2142 send seconds and rounds per map, Battlefield Vietnam minutes and its own keys
+      void roundsLimit(String k) {
+        final n = detailNum(rr(k));
+        if (n != null) lim.add('$n ${n == '1' ? 'round/map' : 'rounds/map'}');
+      }
+
       final bf2 = const {'battlefield2', 'battlefield2142'}.contains(d.key);
       if (bf2) {
         final s = detailNum(rr('timelimit'));
         final m = s == null ? null : detailNum('${double.parse(s) / 60}');
         if (m != null) lim.add('$m min');
-        limit('roundtime', 'rounds/map');
+        roundsLimit('roundtime');
       } else {
         limit('timelimit', 'min');
-        limit(d.key == 'bfvietnam' ? 'number_of_rounds' : 'roundtime', d.key == 'bfvietnam' ? 'rounds/map' : 'min/round');
+        if (d.key == 'bfvietnam') {
+          roundsLimit('number_of_rounds');
+        } else {
+          limit('roundtime', 'min/round');
+        }
       }
       final ff = rr('friendlyfire') ?? (bf2 ? rr('bf2_friendlyfire') : null) ?? rr('soldier_friendly_fire');
       add('Friendly Fire', yesNo(ff));
@@ -182,10 +229,17 @@ List<(String, String)> detailLines(Catalog c, GameDef d, LiveResult r, {String r
       acFlag = rr('anticheat') == '1';
     case 'gs1':
       limit('timelimit', 'min');
+      if (d.key == 'opflashpoint') {
+        limit('timeleft', 'min left');
+      }
+      final gs1Gt = (rr('gametype') ?? '').toLowerCase();
+      final gs1ScoreUnit = gs1Gt.contains('ctf') || gs1Gt.contains('capture the flag') ? 'captures' : 'frags';
       if (detailNum(rr('fraglimit')) != null) {
         limit('fraglimit', 'frags');
+      } else if (detailNum(rr('goalscore')) != null) {
+        limit('goalscore', gs1ScoreUnit);
       } else {
-        limit('goalscore', 'frags');
+        limit('scorelimit', gs1ScoreUnit);
       }
       limit('goalteamscore', 'team score');
       add('Friendly Fire', yesNo(rr('friendlyfire')));
@@ -197,8 +251,8 @@ List<(String, String)> detailLines(Catalog c, GameDef d, LiveResult r, {String r
       add('Bots', bs.isNotEmpty ? 'skill $bs' : '');
       final gv = [rr('gamever') ?? rr('ServerVersion'), rr('gamerevision')].where((x) => x != null && x.isNotEmpty).join(' ');
       final sm = rr('ServerMode') ?? '';
-      // a version that has its v already (Battlefield 1942 v1.612) gets no second one
-      add('Version', gv.isEmpty ? '' : '${RegExp(r'^[vV]\d').hasMatch(gv) ? '' : 'v'}$gv${sm.isEmpty ? '' : ' (${sm[0].toUpperCase()}${sm.substring(1)})'}');
+      // prepend 'v' only when the version starts with a digit (fixes e.g. Project IGI2 STR-1.6)
+      add('Version', gv.isEmpty ? '' : '${RegExp(r'^\d').hasMatch(gv) ? 'v' : ''}$gv${sm.isEmpty ? '' : ' (${sm[0].toUpperCase()}${sm.substring(1)})'}');
       if (gv.isEmpty && mohStatus) {
         final mv = rr('version') ?? '';
         final n = RegExp(r'\b\d+\.\d+[a-z]?\b').firstMatch(mv);
@@ -206,7 +260,8 @@ List<(String, String)> detailLines(Catalog c, GameDef d, LiveResult r, {String r
       }
       add('Admin', rr('AdminName'));
     default:
-      // S6a: the other families: version and mode of the answer
+      // S6a: the other families: version and mode of the answer (plus AssaultCube minutes left)
+      limit('minutes left', 'min left');
       add('Version', r.info?.version);
       add('Mode', r.info?.mode);
   }
@@ -237,6 +292,54 @@ String _cleanRehldsVersion(String? raw) {
 
 const Set<int> _goldSrcAppIds = {10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 130, 225840};
 final RegExp _valveAppIdRx = RegExp(r'^valve:appid=(\d+)');
+
+/// Steamworks games that use Easy Anti-Cheat (EAC) rather than Valve Anti-Cheat on the A2S secure byte.
+const Set<String> eacGameKeys = {
+  'hellletloose',
+  'rust',
+  '7daystodie',
+  'risingstorm2',
+  'squad',
+  'postscriptum',
+  'sandstorm',
+};
+
+const Set<int> _eacAppIds = {
+  686810, // Hell Let Loose
+  252490, // Rust
+  251570, // 7 Days to Die
+  418460, // Rising Storm 2: Vietnam
+  393380, // Squad
+  736220, // Squad 44 (Post Scriptum)
+  581320, // Insurgency: Sandstorm
+};
+
+/// True when [gameKey] or Steam [appId] belongs to an Easy Anti-Cheat game.
+bool isEacGame(String gameKey, {int appId = 0}) =>
+    _eacAppIds.contains(appId) || eacGameKeys.contains(gameKey.trim().toLowerCase());
+
+final RegExp _seModsKwRx = RegExp(r'(?:^|[\s,])mods:(\d+)(?:$|[\s,])', caseSensitive: false);
+
+bool _ruleTruthy(String? v) => v != null && const {'1', 'true', 'on', 'yes'}.contains(v.trim().toLowerCase());
+
+int _spaceEngineersModCount(LiveResult r) {
+  final byRule = int.tryParse((r.rule('mods') ?? '').trim());
+  if (byRule != null && byRule > 0) return byRule;
+  final kw = r.info?.raw?['keywords'] ?? '';
+  if (kw.isNotEmpty) {
+    final m = _seModsKwRx.firstMatch(kw);
+    final byKw = m == null ? null : int.tryParse(m.group(1)!);
+    if (byKw != null && byKw > 0) return byKw;
+  }
+  return 0;
+}
+
+bool _arkHasActiveMods(LiveResult r) {
+  if (_ruleTruthy(r.rule('HASACTIVEMODS_i')) || _ruleTruthy(r.rule('HASMODS_i'))) return true;
+  final modId = (r.rule('ModId_l') ?? '').trim().toLowerCase();
+  if (modId.isNotEmpty && !const {'0', 'false', 'off', 'no', 'none'}.contains(modId)) return true;
+  return false;
+}
 
 bool _isGoldSrcEngine(GameDef d, LiveResult r) {
   if (_goldSrcAppIds.contains(d.steamApp)) return true;
@@ -326,12 +429,42 @@ Map<String, List<String>> addOnsOf(Catalog c, GameDef d, LiveResult r) {
       }
     }
   }
-  final rawInfo = r.info?.raw;
-  if (rawInfo != null &&
-      (rawInfo['vac'] == '1' ||
-          (d.hasValveMaster && (rawInfo['secure'] == '1' || rawInfo['secure'] == 'true')))) {
+  final isEac = isEacGame(d.key, appId: r.info?.appId ?? d.steamApp);
+  if (isEac) {
+    final acl = found['AntiCheatTool'];
+    if (acl != null && acl.contains('Valve Anti-Cheat')) {
+      acl.removeWhere((x) => x == 'Valve Anti-Cheat');
+      if (!acl.contains('Easy Anti-Cheat')) acl.insert(0, 'Easy Anti-Cheat');
+    }
+  }
+  if (_ruleTruthy(r.rule('eac')) || _ruleTruthy(r.rule('eacenabled')) || _ruleTruthy(r.rule('buseeac'))) {
     final acl = found.putIfAbsent('AntiCheatTool', () => []);
-    if (!acl.contains('Valve Anti-Cheat')) acl.insert(0, 'Valve Anti-Cheat');
+    if (!acl.contains('Easy Anti-Cheat')) acl.insert(0, 'Easy Anti-Cheat');
+  }
+  final rawInfo = r.info?.raw;
+  if (rawInfo != null) {
+    final rawEac = _ruleTruthy(rawInfo['eac']) || _ruleTruthy(rawInfo['easyanticheat']);
+    final rawSecure = rawInfo['vac'] == '1' ||
+        (d.hasValveMaster && (rawInfo['secure'] == '1' || rawInfo['secure'] == 'true'));
+    if (rawEac || (isEac && rawSecure)) {
+      final acl = found.putIfAbsent('AntiCheatTool', () => []);
+      if (!acl.contains('Easy Anti-Cheat')) acl.insert(0, 'Easy Anti-Cheat');
+    } else if (rawSecure) {
+      final acl = found.putIfAbsent('AntiCheatTool', () => []);
+      if (!acl.contains('Valve Anti-Cheat')) acl.insert(0, 'Valve Anti-Cheat');
+    }
+  }
+  if (d.key == 'spaceengineers' || r.info?.appId == 244850) {
+    final mods = _spaceEngineersModCount(r);
+    if (mods > 0) {
+      final label = mods == 1 ? '1 mod' : '$mods mods';
+      final plugins = found.putIfAbsent('Plugin', () => []);
+      if (!plugins.contains(label)) plugins.add(label);
+    }
+  }
+  if ((d.key == 'ark_evolved' || r.info?.appId == 346110) && _arkHasActiveMods(r)) {
+    final plugins = found.putIfAbsent('Plugin', () => []);
+    if (!plugins.contains('Active mods')) plugins.add('Active mods');
   }
   return found;
 }
@@ -351,13 +484,23 @@ String playerListHint({required bool answered, required int players}) =>
     !answered ? 'The server did not answer.' : (players == 0 ? 'Nobody is playing.' : 'The server does not list its players.');
 String playerThirdColumn(String family) => family == 'goldsrc' ? 'Time' : 'Ping';
 
-/// S9: the cvar rows: numbered 01, 02 ...; GoldSrc and Source sorted by key ignoring case; empty keys dropped.
+final RegExp _emptyDescCvarRx = RegExp(r'^description_\d{2}$');
+
+/// S9: the cvar rows: numbered 01, 02 ...; GoldSrc and Source sorted naturally by key ignoring case;
+/// empty keys, empty Q3 challenge, and empty Rust description_XX cvars dropped.
 List<List<String>> cvarRows(String family, List<(String, String)> rules) {
-  final l = [for (final r in rules) if (r.$1.isNotEmpty) r];
+  final l = <(String, String)>[];
+  for (final r in rules) {
+    final k = r.$1;
+    if (k.isEmpty) continue;
+    if (family == 'q3' && k.toLowerCase() == 'challenge' && r.$2.trim().isEmpty) continue;
+    if (_emptyDescCvarRx.hasMatch(k) && r.$2.trim().isEmpty) continue;
+    l.add(r);
+  }
   if (family == 'goldsrc') {
     final idx = List.generate(l.length, (i) => i)
       ..sort((a, b) {
-        final c = l[a].$1.toLowerCase().compareTo(l[b].$1.toLowerCase());
+        final c = compareNatural(l[a].$1, l[b].$1);
         return c != 0 ? c : a.compareTo(b);
       });
     final s = [for (final i in idx) l[i]];
@@ -431,8 +574,12 @@ class AutoRetry {
     if (!on || players == null) return false;
     final m = RegExp(r'^\s*(-?\d+)(?:\s*\((\d+)\))?\s*/\s*(\d+)').firstMatch(players);
     if (m == null) return false;
-    final cur = int.parse(m.group(2) ?? m.group(1)!), mx = int.parse(m.group(3)!);
-    if (mx > 0 && cur >= mx) return false;
+    final mx = int.parse(m.group(3)!);
+    if (mx <= 0) return false;
+    final humans = int.parse(m.group(1)!);
+    final total = m.group(2) != null ? int.parse(m.group(2)!) : humans;
+    final full = m.group(2) != null && humans < mx && (total > mx || humans == 0) ? false : total >= mx;
+    if (full) return false;
     on = false;
     toast = 'A slot is free - joining';
     return true;

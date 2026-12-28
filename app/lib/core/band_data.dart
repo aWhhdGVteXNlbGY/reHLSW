@@ -13,7 +13,16 @@ String playTime(int seconds) {
 
 /// One row of the Players panel: Time dim with "~" when reHLSW only saw the player since then.
 class PlayerCells {
-  const PlayerCells(this.name, this.score, this.time, this.ping, {this.estimated = false, this.team = '', this.deaths = ''});
+  const PlayerCells(
+    this.name,
+    this.score,
+    this.time,
+    this.ping, {
+    this.estimated = false,
+    this.team = '',
+    this.deaths = '',
+    this.unnamed = false,
+  });
   final String name;
   final String score;
   final String time;
@@ -25,6 +34,9 @@ class PlayerCells {
 
   /// Deaths, empty when the server sends none.
   final String deaths;
+
+  /// True when the server sent an empty/whitespace-only player name and a fallback label is shown.
+  final bool unnamed;
 }
 
 /// The name of a team the server sent (06 S8): UT and other GameSpy 1 games count 0 Red, 1 Blue, 2 Green, 3 Gold,
@@ -32,6 +44,7 @@ class PlayerCells {
 String teamName(String family, String raw) {
   final t = raw.trim();
   if (family == 'gs1') {
+    if (t.toLowerCase() == 'none') return '';
     return switch (t) {
       '0' => 'Red',
       '1' => 'Blue',
@@ -42,6 +55,20 @@ String teamName(String family, String raw) {
     };
   }
   return t;
+}
+
+/// Maps Battlefield 2 / 2142 team abbreviations to ISO-3166 / EU flag codes (`US`, `CN`, `EU`), or `''`.
+String bf2TeamFlagCode(String gameKey, String team) {
+  final g = gameKey.trim().toLowerCase();
+  if (g != 'battlefield2' && g != 'battlefield2142') {
+    return '';
+  }
+  return switch (team.trim().toUpperCase()) {
+    'US' || 'USMC' => 'US',
+    'CH' || 'PLA' || 'CHINA' => 'CN',
+    'EU' => 'EU',
+    _ => '',
+  };
 }
 
 /// Team and Deaths columns only when a player has them (06 S8).
@@ -70,39 +97,71 @@ String teamLine(List<PlayerCells> rows, {String Function(String)? trTeam}) {
 /// Time header tooltip (S8).
 const String timeTip = 'Time on the server';
 
+final RegExp _unicodeWsEdgeRx = RegExp(
+  r'^[\s\u00A0\u1680\u2000-\u200B\u202F\u205F\u3000\uFEFF]+|[\s\u00A0\u1680\u2000-\u200B\u202F\u205F\u3000\uFEFF]+$',
+);
+
+String _cleanPlayerName(String raw) => raw.replaceAll(_unicodeWsEdgeRx, '');
+
+/// True when a GoldSrc/Source player entry is an empty connecting placeholder (blank name, 0 score, no play time).
+bool isConnectingGhost(String family, PlayerInfo p) {
+  if (family != 'goldsrc') return false;
+  if (_cleanPlayerName(p.name).isNotEmpty || p.score != 0) return false;
+  final pingTrim = p.ping.trim();
+  return pingTrim.isEmpty || pingTrim == '0:00';
+}
+
 /// The protocol gives a play time of its own (A2S, GoldSrc: the third answer column).
 bool ownPlayTime(String family) => family == 'goldsrc';
 
 /// Ping column only when the protocol gives it (S8): not for A2S, nor when no player has a ping.
 bool pingColumn(String family, List<PlayerInfo> players) => !ownPlayTime(family) && (players.isEmpty || players.any((p) => p.ping.trim().isNotEmpty));
 
-/// The rows, sorted by score (highest first, then as sent). [times] gives first-seen times (estimates) where the protocol has
-/// no duration; without it Time stays empty.
+/// The rows, sorted by score (highest first, then as sent).
 List<PlayerCells> playerCells(String family, List<PlayerInfo> players, {PlayerTimes? times}) {
-  final keys = PlayerTimes.keysOf(players);
   final out = <(int, int, PlayerCells)>[];
   for (var i = 0; i < players.length; i++) {
     final p = players[i];
+    if (isConnectingGhost(family, p)) {
+      continue;
+    }
     var time = '';
-    var est = false;
+    const est = false;
     var ping = p.ping;
     if (ownPlayTime(family)) {
       time = p.ping;
       ping = '';
-    } else {
-      final t = times?.of(keys[i]);
-      if (t != null) {
-        time = '~${playTime(t.$1)}';
-        est = t.$2;
-      }
     }
-    out.add((p.score, i, PlayerCells(p.name, '${p.score}', time, ping, estimated: est, team: teamName(family, p.team), deaths: p.deaths == null ? '' : '${p.deaths}')));
+    final isUnnamed = _cleanPlayerName(p.name).isEmpty;
+    final displayName = isUnnamed ? (family == 'goldsrc' ? '(hidden)' : '(unnamed)') : p.name;
+    final scoreText = (family == 'q3' && p.score == -9999) ? 'Spec' : '${p.score}';
+    out.add((
+      p.score,
+      i,
+      PlayerCells(
+        displayName,
+        scoreText,
+        time,
+        ping,
+        estimated: est,
+        team: teamName(family, p.team),
+        deaths: p.deaths == null ? '' : '${p.deaths}',
+        unnamed: isUnnamed,
+      ),
+    ));
   }
-  out.sort((a, b) => a.$1 != b.$1 ? b.$1.compareTo(a.$1) : a.$2.compareTo(b.$2));
+  out.sort((a, b) {
+    final au = a.$3.unnamed;
+    final bu = b.$3.unnamed;
+    if (au != bu) {
+      return au ? 1 : -1;
+    }
+    return a.$1 != b.$1 ? b.$1.compareTo(a.$1) : a.$2.compareTo(b.$2);
+  });
   return [for (final o in out) o.$3];
 }
 
-/// "N, Ø A" under the band graph (S0): the latency shown (S10) and the average of the answers in the graph, one decimal;
+/// "N, avg A" under the band graph (S0): the latency shown (S10) and the average of the answers in the graph, one decimal;
 /// empty without an answer.
 String pingLine(List<int> pings) {
   final ok = [for (final p in pings) if (p > 0) p];
@@ -112,7 +171,7 @@ String pingLine(List<int> pings) {
   final shown = latencyShown(pings);
   final cur = shown.isEmpty || shown.last <= 0 ? ok.last : shown.last;
   final avg = ok.reduce((a, b) => a + b) / ok.length;
-  return '$cur, Ø ${avg.toStringAsFixed(1)}';
+  return '$cur, \u00d8 ${avg.toStringAsFixed(1)}';
 }
 
 /// Band graph (S10): bars that fit a width at 3 px pitch.

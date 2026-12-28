@@ -2109,6 +2109,68 @@ void main() {
         isNotEmpty,
       );
     });
+
+    test('mega Steam feed (> 10,000 rows) probes all populated rows + at most 2,000 empty rows and records unprobedKeys', () async {
+      expect(bulkMassiveSubBatch, 25);
+      expect(bulkMassiveSubTickMs, 20);
+      final ark = cat.byKey('ark_evolved')!;
+      final feedRows = <ServerRecord>[
+        for (var i = 0; i < 40; i++)
+          ServerRecord(
+            name: 'Pop $i',
+            game: ark.name,
+            players: 5 + (i % 10),
+            max: 70,
+            map: 'TheIsland',
+            pingMs: 0,
+            host: '8.10.${i ~/ 250}.${(i % 250) + 1}',
+            port: 7777,
+            queryPort: 27015,
+            folder: 'ark_survival_evolved',
+            appId: 346110,
+          ),
+        for (var i = 0; i < 10020; i++)
+          ServerRecord(
+            name: 'Empty $i',
+            game: ark.name,
+            players: 0,
+            max: 70,
+            map: 'TheIsland',
+            pingMs: 0,
+            host: '8.${11 + i ~/ 62500}.${(i ~/ 250) % 250}.${(i % 250) + 1}',
+            port: 7777,
+            queryPort: 27015,
+            folder: 'ark_survival_evolved',
+            appId: 346110,
+          ),
+      ];
+      final bytes = gzipJsonBytes(encodeStaticFeedJson(gameKey: ark.key, rows: feedRows, updated: now));
+      final clock = FakeClock();
+      final fake = FakeNetwork(clock);
+      fake.webAll = (url, _) => HttpAnswer(200, bytes, headers: const {'content-encoding': 'gzip'});
+      final wire = CountingNetwork(fake, clock);
+      final env = QueryEnv(catalog: cat, net: wire, clock: clock);
+      final feed = StaticFeed(env, wallNow: () => now);
+      // Warm StaticFeed in-memory cache before entering FakeClock.run (decoding 10k rows yields >3 event-loop turns).
+      final warmed = await feed.fetch(_feedBase, ark);
+      expect(warmed, hasLength(10060));
+      final res = await clock.run(
+        () => InternetLists(env, feedUrl: _feedBase, feed: feed).list(ark, runFollowUps: false),
+        limitMs: 600000,
+      );
+      expect(res.feedUsed, isTrue);
+      expect(res.rows.length, 10060);
+      expect(res.unprobedKeys.length, 10020 - megaFeedEmptyProbeCap);
+      // Every populated server must have been probed (none in unprobedKeys).
+      for (var i = 0; i < 40; i++) {
+        final host = '8.10.${i ~/ 250}.${(i % 250) + 1}';
+        expect(res.unprobedKeys.contains('$host:7777'), isFalse);
+        expect(wire.to(Endpoint(host, 27015)), isNotEmpty);
+      }
+      // Distinct probed endpoints must not exceed 40 populated + 2000 empty.
+      final probedEps = {for (final p in wire.sent) if (p.via == 'udp') p.to};
+      expect(probedEps.length, lessThanOrEqualTo(40 + megaFeedEmptyProbeCap));
+    });
   });
 }
 

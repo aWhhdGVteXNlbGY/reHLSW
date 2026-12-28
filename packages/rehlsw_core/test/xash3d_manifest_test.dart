@@ -30,36 +30,51 @@ void main() {
       }
     });
 
-    test('parses manual GitHub release links for Xash3D FWGS, game libraries, and Steam Store without steam-app', () {
+    test('parses rolling GitHub releases for Xash3D FWGS and game libraries plus Steam Store without steam-app', () {
       final win = parseManifests(text, 'valve_hl.yml', 'windows').single;
       final lin = parseManifests(text, 'valve_hl.yml', 'linux').single;
 
       expect(win.available, isFalse);
       expect(lin.available, isFalse);
-      expect(win.client!.manual, isTrue);
-      expect(win.client!.page, 'https://github.com/FWGS/xash3d-fwgs/releases');
-      expect(win.source, isEmpty);
-      expect(win.info, 'Manual download from GitHub releases (rolling build)');
+      expect(win.client!.manual, isFalse);
+      expect(win.client!.rolling, isTrue);
+      expect(win.client!.page, 'https://github.com/FWGS/xash3d-fwgs/releases/tag/continuous');
+      expect(win.source, 'github:FWGS/xash3d-fwgs/xash3d-fwgs-win32-amd64.7z@continuous');
+      expect(win.client!.strip, 0);
+      expect(win.info, 'Rolling continuous build from GitHub releases');
       expect(win.notes, isNotEmpty);
 
-      expect(lin.client!.manual, isTrue);
-      expect(lin.client!.page, 'https://github.com/FWGS/xash3d-fwgs/releases');
-      expect(lin.source, isEmpty);
-      expect(lin.info, 'Manual download from GitHub releases (rolling build)');
+      expect(lin.client!.manual, isFalse);
+      expect(lin.client!.rolling, isTrue);
+      expect(lin.client!.page, 'https://github.com/FWGS/xash3d-fwgs/releases/tag/continuous');
+      expect(lin.source, 'github:FWGS/xash3d-fwgs/xash3d-fwgs-linux-amd64.tar.gz@continuous');
+      expect(lin.client!.strip, 1);
+      expect(lin.info, 'Rolling continuous build from GitHub releases');
       expect(lin.notes, isNotEmpty);
 
       expect(
         win.extras.map((e) => e.name).toList(),
-        ['Xash3D 64-bit game libraries (GitHub releases)', 'Half-Life on Steam'],
+        ['Xash3D 64-bit game libraries', 'Half-Life on Steam'],
       );
       expect(
         lin.extras.map((e) => e.name).toList(),
-        ['Xash3D 64-bit game libraries (GitHub releases)', 'Half-Life on Steam'],
+        ['Xash3D 64-bit game libraries', 'Half-Life on Steam'],
       );
 
+      final winLibs = win.extras.firstWhere((e) => e.group == 'Components');
+      expect(winLibs.manual, isFalse);
+      expect(winLibs.rolling, isTrue);
+      expect(winLibs.isDefault, isTrue);
+      expect(winLibs.allowLibraries, isTrue);
+      expect(winLibs.spec, 'github:FWGS/hlsdk-mega-build/valve-win32-amd64.zip@continuous');
+
       final libs = lin.extras.firstWhere((e) => e.group == 'Components');
-      expect(libs.manual, isTrue);
-      expect(libs.page, 'https://github.com/FWGS/hlsdk-mega-build/releases');
+      expect(libs.manual, isFalse);
+      expect(libs.rolling, isTrue);
+      expect(libs.isDefault, isTrue);
+      expect(libs.allowLibraries, isTrue);
+      expect(libs.spec, 'github:FWGS/hlsdk-mega-build/valve-linux-amd64.zip@continuous');
+      expect(libs.page, 'https://github.com/FWGS/hlsdk-mega-build/releases/tag/continuous');
 
       final store = win.extras.firstWhere((e) => e.group == 'Store');
       expect(store.name, 'Half-Life on Steam');
@@ -110,6 +125,7 @@ items:
         '  - name: Libs\n    url: https://github.com/o/r/releases/download/v1.0/l.zip\n    sha256: $sha\n    libs: yes\n',
         '  - name: LibsLinux\n    url-linux: https://github.com/o/r/releases/download/v1.0/l.zip\n    sha256-linux: $sha\n    libs-linux: yes\n',
         '  - name: Man\n    manual-windows: yes\n    page: https://github.com/o/r\n',
+        '  - name: Roll\n    url: https://github.com/o/r/releases/download/latest/l.zip\n    rolling: yes\n',
       ]) {
         expect(() => parseManifests('$base$extra', 'own-mygame.yml', 'windows', own: true), throwsA(isA<ManifestError>()), reason: extra);
       }

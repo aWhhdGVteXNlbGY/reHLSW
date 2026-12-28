@@ -77,4 +77,35 @@ void main() {
     expect(safeJoinAddress(ok, 0), isFalse);
     expect(safeJoinAddress(ok, 65536), isFalse);
   });
+
+  test('JoinTemplates.keyFor and isBaseFolder cache per catalog generation and stay fast on 50k rows', () {
+    final t = JoinTemplates(_cat);
+    final ark = _cat.byKey('ark_evolved') ?? _cat.byKey('rust')!;
+    final q3 = _cat.byKey('quake3')!;
+    expect(t.keyFor(q3).$1, isNotEmpty);
+    expect(t.isBaseFolder(q3, 'baseq3'), isTrue);
+    expect(t.isBaseFolder(q3, 'cpma'), isFalse);
+    if (ark.folders != null && ark.folders!.isNotEmpty) {
+      expect(t.isBaseFolder(ark, ark.folders!.first), isTrue);
+    }
+
+    final sw = Stopwatch()..start();
+    for (var i = 0; i < 50000; i++) {
+      t.keyFor(ark);
+      t.isBaseFolder(ark, 'ark_survival_evolved');
+    }
+    sw.stop();
+    expect(sw.elapsedMilliseconds, lessThan(500), reason: '50k cached keyFor/isBaseFolder calls must not freeze');
+
+    // Reloading the catalog invalidates the template lookup cache.
+    final cat = _withDefault('+set r_mode 4');
+    final jt = JoinTemplates(cat);
+    expect(jt.keyFor(cat.byKey('tgame')).$1, 'TT');
+    cat.reload(Catalog.build(MapCatalogFiles({
+      'games/index.yml': 'files:\n  - t.yml\n',
+      'games/t.yml': 'games:\n  tgame:\n    title: T Game\n    query:\n      family: q3\n    join:\n      template: TT2\n'
+          'join-templates:\n  games:\n    TT2:\n      name: TT2\n      type: Parameter\n      file: t2.exe\n      connect: [+connect, <CONNECTADDRPORT>]\n',
+    })));
+    expect(jt.keyFor(cat.byKey('tgame')).$1, 'TT2');
+  });
 }

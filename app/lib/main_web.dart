@@ -336,7 +336,7 @@ class _RehlswWebAppState extends State<RehlswWebApp> {
   Widget build(BuildContext context) => ScrollConfiguration(
     behavior: const ScrollBehavior().copyWith(scrollbars: false),
     child: WidgetsApp(
-      title: 'reHLSW Web Lite',
+      title: 'reHLSW Web',
       color: widget.ui.colors.frame,
       debugShowCheckedModeBanner: false,
       builder: (context, _) => Overlay(initialEntries: <OverlayEntry>[_window]),

@@ -117,6 +117,9 @@ class JoinRow {
       this.locked = false,
       this.players = 0,
       this.max = 0,
+      this.humans,
+      this.bots = 0,
+      this.botsByServer = false,
       this.invite = '',
       this.folder = '',
       this.proto = 0,
@@ -124,8 +127,9 @@ class JoinRow {
       this.entryId = '',
       this.rehldsWon});
   final String host, game, title, invite, folder, version;
-  final int port, qport, players, max, proto;
-  final bool online, locked;
+  final int port, qport, players, max, proto, bots;
+  final int? humans;
+  final bool online, locked, botsByServer;
 
   /// The library entry of a row without a game definition (title profiles, J9).
   final String entryId;
@@ -133,20 +137,48 @@ class JoinRow {
   /// reHLDSWON accepted protocols and clients from `A2S_RULES` / legacy `rules`.
   final RehldsWonInfo? rehldsWon;
 
-  bool get full => max > 0 && players >= max;
+  int get effectiveHumans => humans ?? players;
+
+  bool get full {
+    if (max <= 0 || players < max) return false;
+    final h = effectiveHumans;
+    final b = bots > 0 ? bots : (players > h ? players - h : 0);
+    if (b > 0 && h < max && (players > max || (h == 0 && (botsByServer || players > h)))) return false;
+    return true;
+  }
+
   String get playersText => '$players / $max';
   String get at => '$host:$port';
 
-  JoinRow withLive(int players, int max, bool locked) => JoinRow(
-      host: host, port: port, qport: qport, game: game, title: title, online: online, locked: locked, players: players, max: max,
-      invite: invite, folder: folder, proto: proto, version: version, entryId: entryId, rehldsWon: rehldsWon);
+  JoinRow withLive(int players, int max, bool locked, {int? humans, int bots = 0, bool botsByServer = false}) => JoinRow(
+      host: host,
+      port: port,
+      qport: qport,
+      game: game,
+      title: title,
+      online: online,
+      locked: locked,
+      players: players,
+      max: max,
+      humans: humans,
+      bots: bots,
+      botsByServer: botsByServer,
+      invite: invite,
+      folder: folder,
+      proto: proto,
+      version: version,
+      entryId: entryId,
+      rehldsWon: rehldsWon);
 }
 
 /// What the quick query before a join found (1.5 s); null = no answer.
 class QuickAnswer {
-  const QuickAnswer(this.players, this.max, this.password);
+  const QuickAnswer(this.players, this.max, this.password, {this.humans, this.bots = 0, this.botsByServer = false});
   final int players, max;
   final bool password;
+  final int? humans;
+  final int bots;
+  final bool botsByServer;
 }
 
 class PasswordReply {
@@ -330,7 +362,7 @@ class JoinFlow {
       } finally {
         _asking.remove(r.at);
       }
-      if (a != null) r = r.withLive(a.players, a.max, a.password);
+      if (a != null) r = r.withLive(a.players, a.max, a.password, humans: a.humans, bots: a.bots, botsByServer: a.botsByServer);
       log.log('Join: asked ${r.at} first -> ${a == null ? 'no answer, list values kept' : r.playersText + (r.locked ? ', password' : '')}');
       return connect(r, asked: true, pick: pick, chosen: chosen);
     }

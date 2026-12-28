@@ -23,7 +23,7 @@ void main() {
   for (final look in const <String>['reHLSW']) {
     for (final item in const <String>['Games', 'Settings']) {
       final kind = item.toLowerCase();
-      testWidgets('13 S53g $look: $item of the bottom bar opens its window, a second click closes it', (t) async {
+      testWidgets('13 S53g $look: $item of the bottom bar opens its window, a second click brings it to front', (t) async {
         final p = Profile();
         final (m, ui) = p.start();
         setLook(ui, look);
@@ -65,11 +65,8 @@ void main() {
         expect(closed, isEmpty);
 
         await barTap(t, look, item);
-        expect(closed, <String>[kind], reason: '$look: the second click closes it');
-        expect(opened, <String>[kind], reason: 'and opens no second one');
-
-        await barTap(t, look, item);
-        expect(opened, <String>[kind, kind], reason: '$look: a third click opens it again');
+        expect(closed, isEmpty, reason: '$look: the second click brings $item to front instead of closing it');
+        expect(opened, <String>[kind, kind], reason: '$look: openWindow restores and focuses the existing $item window');
         await closeApp(t);
       });
     }

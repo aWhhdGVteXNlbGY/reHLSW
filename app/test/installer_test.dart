@@ -63,14 +63,18 @@ items:
     expect(job.problem, contains('game installers are not supported'));
   });
 
-  test('.7z archives are refused before download', () async {
-    expect(unpackable('engine.7z'), isFalse);
+  test('.7z archives are refused before download when no 7z tool is available', () async {
+    expect(unpackable('engine.7z'), isTrue);
+    expect(unpackable('engine.7z', allowSevenZip: false), isFalse);
     expect(unpackable('engine.zip'), isTrue);
     expect(unpackable('engine.tar.gz'), isTrue);
     expect(unpackable('engine.tar.bz2'), isTrue);
     expect(unpackable('engine.tar.xz'), isTrue);
     expect(unpackable('engine.rar'), isFalse);
     expect(unpackable('engine.tar.zst'), isFalse);
+
+    debugFindSevenZipTool = () => null;
+    addTearDown(() => debugFindSevenZipTool = null);
 
     final m = ClientManifest()
       ..game = 'quake3'
@@ -85,7 +89,7 @@ items:
           required: true,
         ),
       );
-    final plan = InstallPlan(catalog.byKey('quake3')!, [m]);
+    final plan = InstallPlan(catalog.byKey('quake3')!, [m], hasSevenZip: () => true);
     final fs = MemLibFs();
     final dl = FakeDl();
     final env = InstallEnv(
@@ -104,7 +108,7 @@ items:
     );
     final job = JobState();
     expect(await runInstall(plan, '/games/Q3', env, job), isNull);
-    expect(job.problem, contains('cannot be unpacked'));
+    expect(job.problem, contains('7-Zip is required'));
     expect(dl.asked, isEmpty);
   });
 

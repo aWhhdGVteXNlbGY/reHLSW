@@ -64,9 +64,10 @@ String q3ModeFor(GameDef d, Map<String, String> kv) {
   var raw = sOf(kv, 'g_gametype').isNotEmpty ? sOf(kv, 'g_gametype') : sOf(kv, 'gametype');
   // DarkPlaces (Xonotic) sends no g_gametype, its game type leads qcstatus (without it every server would be Free For All)
   if (raw.isEmpty) raw = _qcModeRx.firstMatch(sOf(kv, 'qcstatus'))?.group(1)?.toLowerCase() ?? '';
+  if (raw.isEmpty) return '';
   final n = tryInt(raw) ?? 0;
   // rule 35b: a word not in the table stays (a mod's own game type), a number not in it gives none
-  if (d.modes != null && raw.isNotEmpty) return d.modes![raw] ?? (tryInt(raw) == null ? raw : '');
+  if (d.modes != null) return d.modes![raw] ?? (tryInt(raw) == null ? raw : '');
   return q3ModeName(n, raw);
 }
 
@@ -205,6 +206,41 @@ bool _isEmptyStatus(Map<String, String> kv, int players) =>
     iOf(kv, 'sv_maxclients') <= 0 &&
     players <= 0;
 
+bool _isWarforkSpec(GameDef d, int score) => (d.key == 'warfork' || d.key == 'warsow') && score == -9999;
+
+({int bots, bool botsByServer}) _q3BotCount(
+  Map<String, String> kv, {
+  required int clients,
+  required int ping0Bots,
+  required bool isStatus,
+  required int pingMs,
+  required String host,
+}) {
+  final hpRaw = sOf(kv, 'g_humanplayers').trim();
+  if (hpRaw.isNotEmpty) {
+    final hp = tryInt(hpRaw);
+    if (hp != null && hp >= 0 && hp <= clients) {
+      return (bots: clients - hp, botsByServer: true);
+    }
+  }
+  final obRaw = sOf(kv, 'omnibot_playing').trim();
+  if (obRaw.isNotEmpty) {
+    final ob = tryInt(obRaw);
+    if (ob != null && ob > 0) {
+      return (bots: ob.clamp(0, clients), botsByServer: true);
+    }
+  }
+  if (isStatus &&
+      ping0Bots > 0 &&
+      ping0Bots == clients &&
+      (iOf(kv, 'bot_minplayers') > 0 ||
+          iOf(kv, 'omnibot_enable') == 1 ||
+          (pingMs > 0 && host != '127.0.0.1' && host != '::1'))) {
+    return (bots: ping0Bots, botsByServer: true);
+  }
+  return (bots: isStatus ? ping0Bots : 0, botsByServer: false);
+}
+
 class Quake3Family extends QueryFamily {
   @override
   String get name => 'q3';
@@ -232,17 +268,18 @@ class Quake3Family extends QueryFamily {
         final pl = parseQ3PlayerLine(ln);
         if (pl != null) {
           cl++;
-          if (pl.$3 == '0') bo++;
+          if (pl.$3 == '0' && !_isWarforkSpec(d, pl.$2)) bo++;
           roster.add((pl.$2, rawText(pl.$1, RawText.q3)));
         }
       }
       if (_isEmptyStatus(sk, cl)) return null;
+      final bc = _q3BotCount(sk, clients: cl, ping0Bots: bo, isStatus: true, pingMs: pingMs, host: from.host);
       return ServerRecord(
         name: sOf(sk, 'sv_hostname').isNotEmpty ? sOf(sk, 'sv_hostname') : sOf(sk, 'hostname'),
         game: d.name,
         players: cl,
         max: iOf(sk, 'sv_maxclients'),
-        map: sOf(sk, 'mapname'),
+        map: Q3Text.plain(sOf(sk, 'mapname')).trim(),
         pingMs: pingMs,
         host: from.host,
         port: from.port,
@@ -250,7 +287,8 @@ class Quake3Family extends QueryFamily {
         password: _locked(sk),
         folder: _q3Folder(d, sk),
         mode: q3ModeFor(d, sk),
-        bots: bo,
+        bots: bc.bots,
+        botsByServer: bc.botsByServer,
         version: q3Version(sk),
         raw: sk,
         desc: sOf(sk, 'gamename').isNotEmpty ? sOf(sk, 'gamename') : sOf(sk, 'version'),
@@ -266,18 +304,21 @@ class Quake3Family extends QueryFamily {
     if (_isEmptyStatus(kv, cl)) return null;
     final hp = iOf(kv, 'hostport');
     final hasVer = sOf(kv, 'version').isNotEmpty || sOf(kv, 'shortversion').isNotEmpty || sOf(kv, 'qcstatus').isNotEmpty;
+    final bc = _q3BotCount(kv, clients: cl, ping0Bots: 0, isStatus: false, pingMs: pingMs, host: from.host);
     return ServerRecord(
       name: sOf(kv, 'hostname'),
       game: d.name,
       players: cl,
       max: iOf(kv, 'sv_maxclients'),
-      map: sOf(kv, 'mapname'),
+      map: Q3Text.plain(sOf(kv, 'mapname')).trim(),
       pingMs: pingMs,
       host: from.host,
       port: hp > 0 ? hp : from.port,
       password: _locked(kv),
       folder: _q3Folder(d, kv),
       mode: q3ModeFor(d, kv),
+      bots: bc.bots,
+      botsByServer: bc.botsByServer,
       version: q3Version(kv),
       raw: kv,
       desc: sOf(kv, 'gamename'),
@@ -296,6 +337,7 @@ class Quake3Family extends QueryFamily {
 
     if (d.probe == 'getinfo') {
       await udp.send(q3GetInfo);
+      c.sw.restart();
       final pk2 = await collect(udp, 600, sw: c.sw, first: fa, cancel: c.cancel, isLast: isInfo);
       for (final ib in pk2) {
         if (!latin1Of(ib).contains('infoResponse')) continue;
@@ -322,6 +364,7 @@ class Quake3Family extends QueryFamily {
     }
 
     await udp.send(q3GetStatus);
+    c.sw.restart();
     final pk = await collect(
       udp,
       500,
@@ -343,9 +386,9 @@ class Quake3Family extends QueryFamily {
       }
     }
     if (parsed == null && sawStatus) {
-      c.sw.restart();
       final fa2 = [0];
       await udp.send(q3GetStatus);
+      c.sw.restart();
       final pk2 = await collect(
         udp,
         500,
@@ -366,14 +409,16 @@ class Quake3Family extends QueryFamily {
       if (parsed == null) return;
     }
     if (parsed == null) {
-      c.sw.restart();
       fa[0] = 0;
       await udp.send(q3GetInfo);
+      c.sw.restart();
       final pk2 = await collect(udp, 600, sw: c.sw, first: fa, cancel: c.cancel, isLast: isInfo);
       for (final ib in pk2) {
         if (!latin1Of(ib).contains('infoResponse')) continue;
         final inf = parseSafe(this, d, ib, c.ep, fa[0]);
         if (inf != null) {
+          res.playersReceived = false;
+          res.infoOnlyFallback = true;
           res.info = inf.copyWith(host: c.host, port: c.port);
           inf.raw?.forEach((k, v) => res.rules.add((k, v)));
         }
@@ -387,13 +432,15 @@ class Quake3Family extends QueryFamily {
       res.rules.add((parts[i], rawText(parts[i + 1], RawText.q3)));
     }
     res.players.addAll(pls);
-    final bots = res.players.where((x) => x.ping == '0').length;
+    res.playersReceived = true;
+    final ping0Bots = res.players.where((x) => x.ping == '0' && !_isWarforkSpec(d, x.score)).length;
+    final bc = _q3BotCount(kv, clients: res.players.length, ping0Bots: ping0Bots, isStatus: true, pingMs: ping, host: c.ip);
     res.info = ServerRecord(
       name: sOf(kv, 'sv_hostname').isNotEmpty ? sOf(kv, 'sv_hostname') : sOf(kv, 'hostname'),
       game: d.name,
       players: res.players.length,
       max: iOf(kv, 'sv_maxclients'),
-      map: sOf(kv, 'mapname'),
+      map: Q3Text.plain(sOf(kv, 'mapname')).trim(),
       pingMs: ping,
       host: c.host,
       port: c.port,
@@ -401,7 +448,8 @@ class Quake3Family extends QueryFamily {
       folder: _q3Folder(d, kv),
       // rule 36: the game's modes table like the list
       mode: q3ModeFor(d, kv),
-      bots: bots,
+      bots: bc.bots,
+      botsByServer: bc.botsByServer,
       version: q3Version(kv),
       rosterHash: q3RosterHash([for (final p in res.players) (p.score, p.name)]),
     );

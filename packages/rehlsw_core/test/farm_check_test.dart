@@ -133,7 +133,7 @@ void main() {
           FarmLook(
             listName: tokens[i],
             answered: true,
-            name: 'Русский Паблик #$i',
+            name: '\u0420\u0443\u0441\u0441\u043a\u0438\u0439 \u041f\u0430\u0431\u043b\u0438\u043a #$i',
             players: 18,
             max: 32,
           ),
@@ -227,5 +227,210 @@ void main() {
     await clock.run(() => clock.delay(1), limitMs: farmNotesTtlMs + 1000);
     expect(notes.of('203.0.113.10', gameKey: 'counterstrike16'), isNull);
     expect(notes.of('203.0.113.10', gameKey: 'counterstrike2'), isNull);
+  });
+
+  group('I2-safe ARK farm and synthetic roster signals', () {
+    test('flags Steam-vs-UDP player inflation without flagging real low-pop multi-map clusters', () {
+      // Fake farm: 8 ports with 0..2 players in Steam feed but 15..20 humans on UDP.
+      final fakeFarm = [
+        for (var i = 0; i < 8; i++)
+          FarmLook(
+            listName: 'ARK Cluster #$i',
+            answered: true,
+            name: 'ARK Cluster #$i',
+            players: 18,
+            max: 70,
+            bots: 0,
+            listPlayers: i % 2,
+          ),
+      ];
+      expect(farmVerdict(fakeFarm, const {}), 'sample: UDP player count inflated over Steam list');
+
+      // Fake farm: 5 of 6 answered ports inflated with >= 15 humans while feed shows <= 2.
+      final fiveOfSix = [
+        for (var i = 0; i < 5; i++)
+          FarmLook(
+            listName: 'ARK #$i',
+            answered: true,
+            name: 'ARK #$i',
+            players: 15,
+            max: 70,
+            listPlayers: 0,
+          ),
+        const FarmLook(listName: 'ARK #5', answered: true, name: 'ARK #5', players: 0, max: 70, listPlayers: 0),
+        const FarmLook(listName: 'ARK #6'),
+        const FarmLook(listName: 'ARK #7'),
+      ];
+      expect(farmVerdict(fiveOfSix, const {}), 'sample: UDP player count inflated over Steam list');
+
+      // Real multi-map cluster: 0..3 players per port on UDP, 0 in feed -> kept.
+      final realCluster = [
+        for (var i = 0; i < 8; i++)
+          FarmLook(
+            listName: 'Real Map #$i',
+            answered: true,
+            name: 'Real Map #$i',
+            players: i % 4,
+            max: 70,
+            listPlayers: 0,
+          ),
+      ];
+      expect(farmVerdict(realCluster, const {}), '');
+
+      // Real populated cluster where Steam feed already shows players -> kept.
+      final realBusy = [
+        for (var i = 0; i < 8; i++)
+          FarmLook(
+            listName: 'Busy Map #$i',
+            answered: true,
+            name: 'Busy Map #$i',
+            players: 25,
+            max: 70,
+            listPlayers: 20,
+          ),
+      ];
+      expect(farmVerdict(realBusy, const {}), '');
+    });
+
+    test('flags Steam-vs-UDP version spoofing and ARK non-1.0.0.0 farm versions', () {
+      final spoofedBoth = [
+        for (var i = 0; i < 6; i++)
+          FarmLook(
+            listName: 'ARK #$i',
+            answered: true,
+            name: 'ARK #$i',
+            players: 10,
+            max: 70,
+            listVersion: '1.0.0.0',
+            version: '361.7 (P17)',
+          ),
+      ];
+      expect(farmVerdict(spoofedBoth, const {}), 'sample: UDP version disagrees with Steam list');
+
+      final matchingVer = [
+        for (var i = 0; i < 6; i++)
+          FarmLook(
+            listName: 'ARK #$i',
+            answered: true,
+            name: 'ARK #$i',
+            players: 10,
+            max: 70,
+            listVersion: '1.0.0.0',
+            version: '1.0.0.0 (P17)',
+          ),
+      ];
+      expect(farmVerdict(matchingVer, const {}, gameId: 'ark_evolved'), '');
+
+      final arkOnlyVer = [
+        for (var i = 0; i < 6; i++)
+          FarmLook(
+            listName: 'ARK #$i',
+            answered: true,
+            name: 'ARK #$i',
+            players: 10,
+            max: 70,
+            version: '361.7',
+          ),
+      ];
+      expect(farmVerdict(arkOnlyVer, const {}, gameId: 'ark_evolved'), 'sample: spoofed ARK server version');
+      expect(farmVerdict(arkOnlyVer, const {}, gameId: 'rust'), '');
+    });
+
+    test('sampleFarms passes feed player counts and versions to catch spoofed ARK farms', () async {
+      final r = Rig();
+      final ark = r.game('ARK: Survival Evolved');
+      List<int> arkInfo(String name, int players, String ver) => [
+            ..._ff4,
+            0x49,
+            17,
+            ...utf8.encode('$name\x00TheIsland\x00ark_survival_evolved\x00ARK\x00'),
+            346110 & 0xFF,
+            (346110 >> 8) & 0xFF,
+            players,
+            70,
+            0,
+            0x64,
+            0x6C,
+            0,
+            1,
+            ...utf8.encode('$ver\x00'),
+          ];
+      final rows = <ServerRecord>[];
+      for (var i = 0; i < 60; i++) {
+        // Real ARK cluster: 1..2 players, version 1.0.0.0 in both feed and UDP.
+        rows.add(ServerRecord(
+          name: 'Real Cluster #$i',
+          game: ark.name,
+          players: 1,
+          max: 70,
+          map: 'TheIsland',
+          pingMs: 0,
+          host: '9.9.7.1',
+          port: 27015 + i,
+          appId: 346110,
+          version: '1.0.0.0',
+        ));
+        r.fake.udpServer('9.9.7.1', 27015 + i).onPrefix([..._ff4, 0x54], [arkInfo('Real Cluster #$i', 2, '1.0.0.0')]);
+
+        // Fake ARK farm: 0 players and 1.0.0.0 in feed, 22 players and 361.7 on UDP.
+        rows.add(ServerRecord(
+          name: 'Spoofed ARK #$i',
+          game: ark.name,
+          players: 0,
+          max: 70,
+          map: 'TheIsland',
+          pingMs: 0,
+          host: '9.9.7.2',
+          port: 27015 + i,
+          appId: 346110,
+          version: '1.0.0.0',
+        ));
+        r.fake.udpServer('9.9.7.2', 27015 + i).onPrefix([..._ff4, 0x54], [arkInfo('Spoofed ARK #$i', 22, '361.7')]);
+      }
+      final ctx = MasterContext(r.env);
+      await r.clock.run(() => sampleFarms(ctx, ark, rows, const MasterRun()));
+      expect(ctx.farms.of('9.9.7.1', gameKey: ark.key), '');
+      expect(ctx.farms.of('9.9.7.2', gameKey: ark.key), isNotEmpty);
+    });
+
+    test('hasSyntheticPlayerRoster catches synthetic numbered/sequential rosters without flagging real players', () {
+      // Synthetic Player1..Player12 with identical 1:05:00 duration.
+      final synthNames = [
+        for (var i = 1; i <= 12; i++) PlayerInfo('Player$i', 0, '1:05:0${i % 2}'),
+      ];
+      expect(hasSyntheticPlayerRoster(synthNames), isTrue);
+
+      // Synthetic realistic-looking names with identical duration and monotonic scores 99..88.
+      final synthScores = [
+        for (var i = 0; i < 12; i++) PlayerInfo('Survivor_$i', 99 - i, '42:10'),
+      ];
+      expect(hasSyntheticPlayerRoster(synthScores), isTrue);
+
+      // Real players after a map change: identical 5:00 duration, all scores 0 -> NOT flagged.
+      final realMapChange = [
+        for (var i = 0; i < 12; i++) PlayerInfo('RealUser_$i', 0, '5:00'),
+      ];
+      expect(hasSyntheticPlayerRoster(realMapChange), isFalse);
+
+      // Real players with spread durations even if named Player1..Player12 -> NOT flagged.
+      final spreadTimes = [
+        for (var i = 1; i <= 12; i++) PlayerInfo('Player$i', 0, '${i * 3}:10'),
+      ];
+      expect(hasSyntheticPlayerRoster(spreadTimes), isFalse);
+
+      // Short duration (< 60s) -> NOT flagged.
+      final freshJoin = [
+        for (var i = 1; i <= 12; i++) PlayerInfo('Player$i', 99 - i, '0:35'),
+      ];
+      expect(hasSyntheticPlayerRoster(freshJoin), isFalse);
+
+      // Fewer than 10 non-blank players -> NOT flagged.
+      final tooFew = [
+        for (var i = 1; i <= 9; i++) PlayerInfo('Player$i', 99 - i, '12:00'),
+        const PlayerInfo('', 0, '12:00'),
+        const PlayerInfo('   ', 0, '12:00'),
+      ];
+      expect(hasSyntheticPlayerRoster(tooFew), isFalse);
+    });
   });
 }

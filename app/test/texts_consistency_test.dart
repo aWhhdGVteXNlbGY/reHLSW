@@ -152,7 +152,6 @@ void main() {
       '${counted(1, 'installed game')} found.',
       counted(1, 'player'),
       counted(7, 'player'),
-      counted(1, 'cvar'),
       '${counted(1, 'server')} imported',
       '"LAN party" created with ${counted(1, 'server')}.',
       'Asking ${counted(1, 'server')}',

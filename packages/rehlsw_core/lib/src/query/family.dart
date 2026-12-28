@@ -227,6 +227,7 @@ const int probeWaitMs = 1500, probeFallbackWaitMs = 350, probeReads = 4;
 Future<ServerRecord?> defaultProbe(QueryFamily fam, QueryEnv env, GameDef d, Endpoint ep, {bool finish = true}) async {
   final udp = await env.net.udp(ep.host, ep.port);
   if (udp == null) return null;
+  final timed = udp is TimedUdpLink ? udp as TimedUdpLink : null;
   try {
     final sw = Watch(env.clock);
     for (final p in fam.probesFor(d, ep)) {
@@ -236,7 +237,17 @@ Future<ServerRecord?> defaultProbe(QueryFamily fam, QueryEnv env, GameDef d, End
     var last = false;
     ServerRecord? fallback;
     for (var i = 0; i < probeReads; i++) {
-      final buf = await udp.receive(fallback != null ? probeFallbackWaitMs : probeWaitMs);
+      final waitMs = fallback != null ? probeFallbackWaitMs : probeWaitMs;
+      final Uint8List? buf;
+      final int rxAt;
+      if (timed != null) {
+        final m = await timed.receiveTimed(waitMs);
+        buf = m?.$1;
+        rxAt = m?.$2 ?? 0;
+      } else {
+        buf = await udp.receive(waitMs);
+        rxAt = 0;
+      }
       if (buf == null) {
         if (fallback != null) return fallback;
         // rule 5a: silent twice, the family's last requests once
@@ -255,7 +266,9 @@ Future<ServerRecord?> defaultProbe(QueryFamily fam, QueryEnv env, GameDef d, End
         sw.restart();
         continue;
       }
-      var f = parseSafe(fam, d, buf, ep, sw.ms);
+      final rawPing = timed != null ? (rxAt - sw.startMs) : sw.ms;
+      final pingMs = rawPing < 1 ? 1 : rawPing;
+      var f = parseSafe(fam, d, buf, ep, pingMs);
       if (f != null) {
         f = f.copyWith(queryPort: ep.port);
         if (finish) f = (await fam.finish(env, d, f, udp)).cleaned();
@@ -293,12 +306,26 @@ Future<List<Uint8List>> collect(
   int max = 32,
   CancelToken? cancel,
 }) async {
+  final timed = udp is TimedUdpLink ? udp as TimedUdpLink : null;
   final l = <Uint8List>[];
   while (l.length < max) {
     if (cancel?.isCancelled ?? false) break;
-    final b = await udp.receive(l.isEmpty ? firstMs : quietMs);
+    final waitMs = l.isEmpty ? firstMs : quietMs;
+    final Uint8List? b;
+    final int rxAt;
+    if (timed != null) {
+      final m = await timed.receiveTimed(waitMs);
+      b = m?.$1;
+      rxAt = m?.$2 ?? 0;
+    } else {
+      b = await udp.receive(waitMs);
+      rxAt = 0;
+    }
     if (b == null || (cancel?.isCancelled ?? false)) break;
-    if (l.isEmpty && first != null && sw != null) first[0] = sw.ms;
+    if (l.isEmpty && first != null && sw != null) {
+      final rawPing = timed != null ? (rxAt - sw.startMs) : sw.ms;
+      first[0] = rawPing < 1 ? 1 : rawPing;
+    }
     l.add(b);
     if (isLast != null && isLast(b)) break;
   }

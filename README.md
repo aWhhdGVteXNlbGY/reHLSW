@@ -1,8 +1,12 @@
-# reHLSW
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="site/assets/readme-logo-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="site/assets/readme-logo-light.svg">
+  <img alt="reHLSW" src="site/assets/readme-logo-dark.svg" height="36">
+</picture>
 
 Game server browser, game launcher & server admin utility for Windows and Linux.
 
-[Website](https://triple030.github.io/reHLSW/) | [Download](https://github.com/triple030/reHLSW/releases/latest) | [Web Lite](https://lite.rehlsw.workers.dev) | [Discord](https://discord.gg/JsQGqjFXR)
+[Website](https://triple030.github.io/reHLSW/) | [Download](https://github.com/triple030/reHLSW/releases/latest) | [reHLSW Web](https://lite.rehlsw.workers.dev) | [Discord](https://discord.gg/JsQGqjFXR)
 
 ![reHLSW server browser](site/assets/shots/hero-browse.png)
 

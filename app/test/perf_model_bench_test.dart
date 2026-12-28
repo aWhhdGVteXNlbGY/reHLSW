@@ -30,6 +30,7 @@ class _BenchNet extends FakeNet {
     ListSink? listed,
     RowSink? found,
     SourcesSink? sources,
+    bool Function(String host)? probeHost,
     bool Function()? cancelled,
   }) async {
     this.listed = listed;

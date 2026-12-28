@@ -52,19 +52,21 @@ bool publicV4(String ip) {
 /// Sends [request] to a master and hands every packet to [onPacket] until it returns false, [quietMs] pass without a packet,
 /// or the total limit ends. The host through the master gate (03 rules 66, 67).
 Future<void> udpMasterRead(QueryEnv env, String host, int port, List<int> request, bool Function(Uint8List b) onPacket,
-    {int quietMs = udpQuietMs}) async {
-  final ip = await env.masters.open(env.net, host, port);
-  if (ip == null) return;
+    {int quietMs = udpQuietMs, bool Function()? cancelled}) async {
+  if (cancelled?.call() ?? false) return;
+  final ip = await env.masters.open(env.net, host, port, cancelled: cancelled);
+  if (ip == null || (cancelled?.call() ?? false)) return;
   final udp = await env.net.udp(ip, port);
   if (udp == null) return;
   try {
+    if (cancelled?.call() ?? false) return;
     final until = env.clock.nowMs() + udpTotalMs;
     await udp.send(request);
-    while (true) {
+    while (!(cancelled?.call() ?? false)) {
       final left = until - env.clock.nowMs();
       if (left <= 0) return;
       final d = await udp.receive(left < quietMs ? left : quietMs);
-      if (d == null) return;
+      if (d == null || (cancelled?.call() ?? false)) return;
       // the reader says when a packet is an answer of its protocol (rule 73a): any byte would count, so
       // junk from a master would read as "0 servers from the master"
       if (!onPacket(d)) return;
@@ -86,7 +88,7 @@ Future<void> udpMasterPages(
   bool Function()? cancelled,
 }) async {
   if (cancelled?.call() ?? false) return;
-  final ip = await env.masters.open(env.net, host, port);
+  final ip = await env.masters.open(env.net, host, port, cancelled: cancelled);
   if (ip == null || (cancelled?.call() ?? false)) return;
   final udp = await env.net.udp(ip, port);
   if (udp == null) return;

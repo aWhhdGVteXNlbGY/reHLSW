@@ -12,6 +12,11 @@ games:
       priority: 114
       match:
         - version: Elite\ Force\ II.*
+    modes:
+      0: Holomatch
+      1: Team Holomatch
+      2: Capture the Flag
+      3: Bomb
 
 join-templates:
   games:

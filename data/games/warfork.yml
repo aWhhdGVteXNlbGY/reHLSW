@@ -23,6 +23,20 @@ games:
         - folder: basewf
           modeFrom: desc
         - gamename: Warfork.*
+    modes:
+      dm: Deathmatch
+      tdm: Team Deathmatch
+      ca: Clan Arena
+      duel: Duel
+      duel_ranked: Ranked Duel
+      hrace: Headhunt Race
+      race: Race
+      ctf: Capture the Flag
+      bomb: Bomb & Defuse
+      ffa: Free For All
+      instagib: Instagib
+      headhunt: Headhunt
+      tdo: Team Domination
 
 join-templates:
   games:

@@ -42,6 +42,7 @@ class NativeWindow {
         } else if (call.method == 'trayAction' && call.arguments is String) {
           onTrayAction?.call(call.arguments as String);
         } else if (call.method == 'clientSize' && call.arguments is Map) {
+          _clientSizeGen++;
           clientSize.value = _size(call.arguments as Map<Object?, Object?>);
         } else if (call.method == 'shown') {
           showCount.value++;
@@ -171,6 +172,7 @@ class NativeWindow {
   /// The client area in physical px while the runner sizes the Flutter view in steps (`liveSize`): the app lays out at
   /// this size ([LiveSize]); null: the view is the client area.
   final ValueNotifier<Size?> clientSize = ValueNotifier<Size?>(null);
+  int _clientSizeGen = 0;
 
   static Size? _size(Map<Object?, Object?> m) {
     final w = m['width'], h = m['height'];
@@ -179,8 +181,9 @@ class NativeWindow {
 
   /// The runner sizes this window's view in steps from now on and tells the client size ([clientSize]).
   Future<void> liveSize() async {
+    final gen = _clientSizeGen;
     final r = await _call('liveSize');
-    if (r is Map) {
+    if (r is Map && _clientSizeGen == gen) {
       clientSize.value = _size(r);
     }
   }

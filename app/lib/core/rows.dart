@@ -45,6 +45,9 @@ class ListRow {
   /// Reason of the fake rules; null = not fake.
   String? fake;
 
+  /// Fake reason detected from a live A2S_PLAYER roster query (preserved across judgeRows passes).
+  String? liveRosterFake;
+
   /// Last known connected player names (stripped of colour codes) for player/buddy filtering.
   List<String> playerNames = const <String>[];
 
@@ -131,6 +134,7 @@ class ListRow {
 
   ServerRow _buildRow() {
     final botsCert = botsCertain(_rec);
+    final occ = serverOccupancy(_rec, online: online);
     int? slotsCur;
     int? slotsMax;
     int? humansVal;
@@ -145,24 +149,17 @@ class ListRow {
         _rec.bots <= 100000000 &&
         _rec.max <= 100000000) {
       slotsMax = _rec.max;
-      if (_rec.bots > _rec.players) {
-        slotsCur = _rec.players + _rec.bots;
-        humansVal = slotsCur;
-      } else if (_rec.bots > 0 && (_rec.bots < _rec.players || botsCert)) {
-        slotsCur = _rec.players;
-        humansVal = botsCert ? _rec.players - _rec.bots : _rec.players;
-      } else {
-        slotsCur = _rec.players;
-        humansVal = _rec.players;
-      }
+      slotsCur = occ.total;
+      humansVal = occ.humans;
     }
-    final pingVal = _rec.pingMs <= 0 ? -1 : (_rec.pingMs <= 2147483647 ? _rec.pingMs : null);
+    final effectivePing = shownPing;
+    final pingVal = effectivePing <= 0 ? -1 : (effectivePing <= 2147483647 ? effectivePing : null);
     return ServerRow(
       name: _rec.name.isEmpty ? address : _rec.name,
       game: _rec.game,
       players: asked ? playersText(_rec) : '?',
       map: _rec.map,
-      latency: _rec.pingMs > 0 ? '${_rec.pingMs}' : '',
+      latency: effectivePing > 0 ? '$effectivePing' : '',
       online: online,
       pending: _pending,
       host: _rec.host,
@@ -178,8 +175,8 @@ class ListRow {
       proto: _rec.proto,
       invite: _rec.invite,
       joinCode: _rec.joinCode,
-      botsByServer: botsCert,
-      bots: bots,
+      botsByServer: botsCert || _rec.bots > _rec.players,
+      bots: asked ? occ.bots : 0,
       playerNames: playerNames,
       rehldsWon: _rec.rehldsWon,
       no: no,
@@ -190,10 +187,10 @@ class ListRow {
     );
   }
 
-  /// Players without bots, bots, slots (as the players text of L12 counts them).
-  int get humans => _rec.bots > _rec.players ? _rec.players : (_rec.players - _rec.bots).clamp(0, 1 << 20);
-  int get bots => _rec.bots > _rec.players ? _rec.bots : _rec.bots.clamp(0, _rec.players);
-  int get total => humans + bots;
+  /// Players without bots, bots, slots (canonical occupancy matching [playersText] and [ServerRow]).
+  int get humans => serverOccupancy(_rec, online: online).humans;
+  int get bots => serverOccupancy(_rec, online: online).bots;
+  int get total => serverOccupancy(_rec, online: online).total;
   int get slots => _rec.max;
   bool get empty => asked && total == 0;
 
@@ -220,10 +217,13 @@ class ListRow {
     _shownPingLen = pings.length;
   }
 
+  static final RegExp _bareProtoRx = RegExp(r'^\(?P\d+\)?$');
+
   void _recordPing(int ms) {
     if (_shownPingLen != pings.length) {
       _syncShownPing();
     }
+    final prevShown = shownPing;
     pings.add(ms);
     if (pings.length > 200) {
       pings.removeRange(0, pings.length - 200);
@@ -241,6 +241,9 @@ class ListRow {
       _shownPing = best;
     }
     _shownPingLen = n;
+    if (shownPing != prevShown) {
+      _row = null;
+    }
   }
 
   /// Smoothed latency matching the Preview pane: last [latencyShown] value once at least two samples exist, else [rec.pingMs].
@@ -258,19 +261,24 @@ class ListRow {
 
   /// A new answer: keeps the shown fields of L26 (map and mode only when sent, ping only above 0).
   void answer(ServerRecord f, {DateTime? at, Duration? mono, bool recordPing = true}) {
-    if (recordPing) {
-      _recordPing(f.pingMs > 0 ? f.pingMs : 0);
+    if (recordPing && f.pingMs > 0) {
+      _recordPing(f.pingMs);
     }
     // A row listed by a master that names the query port (GameSpy and UT2004 games; 05 L0 pending rows) takes the game
     // port of its first answer: with the query port as its address, details and joins would go to the wrong port
     // (UT2004: "The server did not answer"). An answered row keeps its address.
     // Also a row kept in the cache whose address is the very query port the answer names.
     final byQuery = f.port > 0 && f.port != _rec.port && (f.queryPort == _rec.port || (pending && query.port == _rec.port));
-    final strippedNew = stripRehldsWonVersion(f.version);
-    final strippedCur = stripRehldsWonVersion(_rec.version);
-    final degradedP0 = (f.proto == 0 && (strippedNew == 'P0' || strippedNew == '(P0)')) || strippedNew.isEmpty;
-    final hasRealVer = strippedCur.isNotEmpty && strippedCur != 'P0' && strippedCur != '(P0)';
-    final nextVer = f.version.isEmpty || (degradedP0 && hasRealVer)
+    final strippedNew = stripRehldsWonVersion(f.version).trim();
+    final strippedCur = stripRehldsWonVersion(_rec.version).trim();
+    final degradedProto = strippedNew.isEmpty || _bareProtoRx.hasMatch(strippedNew);
+    final isP0 = strippedNew == 'P0' || strippedNew == '(P0)';
+    final curIsP0 = strippedCur == 'P0' || strippedCur == '(P0)';
+    final hasRealVer = strippedCur.isNotEmpty && !_bareProtoRx.hasMatch(strippedCur);
+    final keepCurVer = f.version.isEmpty ||
+        (degradedProto && hasRealVer) ||
+        (f.proto == 0 && isP0 && strippedCur.isNotEmpty && !curIsP0);
+    final nextVer = keepCurVer
         ? _rec.version
         : (isRehldsWonVersion(_rec.version) && !isRehldsWonVersion(f.version) && (f.proto == 0 || f.proto == _rec.proto)
             ? markRehldsWonVersion(f.version)
@@ -302,6 +310,17 @@ class ListRow {
     answeredAt = at ?? answeredAt;
     askedMono = mono ?? askedMono;
     answeredMono = mono ?? answeredMono;
+  }
+
+  /// First viewport miss keeps the row online without pushing a 0-ping bar; a second miss marks it silent.
+  void viewportMiss({DateTime? at, Duration? mono}) {
+    if (online && consecutiveSilent == 0) {
+      consecutiveSilent = 1;
+      askedAt = at ?? askedAt;
+      askedMono = mono ?? askedMono;
+      return;
+    }
+    silent(at: at, mono: mono);
   }
 
   /// A query that got no answer.
@@ -374,6 +393,7 @@ void judgeRows(List<ListRow> rows, String game, MirrorNotes? mirrors, {BanList? 
     if (reason == null && playersNotBelievable(rec.players, rec.listed)) {
       reason = 'claims ${rec.players} players, player list has ${rec.listed}';
     }
+    reason ??= rows[i].liveRosterFake;
     rows[i].fake = reason;
   }
 }

@@ -42,6 +42,8 @@ class JoinController {
   Future<void> Function(GameDef game, {String client})? installClient;
   String Function(String host, int port)? carrierOf;
   void Function(ListRow row, LiveResult live)? onRetryDetail;
+  void Function(ListRow row)? onAutoRetryStart;
+  void Function()? onRetryChanged;
   void Function()? onGameLaunched;
 
   bool get autoRetry => false;

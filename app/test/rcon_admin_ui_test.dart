@@ -902,10 +902,11 @@ void main() {
       expect(find.descendant(of: find.byKey(const ValueKey<String>('table:players')), matching: find.text('Alice')), findsOneWidget);
       expect(find.textContaining('(RCON)'), findsOneWidget);
 
-      // Server meta rows (gamedir, steamid, game_id) appear in Cvars table AND are counted in the Cvars header (3 real + 3 meta = 6 cvars).
+      // Server meta rows (gamedir, steamid, game_id) appear in Cvars table AND are counted in the Cvars header (3 real + 3 meta = 6).
       expect(find.descendant(of: find.byKey(const ValueKey<String>('table:cvars')), matching: find.text('gamedir')), findsOneWidget);
       expect(find.descendant(of: find.byKey(const ValueKey<String>('table:cvars')), matching: find.text('game_id')), findsOneWidget);
-      expect(find.text('6 cvars'), findsOneWidget);
+      expect(find.descendant(of: find.byType(DetailsBand), matching: find.text('6')), findsWidgets);
+      expect(find.text('6 cvars'), findsNothing);
 
       // Right-click sv_hostname -> CVAR editor preserves colour codes (^1Red ^7CS2 Arena).
       final hostCell = find.descendant(of: find.byKey(const ValueKey<String>('table:cvars')), matching: find.text('sv_hostname'));

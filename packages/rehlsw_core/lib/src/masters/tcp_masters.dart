@@ -16,7 +16,14 @@ import 'lists.dart';
 import 'udp_master.dart';
 
 /// Reads until [endMarker] is seen at the tail, the other side closes, [max] bytes or the time ends.
-Future<Uint8List> _readAll(TcpLink t, Clock clock, int until, int max, {List<int>? endMarker}) async {
+Future<Uint8List> _readAll(
+  TcpLink t,
+  Clock clock,
+  int until,
+  int max, {
+  List<int>? endMarker,
+  bool Function()? cancelled,
+}) async {
   final b = BytesBuilder(copy: false);
   final tail = endMarker == null ? null : Uint8List(endMarker.length);
   var tailLen = 0;
@@ -28,12 +35,12 @@ Future<Uint8List> _readAll(TcpLink t, Clock clock, int until, int max, {List<int
     return true;
   }
 
-  while (b.length < max) {
+  while (b.length < max && !(cancelled?.call() ?? false)) {
     final left = until - clock.nowMs();
     if (left <= 0) break;
     final rem = max - b.length;
     final n = await t.read(rem < 8192 ? rem : 8192, left);
-    if (n == null || n.isEmpty) break;
+    if (n == null || n.isEmpty || (cancelled?.call() ?? false)) break;
     final take = n.length > rem ? Uint8List.sublistView(n, 0, rem) : n;
     b.add(take);
     if (tail != null) {
@@ -55,16 +62,21 @@ Future<Uint8List> _readAll(TcpLink t, Clock clock, int until, int max, {List<int
   return b.takeBytes();
 }
 
-/// Sauerbraten master: "list\n", 256 KB, 8 s.
-Future<List<Endpoint>> cubeList(QueryEnv env, String host, int port) async {
-  final ip = await env.masters.open(env.net, host, port);
+const int tcpMasterConnectMs = 5000, gamespyHelloMs = 5000, gamespyTotalMs = 10000;
+
+/// Sauerbraten master: "list\n", 256 KB, 5 s connect, 8 s total.
+Future<List<Endpoint>> cubeList(QueryEnv env, String host, int port, {bool Function()? cancelled}) async {
+  if (cancelled?.call() ?? false) return [];
+  final ip = await env.masters.open(env.net, host, port, cancelled: cancelled);
+  if (ip == null || (cancelled?.call() ?? false)) return [];
   final until = env.clock.nowMs() + 8000;
-  if (ip == null) return [];
-  final t = await env.net.tcp(ip, port, 8000);
+  final t = await env.net.tcp(ip, port, tcpMasterConnectMs);
   if (t == null) return [];
   try {
+    if (cancelled?.call() ?? false) return [];
     await t.write(ascii.encode('list\n'));
-    final b = await _readAll(t, env.clock, until, 256 * 1024);
+    final b = await _readAll(t, env.clock, until, 256 * 1024, cancelled: cancelled);
+    if (cancelled?.call() ?? false) return [];
     final l = parseCubeList(latin1Of(b));
     // rule 73a (S-35): a list with a server line is the master's answer; other bytes are none
     if (l.isNotEmpty) noteMasterAnswered();
@@ -119,21 +131,50 @@ String gsValidate(String secure, String key, {bool xorKey = false}) {
 }
 
 /// Like [gamespyList], also reporting whether the master answered cleanly (ended with `\final\`).
-Future<({List<Endpoint> servers, bool answered})> gamespyQuery(QueryEnv env, String hostPort, String game, String key) async {
+Future<({List<Endpoint> servers, bool answered})> gamespyQuery(
+  QueryEnv env,
+  String hostPort,
+  String game,
+  String key, {
+  bool Function()? cancelled,
+  void Function()? onUnreachable,
+}) async {
+  if (cancelled?.call() ?? false) return (servers: const <Endpoint>[], answered: false);
   final (host, port) = splitHostPort(hostPort, 28900);
-  final ip = await env.masters.open(env.net, host, port);
-  final until = env.clock.nowMs() + 20000;
-  if (ip == null) return (servers: const <Endpoint>[], answered: false);
-  final t = await env.net.tcp(ip, port, 20000);
-  if (t == null) return (servers: const <Endpoint>[], answered: false);
+  final ip = await env.masters.open(env.net, host, port, cancelled: cancelled);
+  if (ip == null || (cancelled?.call() ?? false)) {
+    if (!(cancelled?.call() ?? false)) onUnreachable?.call();
+    return (servers: const <Endpoint>[], answered: false);
+  }
+  final until = env.clock.nowMs() + gamespyTotalMs;
+  final t = await env.net.tcp(ip, port, tcpMasterConnectMs);
+  if (t == null) {
+    if (!(cancelled?.call() ?? false)) onUnreachable?.call();
+    return (servers: const <Endpoint>[], answered: false);
+  }
   try {
-    final hello = await t.read(65536, until - env.clock.nowMs());
-    if (hello == null || hello.isEmpty) return (servers: const <Endpoint>[], answered: false);
+    if (cancelled?.call() ?? false) return (servers: const <Endpoint>[], answered: false);
+    final leftHello = until - env.clock.nowMs();
+    final helloWait = leftHello < gamespyHelloMs ? leftHello : gamespyHelloMs;
+    if (helloWait <= 0) {
+      onUnreachable?.call();
+      return (servers: const <Endpoint>[], answered: false);
+    }
+    final hello = await t.read(65536, helloWait);
+    if (cancelled?.call() ?? false) return (servers: const <Endpoint>[], answered: false);
+    if (hello == null || hello.isEmpty) {
+      onUnreachable?.call();
+      return (servers: const <Endpoint>[], answered: false);
+    }
     final sec = gsChallenge(latin1Of(hello));
-    if (sec == null) return (servers: const <Endpoint>[], answered: false);
+    if (sec == null) {
+      onUnreachable?.call();
+      return (servers: const <Endpoint>[], answered: false);
+    }
     await t.write(latin1Bytes('\\gamename\\$game\\gamever\\0\\location\\0\\validate\\${gsValidate(sec, key)}'
         '\\final\\\\list\\\\gamename\\$game\\final\\'));
-    final body = await _readAll(t, env.clock, until, 4000000, endMarker: latin1Bytes(r'\final\'));
+    final body = await _readAll(t, env.clock, until, 4000000, endMarker: latin1Bytes(r'\final\'), cancelled: cancelled);
+    if (cancelled?.call() ?? false) return (servers: const <Endpoint>[], answered: false);
     final text = latin1Of(body);
     final servers = <Endpoint>[];
     for (final e in RegExp(r'\\ip\\(\d+\.\d+\.\d+\.\d+):(\d+)').allMatches(text)) {
@@ -151,9 +192,9 @@ Future<({List<Endpoint> servers, bool answered})> gamespyQuery(QueryEnv env, Str
   }
 }
 
-/// GameSpy 1 master: hello \secure\X, the validated list request, \ip\A:P entries to \final\; 4 MB, 20 s.
-Future<List<Endpoint>> gamespyList(QueryEnv env, String hostPort, String game, String key) async =>
-    (await gamespyQuery(env, hostPort, game, key)).servers;
+/// GameSpy 1 master: hello \secure\X, the validated list request, \ip\A:P entries to \final\; 4 MB, 10 s.
+Future<List<Endpoint>> gamespyList(QueryEnv env, String hostPort, String game, String key, {bool Function()? cancelled}) async =>
+    (await gamespyQuery(env, hostPort, game, key, cancelled: cancelled)).servers;
 
 class UtRecord {
   UtRecord(this.ip, this.port, this.queryPort, this.name, this.level, this.group, this.players, this.max, this.flags, this.bots);
@@ -171,12 +212,19 @@ class UtRecord {
 Uint8List _fs(String s) => concatBytes([[s.length + 1], latin1Bytes(s), [0]]);
 
 /// Like [ut2004List], also reporting whether the master completed the handshake and sent a valid header.
-Future<({List<UtRecord> servers, bool answered})> ut2004Query(QueryEnv env, String host, int port, {int version = 3369}) async {
+Future<({List<UtRecord> servers, bool answered})> ut2004Query(
+  QueryEnv env,
+  String host,
+  int port, {
+  int version = 3369,
+  bool Function()? cancelled,
+}) async {
   final res = <UtRecord>[];
-  final ip = await env.masters.open(env.net, host, port);
+  if (cancelled?.call() ?? false) return (servers: res, answered: false);
+  final ip = await env.masters.open(env.net, host, port, cancelled: cancelled);
+  if (ip == null || (cancelled?.call() ?? false)) return (servers: res, answered: false);
   final until = env.clock.nowMs() + 25000;
-  if (ip == null) return (servers: res, answered: false);
-  final t = await env.net.tcp(ip, port, 25000);
+  final t = await env.net.tcp(ip, port, tcpMasterConnectMs);
   if (t == null) return (servers: res, answered: false);
   final buf = <int>[];
   var totalRead = 0;
@@ -184,10 +232,11 @@ Future<({List<UtRecord> servers, bool answered})> ut2004Query(QueryEnv env, Stri
   Future<Uint8List?> packet() async {
     Future<bool> fill(int n) async {
       while (buf.length < n) {
+        if (cancelled?.call() ?? false) return false;
         final left = until - env.clock.nowMs();
         if (left <= 0 || totalRead >= maxTotalBytes) return false;
         final d = await t.read(65536, left);
-        if (d == null || d.isEmpty) return false;
+        if (d == null || d.isEmpty || (cancelled?.call() ?? false)) return false;
         totalRead += d.length;
         if (totalRead > maxTotalBytes) return false;
         buf.addAll(d);
@@ -223,6 +272,7 @@ Future<({List<UtRecord> servers, bool answered})> ut2004Query(QueryEnv env, Stri
     noteMasterAnswered();
     if (count == 0) answered = true;
     for (var i = 0; i < count && i < 20000; i++) {
+      if (cancelled?.call() ?? false) break;
       final d = await packet();
       if (d == null) break;
       try {
@@ -255,13 +305,13 @@ Future<({List<UtRecord> servers, bool answered})> ut2004Query(QueryEnv env, Stri
 }
 
 /// UT2004 master (rule 28): length prefixed packets, the handshake, then one packet per server; 20000, 1 MB, 25 s.
-Future<List<UtRecord>> ut2004List(QueryEnv env, String host, int port, {int version = 3369}) async =>
-    (await ut2004Query(env, host, port, version: version)).servers;
+Future<List<UtRecord>> ut2004List(QueryEnv env, String host, int port, {int version = 3369, bool Function()? cancelled}) async =>
+    (await ut2004Query(env, host, port, version: version, cancelled: cancelled)).servers;
 
 String _clean(String s, int max) => TextSafe.clean(s, max);
 
 /// Zandronum master (rule 19): parts of int32 6, each once; blocks of count + IPv4 + ports; int32 4 ends; Huffman allowed.
-Future<List<Endpoint>> zandronumList(QueryEnv env, String host, int port) async {
+Future<List<Endpoint>> zandronumList(QueryEnv env, String host, int port, {bool Function()? cancelled}) async {
   final res = <Endpoint>[];
   final seen = <int>{};
   var parts = 0;
@@ -288,7 +338,7 @@ Future<List<Endpoint>> zandronumList(QueryEnv env, String host, int port) async 
       }
     }
     return true;
-  });
+  }, cancelled: cancelled);
   return res;
 }
 
@@ -368,26 +418,28 @@ int parseOttdListing(Uint8List pk, List<Endpoint> direct, List<ServerRecord> inv
   }
 }
 
-/// Reads the listing of one coordinator: 4 MB, 3000 packets, 3000 servers, 15 s.
-Future<OttdListing> openTtdCoordinator(QueryEnv env, String host, int port) async {
+/// Reads the listing of one coordinator: 4 MB, 3000 packets, 3000 servers, 5 s connect, 15 s total.
+Future<OttdListing> openTtdCoordinator(QueryEnv env, String host, int port, {bool Function()? cancelled}) async {
   final direct = <Endpoint>[];
   final invites = <ServerRecord>[];
   var inviteOnly = 0;
-  final ip = await env.masters.open(env.net, host, port);
+  if (cancelled?.call() ?? false) return OttdListing(direct, 0, invites);
+  final ip = await env.masters.open(env.net, host, port, cancelled: cancelled);
+  if (ip == null || (cancelled?.call() ?? false)) return OttdListing(direct, 0, invites);
   final until = env.clock.nowMs() + 15000;
-  if (ip == null) return OttdListing(direct, 0, invites);
-  final t = await env.net.tcp(ip, port, 15000);
+  final t = await env.net.tcp(ip, port, tcpMasterConnectMs);
   if (t == null) return OttdListing(direct, 0, invites);
   try {
+    if (cancelled?.call() ?? false) return OttdListing(direct, 0, invites);
     await t.write(ottdListingRequest());
     final buf = <int>[];
     var total = 0, packets = 0;
     var end = false;
-    while (!end && total < ottdMaxBytes && packets < ottdMaxPackets && direct.length + invites.length < ottdMaxServers) {
+    while (!end && !(cancelled?.call() ?? false) && total < ottdMaxBytes && packets < ottdMaxPackets && direct.length + invites.length < ottdMaxServers) {
       final left = until - env.clock.nowMs();
       if (left <= 0) break;
       final n = await t.read(8192, left);
-      if (n == null || n.isEmpty) break;
+      if (n == null || n.isEmpty || (cancelled?.call() ?? false)) break;
       buf.addAll(n);
       total += n.length;
       var pos = 0;

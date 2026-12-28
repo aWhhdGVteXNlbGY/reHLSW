@@ -130,8 +130,12 @@ HllMapInfo? hllMapInfo(String map) {
       if (mode.isEmpty) mode = 'Skirmish';
       continue;
     }
-    if (tok == 'con') {
+    if (tok == 'con' || tok == 'conquest') {
       if (mode.isEmpty) mode = 'Conquest';
+      continue;
+    }
+    if (tok == 'war' || tok == 'warfare') {
+      if (mode.isEmpty) mode = 'Warfare';
       continue;
     }
     if (tok.startsWith('offensive')) {

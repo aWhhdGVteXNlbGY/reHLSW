@@ -5,7 +5,7 @@ title: Counter-Strike 1.6
 available: no
 notes:
   - Open-source engine only, needs valve/ and cstrike/ from your Steam or retail copy
-  - Download Xash3D FWGS and CS16Client from GitHub releases (rolling builds)
+  - Rolling GitHub builds verified by GitHub Releases API SHA-256 digest
 game-data:
   label: Counter-Strike 1.6 / Half-Life
   games: [counterstrike16, halflife_steam, halflife_won]
@@ -18,19 +18,28 @@ clients:
     order: 1
     servers: yes
     open-folder: yes
-    info: Manual download from GitHub releases (rolling build)
+    info: Rolling continuous build from GitHub releases
     exe: xash3d.exe
     exe-linux: xash3d
     options: -game cstrike -nointro -console
     about: Open-source Counter-Strike 1.6 client for Xash3D (YaPB bots, Xash and GoldSrc servers)
     items:
-      - name: Xash3D FWGS (64-bit, GitHub releases)
-        manual: yes
-        page: https://github.com/FWGS/xash3d-fwgs/releases
+      - name: Xash3D FWGS (64-bit)
+        url: https://github.com/FWGS/xash3d-fwgs/releases/download/continuous/xash3d-fwgs-win32-amd64.7z
+        url-linux: https://github.com/FWGS/xash3d-fwgs/releases/download/continuous/xash3d-fwgs-linux-amd64.tar.gz
+        strip-linux: 1
+        rolling: yes
+        page: https://github.com/FWGS/xash3d-fwgs/releases/tag/continuous
         required: yes
-      - name: CS16Client (GitHub releases)
-        manual: yes
-        page: https://github.com/FWGS/cs16-client/releases
+      - name: CS16Client
+        url: https://github.com/FWGS/cs16-client/releases/download/continuous/CS16Client-Windows-x64.zip
+        url-linux: https://github.com/FWGS/cs16-client/releases/download/continuous/CS16Client-Linux-x86_64.tar.gz
+        rolling: yes
+        libs: yes
+        default: yes
+        only: [cstrike/cl_dlls/client_amd64.dll, cstrike/cl_dlls/menu_amd64.dll, cstrike/dlls/mp_amd64.dll, cstrike/dlls/yapb_amd64.dll, cstrike/extras.pk3]
+        only-linux: [cstrike/cl_dlls/client_amd64.so, cstrike/cl_dlls/menu_amd64.so, cstrike/dlls/cs_amd64.so, cstrike/dlls/yapb_amd64.so, cstrike/extras.pk3]
+        page: https://github.com/FWGS/cs16-client/releases/tag/continuous
         group: Components
       - name: Counter-Strike 1.6 on Steam
         manual: yes

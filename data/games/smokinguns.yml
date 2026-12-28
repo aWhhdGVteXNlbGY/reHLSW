@@ -1,7 +1,7 @@
 games:
   smokinguns:
     title: Smokin' Guns
-    download: https://www.smokin-guns.org/
+    download: https://github.com/smokin-guns/SmokinGuns
     keywords: smokin guns, smokin' guns, smokinguns
     query:
       family: q3
@@ -15,3 +15,10 @@ games:
       priority: 150
       match:
         - gamename: smokinguns
+    modes:
+      0: Deathmatch
+      1: Duel
+      2: Single Player
+      3: Round Teamplay
+      4: Team Deathmatch
+      5: Bank Robbery

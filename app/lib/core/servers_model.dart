@@ -47,6 +47,8 @@ class GameList {
   List<FakeEntry> log = const [];
   String note = '';
   bool scanning = false;
+  bool quickScanning = false;
+  bool incomplete = false;
   String status = '';
   DateTime? lastAuto;
 
@@ -59,6 +61,12 @@ class GameList {
   /// Rows the sources listed in this scan (05 L0 streaming); 0 = none streamed.
   int listed = 0;
 
+  /// Actual probe target for progress display (mega-feed or quickRefresh); 0 falls back to [listed].
+  int probeTarget = 0;
+
+  /// Denominator for scan progress status and progress bar.
+  int get scanTotal => probeTarget > 0 ? math.max(probeTarget, math.max(asked, answered)) : listed;
+
   /// Monotonic token incremented on each scan start or stop to invalidate cancelled scans.
   int scanGen = 0;
 
@@ -69,6 +77,7 @@ class GameList {
   int version = 0;
   int _statsVersion = -1;
   int _statsLen = -1;
+  int _statsCatalogGen = -1;
   ListRow? _statsLast;
   int _fakeCountCache = 0;
   Map<String, (int, int)> _folderStats = const <String, (int, int)>{};
@@ -78,21 +87,66 @@ class GameList {
   Set<String> _valveClusterIps = const <String>{};
   int _valveClusterVersion = 0;
 
+  static const Set<String> _standaloneSteamModGuard = <String>{
+    'counterstrike_go',
+    'garrysmod',
+    'blackmesa',
+    'spaceengineers',
+  };
+
+  static bool _isKnownOwnMod(JoinTemplates? jt, GameDef? d, String fl) {
+    if (jt == null || d == null) return false;
+    final table = jt.mods[d.key];
+    return table is Map && table[fl] is String && (table[fl] as String).isNotEmpty;
+  }
+
+  static List<MapEntry<String, int>> _finalizeModEntries(
+    String game,
+    GameDef? d,
+    JoinTemplates? jt,
+    Map<String, int>? modCounts,
+    int totalGameRows,
+  ) {
+    if (modCounts == null || modCounts.isEmpty) {
+      return const <MapEntry<String, int>>[];
+    }
+    if (d != null && _standaloneSteamModGuard.contains(d.key)) {
+      final minCount = math.max(2, (totalGameRows * 0.01).ceil());
+      modCounts.removeWhere((fl, count) => !_isKnownOwnMod(jt, d, fl) && count < minCount);
+    }
+    if (modCounts.isEmpty) {
+      return const <MapEntry<String, int>>[];
+    }
+    if (modCounts.length == 1 && modCounts.values.single >= totalGameRows) {
+      return const <MapEntry<String, int>>[];
+    }
+    final top = modCounts.entries.toList()
+      ..sort((a, b) => b.value != a.value ? b.value.compareTo(a.value) : a.key.compareTo(b.key));
+    return <MapEntry<String, int>>[
+      for (final e in top.take(20)) MapEntry<String, int>('$game${_ServersModelBase.modSep}${e.key}', e.value),
+    ];
+  }
+
   void bump() {
     version++;
     _statsVersion = -1;
   }
 
-  void _ensureStats() {
+  void _ensureStats({Catalog? catalog, JoinTemplates? templates}) {
     final len = rows.length;
     final last = len == 0 ? null : rows[len - 1];
-    if (_statsVersion == version && _statsLen == len && identical(_statsLast, last)) {
+    final catGen = catalog?.generation ?? -1;
+    if (_statsVersion == version && _statsLen == len && _statsCatalogGen == catGen && identical(_statsLast, last)) {
       return;
     }
     _statsVersion = version;
     _statsLen = len;
+    _statsCatalogGen = catGen;
     _statsLast = last;
+    final d = catalog?.byName(game);
+    final jt = templates ?? (catalog == null ? null : JoinTemplates(catalog));
     var fakes = 0;
+    var totalGameRows = 0;
     Map<String, (int, int)>? folderStats;
     Map<String, int>? modCounts;
     Map<String, (int, int)>? wdTiers;
@@ -103,6 +157,9 @@ class GameList {
     final isL4d2 = isL4d2GameName(game);
     for (var i = 0; i < len; i++) {
       final r = rows[i];
+      if (r.rec.game == game) {
+        totalGameRows++;
+      }
       final isFake = r.fake != null;
       if (isFake) fakes++;
       if (isL4d2 && !isFake) {
@@ -130,7 +187,7 @@ class GameList {
           }
         }
       }
-      final folder = r.rec.folder;
+      final folder = r.rec.folder.trim();
       if (folder.isNotEmpty) {
         final fl = folder.toLowerCase();
         folderStats ??= <String, (int, int)>{};
@@ -141,6 +198,9 @@ class GameList {
           modCounts[fl] = (modCounts[fl] ?? 0) + 1;
         }
       }
+    }
+    if (modCounts != null && jt != null && d != null) {
+      modCounts.removeWhere((fl, _) => jt.isBaseFolder(d, fl));
     }
     _fakeCountCache = fakes;
     _folderStats = folderStats ?? const <String, (int, int)>{};
@@ -161,19 +221,21 @@ class GameList {
     if (prevClusters.length != _valveClusterIps.length || !prevClusters.containsAll(_valveClusterIps)) {
       _valveClusterVersion++;
     }
-    if (modCounts == null || modCounts.length < 2) {
-      _modsCache = const <MapEntry<String, int>>[];
-    } else {
-      final top = modCounts.entries.toList()..sort((a, b) => b.value != a.value ? b.value.compareTo(a.value) : a.key.compareTo(b.key));
-      _modsCache = <MapEntry<String, int>>[
-        for (final e in top.take(20)) MapEntry<String, int>('$game${_ServersModelBase.modSep}${e.key}', e.value),
-      ];
-    }
+    _modsCache = _finalizeModEntries(game, d, jt, modCounts, totalGameRows);
   }
 
-  /// The status line while scanning: "Scanning: N of M servers" while rows stream (L0), else what is asked, then
+  /// The status line while scanning: "Scanning: N of M servers" while rows stream or quickRefresh runs, else what is asked, then
   /// "A of L servers answered".
-  String get statusLine => listed > 0 ? scanStatus(answered, listed) : (asked > 0 ? '$status   $answered of $asked servers answered' : status);
+  String get statusLine {
+    final total = scanTotal;
+    if (total > 0) {
+      return scanStatus(answered, total);
+    }
+    if (asked > 0) {
+      return '$status   ${ServersModel.formatCount(answered)} of ${ServersModel.formatCount(asked)} servers answered';
+    }
+    return status;
+  }
 }
 
 /// One row of the Server sources window: name, Listed, Fake, Provided by (03 rule 65).
@@ -224,6 +286,7 @@ abstract class _ServersModelBase extends ChangeNotifier {
   }
 
   final Catalog catalog;
+  late final JoinTemplates _joinTemplates = JoinTemplates(catalog);
   final GoldsrcQueryAdapter queryAdapter = GoldsrcQueryAdapter();
   late final ServerNet net;
   final plat.Settings settings;
@@ -285,9 +348,11 @@ abstract class _ServersModelBase extends ChangeNotifier {
     var row = g.rows.where((r) => r.key == rowKey(host, port)).firstOrNull;
     if (row == null) {
       row = ListRow(rec, query: queryOf(_families, catalog, rec), no: g.rows.length)
-        ..pings.add(rec.pingMs > 0 ? rec.pingMs : 0)
         ..answeredAt = now()
         ..answeredMono = _mono();
+      if (rec.pingMs > 0) {
+        row.pings.add(rec.pingMs);
+      }
       g.rows.add(row);
       g.at ??= now();
     } else {
@@ -543,6 +608,7 @@ abstract class _ServersModelBase extends ChangeNotifier {
   /// True when "Minimize (no traffic)" (`Ctrl+M`) paused all live tracking and auto-refresh.
   bool _minimizedNoTraffic = false;
   bool _appHidden = false;
+  bool _appInactive = false;
   bool _unfocusedPaused = false;
   Timer? _unfocusPauseTimer;
   bool _autoRefreshWanted = false;
@@ -550,10 +616,10 @@ abstract class _ServersModelBase extends ChangeNotifier {
 
   bool get minimizedNoTraffic => _minimizedNoTraffic;
 
-  /// True while all background traffic is suspended (minimized no-traffic mode, OS minimize, or while a game is running).
-  bool get isTrafficPaused => _minimizedNoTraffic || _appHidden || playing.isNotEmpty;
+  /// True while all background traffic is suspended (minimized no-traffic mode, OS minimize, or while playing unfocused).
+  bool get isTrafficPaused => _minimizedNoTraffic || _appHidden || (playing.isNotEmpty && _appInactive);
 
-  /// True while background viewport refresh is paused (minimized, unfocused for > 15 s, or playing a game).
+  /// True while background viewport refresh is paused (minimized, unfocused for > 15 s, or playing unfocused).
   bool get isViewportRefreshPaused => isTrafficPaused || _unfocusedPaused;
 
   static const Duration unfocusPauseDelay = Duration(seconds: 15);
@@ -628,9 +694,16 @@ abstract class _ServersModelBase extends ChangeNotifier {
     if (hidden) {
       _unfocusPauseTimer?.cancel();
       _unfocusPauseTimer = null;
+      _appInactive = false;
       if (!_appHidden) {
         _appHidden = true;
+        if (_auto != null) {
+          _autoRefreshWanted = true;
+          _auto?.cancel();
+          _auto = null;
+        }
         _cancelViewportRefresh();
+        stopAllRefreshes();
       }
       if (DebugLog.enabled && (!prevHidden || prevPaused != isTrafficPaused)) {
         DebugLog.log(
@@ -638,10 +711,23 @@ abstract class _ServersModelBase extends ChangeNotifier {
           'lifecycle state=${stateName.isNotEmpty ? stateName : 'hidden'} trafficPaused=$isTrafficPaused viewportPaused=$isViewportRefreshPaused',
         );
       }
+      if (prevPaused != isTrafficPaused) {
+        _changed(view: false);
+      }
       return;
     }
     if (inactive) {
       _appHidden = false;
+      _appInactive = true;
+      if (!prevPaused && isTrafficPaused) {
+        if (_auto != null) {
+          _autoRefreshWanted = true;
+          _auto?.cancel();
+          _auto = null;
+        }
+        _cancelViewportRefresh();
+        stopAllRefreshes();
+      }
       if (!_unfocusedPaused && _unfocusPauseTimer == null) {
         _unfocusPauseTimer = Timer(unfocusPauseDelay, () {
           _unfocusPauseTimer = null;
@@ -655,21 +741,28 @@ abstract class _ServersModelBase extends ChangeNotifier {
           }
         });
       }
-      if (DebugLog.enabled && prevHidden) {
+      if (DebugLog.enabled && (prevHidden || prevPaused != isTrafficPaused)) {
         DebugLog.log(
           'app',
           'lifecycle state=${stateName.isNotEmpty ? stateName : 'inactive'} trafficPaused=$isTrafficPaused viewportPaused=$isViewportRefreshPaused',
         );
       }
+      if (prevPaused != isTrafficPaused) {
+        _changed(view: false);
+      }
       return;
     }
     _unfocusPauseTimer?.cancel();
     _unfocusPauseTimer = null;
-    final wasPaused = _appHidden || _unfocusedPaused || _minimizedNoTraffic;
+    final wasPaused = prevPaused || _appHidden || _unfocusedPaused || _minimizedNoTraffic;
     _appHidden = false;
+    _appInactive = false;
     _unfocusedPaused = false;
     if (_minimizedNoTraffic) {
       setMinimizedNoTraffic(false);
+    }
+    if (!isTrafficPaused && _autoRefreshWanted && !_disposed) {
+      _auto ??= Timer.periodic(const Duration(seconds: refreshCheckSeconds), (_) => unawaited(refreshEntries()));
     }
     if (DebugLog.enabled && (wasPaused || prevPaused != isTrafficPaused)) {
       DebugLog.log(
@@ -677,9 +770,14 @@ abstract class _ServersModelBase extends ChangeNotifier {
         'lifecycle state=${stateName.isNotEmpty ? stateName : 'resumed'} trafficPaused=$isTrafficPaused viewportPaused=$isViewportRefreshPaused',
       );
     }
-    _syncPeriodicViewportTimer();
+    if (_periodicViewportTimer == null) {
+      _syncPeriodicViewportTimer();
+    }
     if (wasPaused && hostHasQueries && tab == ServersTab.internet && !isViewportRefreshPaused) {
       unawaited(refreshViewportIfStale(trigger: 'resume'));
+    }
+    if (prevPaused != isTrafficPaused) {
+      _changed(view: false);
     }
   }
 
@@ -762,26 +860,33 @@ abstract class _ServersModelBase extends ChangeNotifier {
         continue;
       }
       g.scanGen++;
+      final wasQuick = g.quickScanning;
       final s = g._stream;
       g._stream = null;
       s?.timer?.cancel();
-      g.rows.removeWhere((r) => r.pending && !r.asked);
-      for (var i = 0; i < g.rows.length; i++) {
-        final row = g.rows[i];
-        if (row.pending && row.rec.pingMs <= 0) {
-          row.silent(at: stopAt, mono: stopMono);
-        } else {
-          row.pending = false;
+      if (!wasQuick) {
+        g.rows.removeWhere((r) => r.pending && !r.asked);
+        for (var i = 0; i < g.rows.length; i++) {
+          final row = g.rows[i];
+          if (row.pending && row.rec.pingMs <= 0) {
+            row.silent(at: stopAt, mono: stopMono);
+          } else {
+            row.pending = false;
+          }
+          row.no = i;
         }
-        row.no = i;
-      }
-      if (g.rows.isNotEmpty) {
-        g.at = stopAt;
+        if (g.rows.isNotEmpty) {
+          final gameDef = catalog.byName(g.game);
+          judgeRows(g.rows, g.game, mirrors, bans: net.bans, gameKey: gameDef?.key ?? '', family: gameDef?.family ?? '', persistFarms: false);
+        }
+        g.incomplete = true;
       }
       g
         ..scanning = false
+        ..quickScanning = false
         ..status = ''
         ..listed = 0
+        ..probeTarget = 0
         ..sources = [for (final src in g.sources) if (src.provider != 'querying') src]
         ..bump();
       stoppedAny = true;
@@ -798,6 +903,7 @@ abstract class _ServersModelBase extends ChangeNotifier {
         ..scanning = false
         ..status = ''
         ..listed = 0
+        ..probeTarget = 0
         ..bump();
       stoppedAny = true;
     } else {
@@ -852,9 +958,11 @@ abstract class _ServersModelBase extends ChangeNotifier {
 
   void setPlaying(String v) {
     final wasPlaying = playing.isNotEmpty;
+    final wasPaused = isTrafficPaused;
     playing = v;
     final nowPlaying = v.isNotEmpty;
-    if (nowPlaying && !wasPlaying) {
+    final nowPaused = isTrafficPaused;
+    if (nowPaused && !wasPaused) {
       if (_auto != null) {
         _autoRefreshWanted = true;
         _auto?.cancel();
@@ -862,13 +970,13 @@ abstract class _ServersModelBase extends ChangeNotifier {
       }
       _cancelViewportRefresh();
       stopAllRefreshes();
-    } else if (!nowPlaying && wasPlaying && !isTrafficPaused) {
+    } else if (!nowPaused && wasPaused) {
       if (_autoRefreshWanted && !_disposed) {
         _auto ??= Timer.periodic(const Duration(seconds: refreshCheckSeconds), (_) => unawaited(refreshEntries()));
       }
       _syncPeriodicViewportTimer();
     }
-    if (DebugLog.enabled && wasPlaying != nowPlaying) {
+    if (DebugLog.enabled && (wasPlaying != nowPlaying || wasPaused != nowPaused)) {
       DebugLog.log(
         'app',
         'lifecycle state=${nowPlaying ? 'playing' : 'stopped_playing'} trafficPaused=$isTrafficPaused viewportPaused=$isViewportRefreshPaused',
@@ -1048,6 +1156,9 @@ abstract class _ServersModelBase extends ChangeNotifier {
   final Map<ServersTab, String> _game = <ServersTab, String>{};
   final Map<ServersTab, String?> _sel = <ServersTab, String?>{};
   final Map<ServersTab, int> scroll = <ServersTab, int>{};
+
+  /// Incremented on game switch and filter changes so the server list resets its scroll offset to 0.
+  int scrollResetGen = 0;
 
   // Filters (L2 to L11) plus global offline GeoIP region/country filter and WARDOGS modifier filters.
   String fName = '', fMap = '', fVersion = '', fMode = '', fGeoRegion = '', fGeoCountry = '';
@@ -1328,6 +1439,56 @@ abstract class _ServersModelBase extends ChangeNotifier {
   /// True when the active tab/game uses individual country filtering (never active for WARDOGS or LAN).
   bool get geoCountryFilterActive => geoRegionFilterAvailable && !isWardogsGame && filterByCountry;
 
+  /// Optional GeoIP lookup override for tests; production uses [GeoService.instance].
+  @visibleForTesting
+  GeoLocation? Function(String host)? geoLookupOverride;
+
+  GeoLocation? _lookupGeoHost(String host) {
+    final override = geoLookupOverride;
+    if (override != null) {
+      return override(host);
+    }
+    return GeoService.instance.lookup(host);
+  }
+
+  bool get _hasGeoLookup => geoLookupOverride != null || GeoService.instance.hasDatabase;
+
+  /// Returns a local GeoIP host predicate when a specific region or country filter is active, else null.
+  bool Function(String host)? _activeGeoProbeFilter(GameDef d) {
+    if (d.key == 'wardogs' || !geoRegionFilterAvailable || !_hasGeoLookup) {
+      return null;
+    }
+    if (geoCountryFilterActive) {
+      final want = fGeoCountry.trim().toLowerCase();
+      if (want.isEmpty) {
+        return null;
+      }
+      return (String host) {
+        if (host.isEmpty) return false;
+        final loc = _lookupGeoHost(host);
+        if (loc == null) return false;
+        return loc.countryName.toLowerCase() == want || loc.countryCode.toLowerCase() == want;
+      };
+    }
+    final reg = fGeoRegion.trim();
+    if (reg.isEmpty) {
+      return null;
+    }
+    final euSubKey = euSubRegionKeyOf(reg);
+    final regionKey = geoRegionKeyOf(reg);
+    final regionLower = reg.toLowerCase();
+    return (String host) {
+      if (host.isEmpty) return false;
+      final loc = _lookupGeoHost(host);
+      if (loc == null) return false;
+      if (euSubKey.isNotEmpty) {
+        return loc.subRegionKey == euSubKey;
+      }
+      return (regionKey.isNotEmpty && loc.regionKey == regionKey) ||
+          (loc.regionLabel.isNotEmpty && loc.regionLabel.toLowerCase() == regionLower);
+    };
+  }
+
   /// Updates `srv.splitEuRegions`, normalizes the active region filter cleanly, and refreshes listeners live.
   void setSplitEuRegions(bool enabled) {
     if (splitEuRegions == enabled && settings.ini.containsKey(GeoService.splitEuRegionsSettingKey)) {
@@ -1335,13 +1496,17 @@ abstract class _ServersModelBase extends ChangeNotifier {
     }
     settings.setBool(GeoService.splitEuRegionsSettingKey, enabled);
     final norm = _normalizeGeoRegion(fGeoRegion);
-    if (norm != fGeoRegion) {
+    final geoChanged = norm != fGeoRegion;
+    if (geoChanged) {
       fGeoRegion = norm;
       _saveFilters();
     } else {
       _save();
     }
     _changed();
+    if (geoChanged) {
+      _triggerGeoFilterViewportRefresh();
+    }
   }
 
   /// Updates `srv.filterByCountry`, clears the stale filter of the previous mode, and refreshes listeners live.
@@ -1374,6 +1539,25 @@ abstract class _ServersModelBase extends ChangeNotifier {
       _save();
     }
     _changed();
+    if (filtersChanged) {
+      _triggerGeoFilterViewportRefresh();
+    }
+  }
+
+  void _triggerGeoFilterViewportRefresh() {
+    if (_disposed || !hostHasQueries || tab != ServersTab.internet || isViewportRefreshPaused) {
+      return;
+    }
+    final g = internetList;
+    if (g == null || g.scanning || g.rows.isEmpty) {
+      return;
+    }
+    final d = catalog.byName(g.game);
+    if (!supportsViewportRefresh(d)) {
+      return;
+    }
+    _viewportFirst = 0;
+    unawaited(refreshViewport(trigger: 'filter'));
   }
 
   /// Re-normalizes the active region/country filter after external GeoIP setting changes (such as Reset to defaults).
@@ -1816,7 +2000,7 @@ abstract class _ServersModelBase extends ChangeNotifier {
     if (_pendingCacheSlices.isNotEmpty || _inFlightCacheSlices.isNotEmpty) {
       _hydrateAllPendingCache();
     }
-    final l = _internet.values.where((g) => g.at != null && g.rows.isNotEmpty).toList()..sort((a, b) => b.at!.compareTo(a.at!));
+    final l = _internet.values.where((g) => g.at != null && !g.incomplete && g.rows.isNotEmpty).toList()..sort((a, b) => b.at!.compareTo(a.at!));
     final job = _CacheJob(
       [
         for (final g in l.take(cacheListsMax)) (g.game, g.at!.toUtc().toIso8601String(), g.leftOut, [for (final r in g.rows) r.rec]),
@@ -2014,7 +2198,6 @@ abstract class _ServersModelBase extends ChangeNotifier {
   Completer<void>? _deferredCacheDone;
 
   /// Resolves when all deferred background cache slices finish loading (or on dispose).
-  @visibleForTesting
   Future<void>? get pendingCacheLoad => _deferredCacheDone?.future;
 
   /// Number of cached games still queued for deferred background hydration.
@@ -2481,19 +2664,73 @@ abstract class _ServersModelBase extends ChangeNotifier {
       _viewportGen++;
       _scrollViewportTimer?.cancel();
       _scrollViewportTimer = null;
+      scroll[tab] = 0;
+      settings.set('srv.scroll.${tab.id}', '0');
+      _viewportFirst = 0;
+      scrollResetGen++;
       _multi.remove(tab);
       _anchor.remove(tab);
       final prevReal = realOf(game).$1;
       final nextReal = realOf(real).$1;
       final switchedGame = nextReal != prevReal;
+      if (tab == ServersTab.internet && switchedGame) {
+        final stopAt = now();
+        final stopMono = _mono();
+        final dropEmpty = <String>[];
+        for (final entry in _internet.entries) {
+          final other = entry.value;
+          if (entry.key == nextReal || !other.scanning) {
+            continue;
+          }
+          other.scanGen++;
+          final wasQuick = other.quickScanning;
+          final s = other._stream;
+          other._stream = null;
+          s?.timer?.cancel();
+          if (!wasQuick) {
+            other.rows.removeWhere((r) => r.pending && !r.asked);
+            for (var i = 0; i < other.rows.length; i++) {
+              final row = other.rows[i];
+              if (row.pending && row.rec.pingMs <= 0) {
+                row.silent(at: stopAt, mono: stopMono);
+              } else {
+                row.pending = false;
+              }
+              row.no = i;
+            }
+            if (other.rows.isNotEmpty) {
+              final gameDef = catalog.byName(other.game);
+              judgeRows(other.rows, other.game, mirrors, bans: net.bans, gameKey: gameDef?.key ?? '', family: gameDef?.family ?? '', persistFarms: false);
+              other.incomplete = true;
+            } else {
+              dropEmpty.add(entry.key);
+            }
+          }
+          other
+            ..scanning = false
+            ..quickScanning = false
+            ..status = ''
+            ..listed = 0
+            ..probeTarget = 0
+            ..sources = [for (final src in other.sources) if (src.provider != 'querying') src]
+            ..bump();
+        }
+        for (final key in dropEmpty) {
+          _internet.remove(key);
+        }
+      }
       fVersion = '';
       fMode = '';
       fMap = '';
       fName = '';
       filterClears++;
-      fGeoRegion = '';
-      fGeoCountry = '';
+      final prevWardogs = prevReal.isNotEmpty && catalog.byName(prevReal)?.key == 'wardogs';
+      final nextWardogs = nextReal.isNotEmpty && catalog.byName(nextReal)?.key == 'wardogs';
       if (switchedGame) {
+        if (prevWardogs || nextWardogs) {
+          fGeoRegion = '';
+          fGeoCountry = '';
+        }
         fWdLimitedGear = false;
         fWdInfantryOnly = false;
         fWdHardcore = false;
@@ -2520,7 +2757,7 @@ abstract class _ServersModelBase extends ChangeNotifier {
       final (catGame, mod) = realOf(real);
       final d = catalog.byName(catGame);
       final cachedRows = tab == ServersTab.internet ? (_internet[catGame]?.rows.length ?? 0) : _source.length;
-      final viewRows = _view.length;
+      final viewRows = view.length;
       DebugLog.log(
         'ui',
         'game name=${catGame.isEmpty ? 'all' : catGame} key=${d?.key ?? 'all'} mod=$mod cachedRows=$cachedRows viewRows=$viewRows loadMs=${sw.elapsedMilliseconds}',
@@ -2750,7 +2987,7 @@ abstract class _ServersModelBase extends ChangeNotifier {
     ];
     _setting('games.pinned', pin.join(','));
     _setting('games.recent', r.take(recentMax).join(','));
-    _changed();
+    _changed(view: false);
   }
 
   /// A game picked in the sidebar game picker: chosen, expanded for its mods (collapsing others), and at the top of the recent part unless pinned.
@@ -2947,10 +3184,11 @@ abstract class _ServersModelBase extends ChangeNotifier {
   /// The icon of a Game box entry; none for All games.
   String boxIconOf(String g) => g == allGamesChoice ? '' : iconOf(g);
 
-  /// The mod entries of a catalog game with their server counts, biggest first, at most 20; none under 2 mod folders.
+  /// The mod entries of a catalog game with their server counts, biggest first, at most 20; excludes base folders.
   /// Internet: from the game's own list, so a game that is not the chosen one has them too.
   List<MapEntry<String, int>> _modsOf(String real) {
-    if (catalog.byName(real) == null) {
+    final d = catalog.byName(real);
+    if (d == null) {
       return const <MapEntry<String, int>>[];
     }
     if (tab == ServersTab.internet) {
@@ -2958,23 +3196,37 @@ abstract class _ServersModelBase extends ChangeNotifier {
       if (g == null || g.rows.isEmpty) {
         return const <MapEntry<String, int>>[];
       }
-      g._ensureStats();
-      return g._modsCache;
+      g._ensureStats(catalog: catalog, templates: _joinTemplates);
+      if (!hideFake) {
+        return g._modsCache;
+      }
+      return <MapEntry<String, int>>[
+        for (final e in g._modsCache)
+          if (_visibleModCount(g, e.key) > 0) e,
+      ];
     }
     final rows = _source;
     final counts = <String, int>{};
+    var totalGameRows = 0;
     for (final r in rows) {
-      final f = r.rec.folder;
-      if (f.isNotEmpty && r.rec.game == real) {
+      if (r.rec.game != real) {
+        continue;
+      }
+      totalGameRows++;
+      final f = r.rec.folder.trim();
+      if (f.isNotEmpty) {
         final fl = f.toLowerCase();
         counts[fl] = (counts[fl] ?? 0) + 1;
       }
     }
-    if (counts.length < 2) {
-      return const <MapEntry<String, int>>[];
-    }
-    final top = counts.entries.toList()..sort((a, b) => b.value != a.value ? b.value.compareTo(a.value) : a.key.compareTo(b.key));
-    return <MapEntry<String, int>>[for (final e in top.take(20)) MapEntry<String, int>('$real$modSep${e.key}', e.value)];
+    counts.removeWhere((fl, _) => _joinTemplates.isBaseFolder(d, fl));
+    return GameList._finalizeModEntries(real, d, _joinTemplates, counts, totalGameRows);
+  }
+
+  int _visibleModCount(GameList g, String entry) {
+    final fl = realOf(entry).$2.toLowerCase();
+    final st = g._folderStats[fl];
+    return st == null ? 0 : st.$1 - st.$2;
   }
 
   /// The mod entries under a sidebar game (L28a); a virtual entry (Counter-Strike 1.6) is a mod itself and has none.
@@ -3000,19 +3252,19 @@ abstract class _ServersModelBase extends ChangeNotifier {
       if (g == null || g.rows.isEmpty) {
         return const <String>[];
       }
-      g._ensureStats();
+      g._ensureStats(catalog: catalog, templates: _joinTemplates);
+      int shownCount((int, int) st) => hideFake ? (st.$1 - st.$2).clamp(0, st.$1) : st.$1;
       if (wd.$1.isEmpty) {
         return <String>[
           for (final tier in _wardogsTierOrder)
-            if ((g._wardogsTierStats[tier]?.$1 ?? 0) > 0) '$real$modSep$tier',
+            if (g._wardogsTierStats[tier] case final st? when shownCount(st) > 0) '$real$modSep$tier',
         ];
       }
       final regions = g._wardogsRegionStats[wd.$1];
       if (regions == null || regions.isEmpty) {
         return const <String>[];
       }
-      int shownCount((int, int) st) => hideFake ? (st.$1 - st.$2).clamp(0, st.$1) : st.$1;
-      final list = regions.entries.where((e) => e.value.$1 > 0).toList()
+      final list = regions.entries.where((e) => shownCount(e.value) > 0).toList()
         ..sort((a, b) {
           final ca = shownCount(a.value), cb = shownCount(b.value);
           if (ca != cb) return cb.compareTo(ca);
@@ -3035,7 +3287,7 @@ abstract class _ServersModelBase extends ChangeNotifier {
       return formatWardogsRegion(wd.$2);
     }
     final (real, folder) = realOf(entry);
-    final shown = JoinTemplates(catalog).modNameFor(catalog.byName(real), folder);
+    final shown = _joinTemplates.modNameFor(catalog.byName(real), folder);
     return shown.isEmpty ? folder : shown;
   }
 
@@ -3094,18 +3346,18 @@ abstract class _ServersModelBase extends ChangeNotifier {
       }
     }
     _setting('games.open', next.join(','));
-    _changed();
+    _changed(view: false);
   }
 
   void toggleOpen(String entry) {
     final k = _openKeyOf(entry);
-    if (k == null) {
+    if (k == null || childrenOf(entry).isEmpty) {
       return;
     }
     final open = _keys('games.open');
     open.contains(k) ? open.remove(k) : open.add(k);
     _setting('games.open', open.join(','));
-    _changed();
+    _changed(view: false);
   }
 
   static final List<(String, ServerFilter)> _virtualFilters = <(String, ServerFilter)>[
@@ -3197,7 +3449,7 @@ abstract class _ServersModelBase extends ChangeNotifier {
       if (g == null || g.at == null) {
         return null;
       }
-      g._ensureStats();
+      g._ensureStats(catalog: catalog, templates: _joinTemplates);
       final st = wd.$2.isEmpty ? g._wardogsTierStats[wd.$1] : g._wardogsRegionStats[wd.$1]?[wd.$2];
       if (st == null) {
         return countPill(0, 0);
@@ -3221,7 +3473,7 @@ abstract class _ServersModelBase extends ChangeNotifier {
     if (g == null || g.at == null) {
       return null;
     }
-    g._ensureStats();
+    g._ensureStats(catalog: catalog, templates: _joinTemplates);
     if (mod.isEmpty) {
       return countPill(g.rows.length, hideFake ? g._fakeCountCache : 0);
     }
@@ -3484,7 +3736,7 @@ abstract class _ServersModelBase extends ChangeNotifier {
     }
     _loadDeferredGame(name);
     final g = _touchInternet(name);
-    if (g == null) {
+    if (g == null || (!g.scanning && g.incomplete)) {
       unawaited(refreshAll());
       return;
     }
@@ -3494,7 +3746,10 @@ abstract class _ServersModelBase extends ChangeNotifier {
       return;
     }
     final since = g.lastAuto ?? g.at;
-    if (!g.scanning && since != null && autoQuickRefresh(g.rows.length, _age(since))) {
+    final maxRows = hostHasQueries && d != null && _hasUdpCarrier(d) && !supportsViewportRefresh(d)
+        ? autoQuickNonViewportRowsMax
+        : autoQuickRowsMax;
+    if (!g.scanning && since != null && autoQuickRefresh(g.rows.length, _age(since), maxRows: maxRows)) {
       g.lastAuto = now();
       unawaited(quickRefresh(auto: true));
     }
@@ -3714,6 +3969,10 @@ abstract class _ServersModelBase extends ChangeNotifier {
   Future<void> refreshViewport({bool periodic = false, String trigger = 'manual'});
   Future<void> refreshViewportIfStale({String trigger = 'open'});
   bool _hasUdpCarrier(GameDef d);
+
+  /// True when [d] (or one of its shared carriers) supports direct query protocols rather than HTTPS-list-only.
+  bool hasUdpQuery(GameDef? d) => d != null && _hasUdpCarrier(d);
+
   void stopRefresh();
   Future<void> refreshEntries({bool all = false});
   Future<void> searchLan({bool purge = true});
@@ -3867,6 +4126,8 @@ abstract class _ServersModelBase extends ChangeNotifier {
       r.rec = updated;
       r.asked = true;
       r.online = true;
+      r.pending = false;
+      r.consecutiveSilent = 0;
       r.answeredAt = now();
       r.answeredMono = _mono();
       if (updated.mode != prevMode || updated.region != prevRegion || updated.version != prevVersion) {
@@ -4221,7 +4482,7 @@ abstract class _ServersModelBase extends ChangeNotifier {
 
   /// A single row changed in place (details tracker tick): when the active view already holds [r], updates it in place
   /// without re-sorting, moving, or evicting the selected row under the cursor.
-  void rowTouched(ListRow r) {
+  void rowTouched(ListRow r, {bool fakeChanged = false}) {
     if (_disposed) {
       return;
     }
@@ -4235,13 +4496,16 @@ abstract class _ServersModelBase extends ChangeNotifier {
       if (!inList) {
         return;
       }
+      if (fakeChanged) {
+        internetList?.bump();
+      }
     }
     final modeChanged = r.modeDirty;
     if (modeChanged) {
       r.modeDirty = false;
       _modes = null;
     }
-    if (!_viewDirty) {
+    if (!fakeChanged && !_viewDirty) {
       if (_visibleStatsDirty) {
         _recomputeVisibleStats();
       }
@@ -4256,17 +4520,17 @@ abstract class _ServersModelBase extends ChangeNotifier {
       }
     }
     _rowsChanged(<ListRow>[r]);
-    if (modeChanged) {
+    if (modeChanged || fakeChanged) {
       notifyListeners();
     }
   }
 
   /// [changed]: the only rows that changed since the view was built (a stream flush); null: any row may have.
-  void _rowsChanged(Iterable<ListRow>? changed) {
+  void _rowsChanged(Iterable<ListRow>? changed, {String reason = 'scan'}) {
     if (_disposed) {
       return;
     }
-    _viewRebuildReason = 'scan';
+    _viewRebuildReason = reason;
     _narrowOnly = false;
     _sortOnly = false;
     _flipOnly = false;
@@ -4404,6 +4668,50 @@ class ServersModel extends _ServersModelBase with _ServersModelFilter, _ServersM
   static Map<String, int>? endMicros;
   static const String favorites = 'Favorites';
   static const String listsFull = _ServersModelBase.listsFull;
+
+  /// Formats an integer with comma thousands separators (for example 13,862).
+  static String formatCount(int n) {
+    final neg = n < 0;
+    final s = '${neg ? -n : n}';
+    if (s.length <= 3) {
+      return neg ? '-$s' : s;
+    }
+    final sb = StringBuffer();
+    if (neg) {
+      sb.write('-');
+    }
+    for (var i = 0; i < s.length; i++) {
+      if (i > 0 && (s.length - i) % 3 == 0) {
+        sb.write(',');
+      }
+      sb.write(s[i]);
+    }
+    return sb.toString();
+  }
+
+  static String _countedGrouped(int n, String one) => '${formatCount(n)} ${n == 1 ? one : '${one}s'}';
+
+  @override
+  (String, String?) get countLine {
+    final at = switch (tab) {
+      ServersTab.internet => internetList?.at,
+      ServersTab.lan => lan.at,
+      _ => _entryRefreshed[_entryKey(tab)],
+    };
+    String two(int n) => n.toString().padLeft(2, '0');
+    final time = at == null ? '-' : '${two(at.hour)}:${two(at.minute)}:${two(at.second)}';
+    if (tab == ServersTab.lists) {
+      final l = view;
+      final games = {
+        for (final r in l)
+          if (r.rec.game.isNotEmpty) r.rec.game.toLowerCase(),
+      }.length;
+      return ('${_countedGrouped(l.length, 'server')} in ${_countedGrouped(games, 'game')}   Last updated: $time', null);
+    }
+    final (shown, fakes) = counts;
+    final link = fakes > 0 ? '${formatCount(fakes)} fake hidden' : null;
+    return ('${_countedGrouped(shown, 'server')}${link != null ? ' ($link)' : ''}   Last updated: $time', link);
+  }
 }
 
 /// Milliseconds since start for the mirror notes (F7 compares answers within 3 minutes).

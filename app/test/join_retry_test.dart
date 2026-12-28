@@ -229,6 +229,18 @@ void main() {
     trackedJoin.dispose();
     expect(ShutdownHooks.count, hooksBefore);
   });
+
+  test('onAutoRetryStart fires with retrying row active when full server enters auto-retry', () async {
+    ListRow? startedRow;
+    bool retryingSetInsideCallback = false;
+    join.onAutoRetryStart = (r) {
+      startedRow = r;
+      retryingSetInsideCallback = identical(join.retrying, r);
+    };
+    await wait();
+    expect(identical(startedRow, row), isTrue);
+    expect(retryingSetInsideCallback, isTrue);
+  });
 }
 
 class _CloseTrackingJob implements JobObject {

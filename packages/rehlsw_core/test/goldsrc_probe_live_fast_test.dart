@@ -2,7 +2,8 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:rehlsw_core/rehlsw_core.dart';
-import 'package:rehlsw_core/src/query/goldsrc.dart' show GoldsrcFamily, a2sDetailsRequest, a2sInfoRequest, usesLegacyGoldSrcDetails;
+import 'package:rehlsw_core/src/query/goldsrc.dart'
+    show GoldsrcFamily, a2sDetailsRequest, a2sInfoRequest, parseSourceInfo, rustCountsFromKeywords, usesLegacyGoldSrcDetails;
 import 'package:test/test.dart';
 
 import 'budget_test.dart' show Rig;
@@ -535,5 +536,176 @@ void main() {
     expect(got?.name, 'DayZ Server');
     expect(srv.got.length, 1);
     expect(srv.got.single, a2sInfoRequest);
+  });
+
+  test('Rust mp/cp/qp uint8 overflow and region parsing in parseSourceInfo, static feed, and Steam rows', () {
+    final rust = Rig.catalog.byKey('rust')!;
+    final kw = 'mp500,cp312,qp45,eu,vanilla';
+    final parsedKw = rustCountsFromKeywords(kw, players: 255, max: 255);
+    expect(parsedKw.players, 312);
+    expect(parsedKw.max, 500);
+    expect(parsedKw.queue, 45);
+    expect(parsedKw.region, 'EU');
+    // Conflicting regions must not guess a region.
+    expect(rustCountsFromKeywords('mp500,cp100,eu,us', players: 100, max: 255).region, '');
+
+    // Wire A2S_INFO with EDF 0x20 keywords + EDF 0x01 gameId (252490).
+    final rustInfo = Uint8List.fromList([
+      ...ff4,
+      0x49,
+      17,
+      ...utf8.encode('Rust EU Main\x00Procedural Map\x00rust\x00Rust\x00'),
+      0, 0, // 16-bit appid placeholder
+      255, 255, 0, // uint8-clamped players/max
+      0x64, 0x6C, 0, 1,
+      ...utf8.encode('2575\x00'),
+      0x21, // EDF: keywords (0x20) + gameId (0x01)
+      ...utf8.encode('$kw\x00'),
+      252490 & 0xFF, (252490 >> 8) & 0xFF, (252490 >> 16) & 0xFF, 0, 0, 0, 0, 0,
+    ]);
+    final rec = parseSourceInfo(rust, rustInfo, const Endpoint('198.51.100.90', 28015), 22);
+    expect(rec, isNotNull);
+    expect(rec!.players, 312);
+    expect(rec.max, 500);
+    expect(rec.queue, 45);
+    expect(rec.region, 'EU');
+
+    // Steam Web API row also applies Rust keyword counts.
+    final steamRec = steamRow(rust, {
+      'addr': '198.51.100.90:28015',
+      'gameport': 28015,
+      'name': 'Rust EU Main',
+      'map': 'Procedural Map',
+      'players': 255,
+      'max_players': 255,
+      'bots': 0,
+      'appid': 252490,
+      'gametype': kw,
+      'version': '2575',
+    }, '');
+    expect(steamRec, isNotNull);
+    expect(steamRec!.players, 312);
+    expect(steamRec.max, 500);
+    expect(steamRec.queue, 45);
+    expect(steamRec.region, 'EU');
+  });
+
+  test('KF2 crossplay bots mapped to players and m:N keywords extracted into mode', () {
+    final kf2 = Rig.catalog.byKey('killingfloor2')!;
+    final kf2Info = Uint8List.fromList([
+      ...ff4,
+      0x49,
+      17,
+      ...utf8.encode('KF2 Endless EU\x00KF-BioticsLab\x00killingfloor2\x00Clan Ad Desc\x00'),
+      0, 0,
+      2, 6, 5, // players=2, max=6, bots=5 (Epic crossplay players reported in bots byte)
+      0x64, 0x6C, 0, 1,
+      ...utf8.encode('1140\x00'),
+      0x21,
+      ...utf8.encode('b:0,m:2,d:3\x00'),
+      232090 & 0xFF, (232090 >> 8) & 0xFF, (232090 >> 16) & 0xFF, 0, 0, 0, 0, 0,
+    ]);
+    final rec = parseSourceInfo(kf2, kf2Info, const Endpoint('198.51.100.91', 27015), 18);
+    expect(rec, isNotNull);
+    expect(rec!.players, 5);
+    expect(rec.bots, 0);
+    expect(rec.mode, 'Endless');
+
+    final sRec = steamRow(kf2, {
+      'addr': '198.51.100.91:27015',
+      'gameport': 7777,
+      'name': 'KF2 Endless EU',
+      'map': 'KF-BioticsLab',
+      'players': 1,
+      'max_players': 6,
+      'bots': 4,
+      'appid': 232090,
+      'gametype': 'm:4',
+    }, '');
+    expect(sRec, isNotNull);
+    expect(sRec!.players, 4);
+    expect(sRec.bots, 0);
+    expect(sRec.mode, 'Objective');
+  });
+
+  test('GoldsrcFamily.queryPort applies single offset only and leaves multi-offset games on gamePort', () {
+    final fam = GoldsrcFamily();
+    final arma3 = Rig.catalog.byKey('arma3')!;
+    final valheim = Rig.catalog.byKey('valheim')!;
+    final rust = Rig.catalog.byKey('rust')!;
+    expect(fam.queryPort(arma3, 2302), 2303);
+    expect(fam.queryPort(valheim, 2456), 2457);
+    expect(fam.queryPort(arma3, 65535), 65535, reason: 'overflow stays in 1..65535');
+    // Multi-offset games (e.g. rust or games with queryPorts.length != 1) keep gamePort.
+    if ((rust.queryPorts?.length ?? 0) != 1) {
+      expect(fam.queryPort(rust, 28015), 28015);
+    }
+  });
+
+  test('GoldsrcFamily.live runs sequential A2S_INFO -> A2S_PLAYER -> A2S_RULES, never sends legacy rules on Source, and bounds _rules by header count', () async {
+    final r = Rig(replyDelayMs: 15);
+    final css = Rig.catalog.byKey('cs_source')!;
+    const ep = Endpoint('198.51.100.92', 27015);
+    const chal1 = [0x11, 0x22, 0x33, 0x44];
+    const chal2 = [0x55, 0x66, 0x77, 0x88];
+
+    // Rules packet claiming count=2 but carrying a trailing truncated orphan key after the 2nd pair.
+    final rulesWithOrphan = <int>[
+      ...ff4,
+      0x45,
+      2, 0, // count = 2
+      ...utf8.encode('mp_timelimit\x0030\x00sv_gravity\x00800\x00orphan_truncated_key\x00'),
+    ];
+    final cssInfo = <int>[
+      ...ff4,
+      0x49,
+      17,
+      ...utf8.encode('CSS Sequential\x00de_dust2\x00cstrike\x00Counter-Strike: Source\x00'),
+      240, 0,
+      1, 24, 0,
+      0x64, 0x6C, 0, 1,
+      ...utf8.encode('6630498\x00'),
+    ];
+
+    final srv = r.fake.udpServer(ep.host, ep.port)
+      ..on(infoReq, [
+        [...ff4, 0x41, ...chal1],
+      ])
+      ..on([...infoReq, ...chal1], [cssInfo])
+      // Rotate challenge on player request (returns two 0x41s, last one wins via _lastWhere).
+      ..on([...ff4, 0x55, ...chal1], [
+        [...ff4, 0x41, ...chal1],
+        [...ff4, 0x41, ...chal2],
+      ])
+      ..on([...ff4, 0x55, ...chal2], [players([('Tester', 5, 60.0)])])
+      ..on([...ff4, 0x56, ...chal2], [rulesWithOrphan]);
+
+    final live = await r.clock.run(() => r.q.live(css, ep.host, ep.port));
+    expect(live.info?.name, 'CSS Sequential');
+    expect(live.info?.pingMs, 15, reason: 'sw.restart() after challenge retry measures true RTT');
+    expect(live.playersReceived, isTrue);
+    expect(live.players.map((p) => p.name), ['Tester']);
+    expect(live.rules.length, 2, reason: 'rules loop bounded by count=2 drops trailing orphan key');
+    expect(live.rule('mp_timelimit'), '30');
+    expect(live.rule('sv_gravity'), '800');
+    // Strict sequential order: info -> info+chal1 -> player+chal1 -> player+chal2 -> rules+chal2
+    expect([for (final p in srv.got) p[4]], [0x54, 0x54, 0x55, 0x55, 0x56]);
+
+    // Source server that returns 0x49 without challenge and does not answer player/rules must NEVER receive legacy rules\0 or players\0.
+    const epNoChal = Endpoint('198.51.100.93', 27015);
+    final srv2 = r.fake.udpServer(epNoChal.host, epNoChal.port)
+      ..on(infoReq, [cssInfo])
+      ..on([...ff4, 0x56, 0xFF, 0xFF, 0xFF, 0xFF], [
+        [...ff4, 0x45, 0, 0, ...utf8.encode('should_not_read\x001\x00')],
+      ]);
+    final live2 = await r.clock.run(() => r.q.live(css, epNoChal.host, epNoChal.port));
+    expect(live2.info?.name, 'CSS Sequential');
+    expect(live2.playersReceived, isFalse);
+    expect(live2.rules, isEmpty, reason: 'count == 0 returns empty immediately');
+    for (final pkt in srv2.got) {
+      final body = utf8.decode(pkt.sublist(4), allowMalformed: true);
+      expect(body.startsWith('rules'), isFalse, reason: 'Source server must never receive legacy rules\\0');
+      expect(body.startsWith('players'), isFalse, reason: 'Source server must never receive legacy players\\0');
+    }
   });
 }

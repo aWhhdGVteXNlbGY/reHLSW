@@ -6,13 +6,30 @@ import '../query/transport.dart' show Clock;
 
 /// One sampled port of a farm-size address: the name the list gave and the server's answer.
 class FarmLook {
-  const FarmLook({this.listName = '', this.answered = false, this.name = '', this.players = 0, this.max = 0, this.bots = 0, this.again = ''});
+  const FarmLook({
+    this.listName = '',
+    this.answered = false,
+    this.name = '',
+    this.players = 0,
+    this.max = 0,
+    this.bots = 0,
+    this.again = '',
+    this.listPlayers,
+    this.listVersion = '',
+    this.version = '',
+  });
   final String listName, name;
 
   /// The name of a second answer (asked again when the first came under another name); '' = not asked again.
   final String again;
   final bool answered;
   final int players, max, bots;
+
+  /// Player count from the Steam feed/API before UDP probing, when available.
+  final int? listPlayers;
+
+  /// Version string from the Steam feed/API and from the live UDP A2S_INFO reply.
+  final String listVersion, version;
 }
 
 /// Ports asked per address (the renamed ones once more), answers needed to judge (fewer: kept), addresses sampled per list (more
@@ -67,9 +84,18 @@ class FarmNotes {
   int get length => _v.length;
 }
 
+final RegExp _farmVerProtoTailRx = RegExp(r'\s*\(P\d+\)\s*$');
+final RegExp _farmBareProtoRx = RegExp(r'^P\d+$');
+
+String _normFarmVersion(String v) {
+  final s = v.trim().replaceFirst(_farmVerProtoTailRx, '').trim();
+  if (s.isEmpty || _farmBareProtoRx.hasMatch(s)) return '';
+  return s;
+}
+
 /// The verdict of a sample: a farm reason, '' = real servers, null = too few answers to judge (kept: silence is no sign, I2).
 /// [elsewhere]: per name of the list's servers on addresses under the farm size, how many such addresses hold it.
-String? farmVerdict(List<FarmLook> looks, Map<String, int> elsewhere) {
+String? farmVerdict(List<FarmLook> looks, Map<String, int> elsewhere, {String gameId = ''}) {
   final ans = [for (final l in looks) if (l.answered) l];
   if (ans.length < farmSampleAnswers) return null;
   final half = (ans.length + 1) ~/ 2;
@@ -85,6 +111,51 @@ String? farmVerdict(List<FarmLook> looks, Map<String, int> elsewhere) {
   }
   if (ans.where((l) => _copy(l, elsewhere)).length >= half) return 'sample: copies of servers on other addresses';
   if (ans.where((l) => randomToken(l.name) || randomToken(l.listName)).length >= half) return 'sample: generated names';
+
+  // Steam-vs-UDP player inflation on farm-size IPs: feed lists <= 2 players while UDP reports inflated human counts.
+  final withListPlayers = [for (final l in ans) if (l.listPlayers != null) l];
+  if (withListPlayers.length >= 5) {
+    var inflated = 0;
+    var inflatedSum = 0;
+    var highInflated = 0;
+    for (final l in withListPlayers) {
+      final humans = l.players > l.bots ? l.players - l.bots : 0;
+      if (l.listPlayers! <= 2 && humans >= 5) {
+        inflated++;
+        inflatedSum += humans;
+        if (humans >= 15) highInflated++;
+      }
+    }
+    final meetsRatio = inflated * 5 >= withListPlayers.length * 4 || (withListPlayers.length >= 6 && inflated >= 5);
+    if ((meetsRatio && inflatedSum >= 60) || highInflated >= 5) {
+      return 'sample: UDP player count inflated over Steam list';
+    }
+  }
+
+  // Steam-vs-UDP version spoofing on farm-size IPs (e.g. 1.0.0.0 in Steam feed vs 361.7 on UDP A2S_INFO).
+  final withBothVer = [
+    for (final l in ans)
+      if (_normFarmVersion(l.listVersion).isNotEmpty && _normFarmVersion(l.version).isNotEmpty) l
+  ];
+  if (withBothVer.length >= 5) {
+    final verHalf = (withBothVer.length + 1) ~/ 2;
+    final mismatch = withBothVer.where((l) => _normFarmVersion(l.listVersion) != _normFarmVersion(l.version)).length;
+    if (mismatch >= verHalf) {
+      return 'sample: UDP version disagrees with Steam list';
+    }
+  }
+
+  // ARK: Survival Evolved dedicated servers always report A2S version 1.0.0.0; farm proxies spoof build numbers.
+  if (gameId.trim().toLowerCase() == 'ark_evolved') {
+    final withVer = [for (final l in ans) if (_normFarmVersion(l.version).isNotEmpty) l];
+    if (withVer.length >= 5) {
+      final verHalf = (withVer.length + 1) ~/ 2;
+      final spoofed = withVer.where((l) => _normFarmVersion(l.version) != '1.0.0.0').length;
+      if (spoofed >= verHalf) {
+        return 'sample: spoofed ARK server version';
+      }
+    }
+  }
   return '';
 }
 

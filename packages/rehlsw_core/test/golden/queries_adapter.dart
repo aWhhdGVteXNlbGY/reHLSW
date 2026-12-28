@@ -99,8 +99,11 @@ class QueriesAdapter extends AreaAdapter {
         m(e)['folder'] = 'legacy';
       case 'q3-status-urt': // q3 reads gamename into folder
         m(e)['folder'] = 'q3urt43';
-      case 'auto-q3-port': // q3 reads gamename into folder
+      case 'auto-q3-port': // q3 reads gamename into folder; missing g_gametype/gametype yields empty mode (not Free For All)
         m(m(e)['found'])['folder'] = 'etmain';
+        m(m(e)['found'])['mode'] = '';
+      case 'probe-retry-once': // missing g_gametype/gametype yields empty mode (not Free For All)
+        m(m(e)['found'])['mode'] = '';
       case 'q3-status' || 'real-q3-ioq3': // fix rule 34a: "ioq3 1.36_GIT..." has a number; q3 reads gamename into folder
         m(e)['version'] = '1.36 (P${m(e)['version'].toString().substring(1)})';
         m(e)['folder'] = 'baseq3';
@@ -113,11 +116,27 @@ class QueriesAdapter extends AreaAdapter {
         m(m(e)['parsed'])['raw'] = {'vac': '1'};
         m(m(e)['quickFinish'])['desc'] = 'Half-Life';
         m(m(e)['quickFinish'])['raw'] = {'vac': '1'};
+      case 'live-a2s-challenge' || 'live-a2s-split-rules':
+        // sequential A2S live sends A2S_INFO first, then retries with challenge, then A2S_PLAYER + A2S_RULES (no 0 ms parallel 0x55 -1 burst)
+        m(e)['requests'] = [
+          for (final r in m(e)['requests']! as List)
+            if (r != 'ffffffff55ffffffff') r,
+        ];
       case 'live-a2s-no-challenge' || 'real-a2s-players':
-        // cold GoldSrc A2S live sends legacy details alongside A2S_INFO and A2S_PLAYER so A2S-silent GoldSrc/reHLDSWON servers answer immediately
+        // sequential GoldSrc A2S live sends A2S_INFO + legacy details first, then A2S_PLAYER, then A2S_RULES before legacy rules\0
         final reqs = (m(e)['requests']! as List).toList();
-        reqs.insert(2, 'ffffffff64657461696c7300');
+        reqs.insert(1, 'ffffffff64657461696c7300');
+        if (c.id == 'live-a2s-no-challenge') {
+          final rulesIdx = reqs.indexOf('ffffffff72756c657300');
+          if (rulesIdx >= 0) reqs.insert(rulesIdx, 'ffffffff56ffffffff');
+        }
         m(e)['requests'] = reqs;
+        if (c.id == 'real-a2s-players') {
+          // A2S_RULES header announces count = 103 (0x0067); drop truncated 104th key beyond count
+          final rules = (m(m(e)['result'])['rules']! as List).toList();
+          if (rules.length == 104) rules.removeLast();
+          m(m(e)['result'])['rules'] = rules;
+        }
       case 'probe-a2s-challenge':
         // Source/CS2 probes only send A2S_INFO (legacy GoldSrc details\x00 is omitted)
         m(e)['requests'] = [
@@ -140,10 +159,11 @@ class QueriesAdapter extends AreaAdapter {
         m(m(m(e)['result'])['info'])['version'] = '4.3.4 (P68)';
       case 'q3-info': // ServerRecord.toJson now persists infoOnly for cache reload
         m(e)['infoOnly'] = true;
-      case 'real-q3-players': // Q3 live now populates version, folder, and rosterHash
+      case 'real-q3-players': // Q3 live now populates version, folder, rosterHash, and botsByServer (bot_minplayers=4 with all ping=0)
         m(m(m(e)['result'])['info'])['version'] = '1.36 (P71)';
         m(m(m(e)['result'])['info'])['folder'] = 'baseq3';
         m(m(m(e)['result'])['info'])['rosterHash'] = 'e21a3b3bd3cfafd6';
+        m(m(m(e)['result'])['info'])['botsByServer'] = true;
       case 'live-mc-java': // fix rule 69: joined first, then cleaned
         final r = m(m(e)['result']);
         m(r['info'])['name'] = 'Hello World  Second line';
@@ -155,7 +175,15 @@ class QueriesAdapter extends AreaAdapter {
       case 'live-q3-getinfo-fallback': // fix: probe: getinfo games (CoD MW3/BO/BO2) ask getinfo directly without wasting 2s on getstatus
         m(e)['requests'] = ['ffffffff676574696e666f20787878'];
         m(m(m(e)['result'])['info'])['infoOnly'] = true;
-      case 'live-gs1-players' || 'live-cube-extinfo' || 'real-cube-extinfo': // fix rule 91: the query port asked
+      case 'live-gs1-players': // fix rule 91: queryPort + 1; primary NUL-free \status\ then NUL-free \basic\\info\\rules\ + \players\ fallback
+        final info = m(m(e)['result'])['info'];
+        if (info != null) m(info)['queryPort'] = (m(info)['queryPort']! as int) + 1;
+        m(e)['requests'] = [
+          hexOf(gs1Status),
+          hexOf(gs1LiveInfo),
+          hexOf(gs1LivePlayers),
+        ];
+      case 'live-cube-extinfo' || 'real-cube-extinfo': // fix rule 91: the query port asked
         final info = m(m(e)['result'])['info'];
         if (info != null) m(info)['queryPort'] = (m(info)['queryPort']! as int) + 1;
       case 'bulk-spacing': // datagram-aware pacing: quake3 (1 probe, no challenge) sends 24 at once, then ~15/s (65 ms step)
@@ -437,8 +465,8 @@ class QueriesAdapter extends AreaAdapter {
       'live-q2-status' => [_R(_cat([_ff4, _lat('status\n')]), ['status.bin'])],
       'live-d3-info' => [_R(_cat([[0xFF, 0xFF], _lat('getInfo\x00PiNGPoNG\x00')]), ['info.bin'])],
       'live-gs1-players' => [
-          _R(_lat('\\basic\\\\info\\\\rules\\\x00'), ['info.bin']),
-          _R(_lat('\\players\\\x00'), ['players.bin']),
+          _R(_lat(r'\basic\\info\\rules\'), ['info.bin']),
+          _R(_lat(r'\players\'), ['players.bin']),
         ],
       'live-gs3-split' => [
           _R([0xFE, 0xFD, 0x00, 0x00, 0x00, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0x01], ['part0.bin', 'part1.bin'])
@@ -500,6 +528,16 @@ class QueriesAdapter extends AreaAdapter {
 
   FakeUdpServer _realServer(GoldenCase c, _Env e, int port, bool prefix9) {
     final s = e.net.udpServer('127.0.0.1', port);
+    if (c.id == 'real-a2s-players') {
+      // Original capture recorded replies from a parallel burst (0x49 arrived after 0x55 -1; 0x44 arrived after 0x56).
+      // Map each captured reply packet to its protocol request for sequential A2S live.
+      s
+        ..on(hex('ffffffff54536f7572636520456e67696e6520517565727900'), [c.file('answer0.bin')])
+        ..on(hex('ffffffff55ffffffff'), [c.file('answer1.bin')])
+        ..on(hex('ffffffff554bf7e239'), [c.file('answer2.bin')])
+        ..on(hex('ffffffff564bf7e239'), [c.file('answer3.bin'), c.file('answer4.bin'), c.file('answer5.bin')]);
+      return s;
+    }
     var n = 0;
     for (final a in (c.inputMap['answers']! as List).cast<Map<String, Object?>>()) {
       final req = hex(a['request']! as String);

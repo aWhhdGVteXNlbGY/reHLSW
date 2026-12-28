@@ -321,9 +321,9 @@ void main() {
       unawaited(showOfficialInstall(ctx, plan, target: r'C:\Games\MultiTheftAuto', free: (_) => '80 GB free'));
       await t.pumpAndSettle();
       final dlg = t.getRect(find.byKey(const ValueKey<String>('dialog:official')));
-      final installBtn = t.getRect(find.byKey(const ValueKey<String>('dialog-button:Install')));
+      final primaryBtn = t.getRect(find.byKey(const ValueKey<String>('dialog-button:Open download page')));
       final cancelBtn = t.getRect(find.byKey(const ValueKey<String>('dialog-button:Cancel')));
-      expect(dlg.bottom - installBtn.bottom, greaterThanOrEqualTo(12), reason: '$look: Install button too close to bottom edge');
+      expect(dlg.bottom - primaryBtn.bottom, greaterThanOrEqualTo(12), reason: '$look: primary button too close to bottom edge');
       expect(dlg.bottom - cancelBtn.bottom, greaterThanOrEqualTo(12), reason: '$look: Cancel button too close to bottom edge');
     });
   }

@@ -891,10 +891,20 @@ void main() {
       expect(m.isTrafficPaused, isFalse);
 
       m.setPlaying('Counter-Strike on 198.51.100.10:27015');
+      expect(m.isTrafficPaused, isFalse, reason: 'focused window stays active while game runs');
+
+      m.setAppLifecycle(hidden: false, inactive: true);
+      expect(m.isTrafficPaused, isTrue, reason: 'unfocused while playing pauses background traffic');
+
+      m.setAppLifecycle(hidden: false, inactive: false);
+      expect(m.isTrafficPaused, isFalse, reason: 'Alt-Tab back to reHLSW resumes traffic');
+
+      m.setAppLifecycle(hidden: false, inactive: true);
       expect(m.isTrafficPaused, isTrue);
 
       m.setPlaying('');
       expect(m.isTrafficPaused, isFalse);
+      m.dispose();
     });
 
     test('TypeaheadMatcher prefix-matches and cycles repeated initial letters', () {

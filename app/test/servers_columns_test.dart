@@ -106,7 +106,7 @@ void main() {
     });
 
     testWidgets('$skin: # and the lock column never move; a drag to the far left goes after them', (t) async {
-      await pumpSkin(t, skin);
+      await pumpSkin(t, skin, size: const Size(1400, 800));
       await dragTitle(t, 'IP address', t.getTopLeft(header('#')) + const Offset(2, 4));
       final o = shownOrder(t);
       expect(o.take(3), <String>['#', 'lock', 'IP address'], reason: skin);

@@ -148,7 +148,7 @@
   ],
   "lines": [
    "Version: Q3 1.32c linux-i386 May  8 2006",
-   "Limits: 20 min, 50 frags, 8 caps"
+   "Limits: 20 min, 50 frags"
   ],
   "detectKey": "quake3",
   "join": [

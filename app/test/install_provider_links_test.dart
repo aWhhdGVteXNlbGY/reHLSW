@@ -282,7 +282,7 @@ void main() {
 
       const checks = <({String key, String? client, String expectedUrl})>[
         (key: 'quakeworld', client: 'ezQuake', expectedUrl: 'https://github.com/QW-Group/ezquake-source/releases/tag/3.6.9'),
-        (key: 'quake3', client: 'Quake3e', expectedUrl: 'https://github.com/ec-/Quake3e/releases/tag/2026-10-14'),
+        (key: 'quake3', client: 'Quake3e', expectedUrl: 'https://github.com/ec-/Quake3e/releases/tag/latest'),
         (key: 'openarena', client: null, expectedUrl: 'https://sourceforge.net/projects/oarena/files/'),
         (key: 'wolfenstein_et', client: null, expectedUrl: 'https://www.etlegacy.com/download'),
         (key: 'openttd', client: null, expectedUrl: 'https://www.openttd.org/downloads/openttd-releases/latest'),
@@ -395,12 +395,12 @@ void main() {
       });
     }
 
-    testWidgets('Windows Xash3D install dialog shows manual GitHub release links and no Valve HLDS depot item', (t) async {
+    testWidgets('Windows Xash3D install dialog shows rolling GitHub release links and no Valve HLDS depot item', (t) async {
       final ctx = await _host(t, 're');
       final lib = library();
       final d = lib.catalog.byKey('halflife_xash3d')!;
       final clients = lib.clientsOf('halflife_xash3d');
-      final plan = InstallPlan(d, clients);
+      final plan = InstallPlan(d, clients, hasSevenZip: () => true);
       final opened = <String>[];
 
       final dialog = showOfficialInstall(
@@ -412,11 +412,11 @@ void main() {
       );
       await t.pumpAndSettle();
 
-      expect(plan.extras.map((e) => e.name).toList(), ['Xash3D 64-bit game libraries (GitHub releases)', 'Half-Life on Steam']);
+      expect(plan.extras.map((e) => e.name).toList(), ['Xash3D 64-bit game libraries', 'Half-Life on Steam']);
       expect(find.text('Valve HLDS (AppID 90)'), findsNothing);
       expect(find.text('HLSDK Portable (64-bit)'), findsNothing);
-      expect(find.text('github.com/FWGS/xash3d-fwgs/releases'), findsOneWidget);
-      expect(plan.manifest.info, 'Manual download from GitHub releases (rolling build)');
+      expect(find.text('github.com/FWGS/xash3d-fwgs/releases/tag/continuous'), findsOneWidget);
+      expect(plan.manifest.info, 'Rolling continuous build from GitHub releases');
       expect(plan.manifest.notes, isNotEmpty);
 
       await t.tap(find.byKey(const ValueKey<String>('dialog-button:Cancel')));
@@ -424,7 +424,7 @@ void main() {
       expect(await dialog, isNull);
     });
 
-    testWidgets('Linux Xash3D install dialog shows manual GitHub release links and no Valve HLDS depot item', (t) async {
+    testWidgets('Linux Xash3D install dialog shows rolling GitHub release links and no Valve HLDS depot item', (t) async {
       final ctx = await _host(t, 're');
       final yml = File('../data/gamedownloader/valve_hl.yml').readAsStringSync();
       final clients = parseManifests(yml, 'valve_hl.yml', 'linux');
@@ -442,11 +442,11 @@ void main() {
 
       expect(
         plan.extras.map((e) => e.name).toList(),
-        ['Xash3D 64-bit game libraries (GitHub releases)', 'Half-Life on Steam'],
+        ['Xash3D 64-bit game libraries', 'Half-Life on Steam'],
       );
       expect(find.text('Valve HLDS (AppID 90)'), findsNothing);
-      expect(find.text('Xash3D 64-bit game libraries (GitHub releases)'), findsOneWidget);
-      expect(find.text('github.com/FWGS/xash3d-fwgs/releases'), findsOneWidget);
+      expect(find.text('Xash3D 64-bit game libraries'), findsOneWidget);
+      expect(find.text('github.com/FWGS/xash3d-fwgs/releases/tag/continuous'), findsOneWidget);
 
       await t.tap(find.byKey(const ValueKey<String>('dialog-button:Cancel')));
       await t.pumpAndSettle();

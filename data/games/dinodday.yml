@@ -11,3 +11,12 @@ games:
     join:
       args: +connect <ADDRPORT>
     folders: dinodday
+    modes:
+      dm: Deathmatch
+      tdm: Team Deathmatch
+      cp: Control Points
+      koth: King of the Hill
+      obj: Objective
+      fortress: Fortress
+      escort: Escort
+      ctf: Capture the Flag

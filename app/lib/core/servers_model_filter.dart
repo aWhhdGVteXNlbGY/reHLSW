@@ -10,7 +10,7 @@ mixin _ServersModelFilter on _ServersModelBase {
     final wd = _wardogsPathOf(game);
     final l4d2Official = l4d2OfficialFilterAvailable && fL4d2Official;
     final inet = l4d2Official ? _l4d2ClusterSource() : null;
-    inet?._ensureStats();
+    inet?._ensureStats(catalog: catalog, templates: _joinTemplates);
     return ServerFilter()
       ..game = tab == ServersTab.internet ? '' : real
       ..mod = wd != null ? '' : rawMod
@@ -612,7 +612,7 @@ mixin _ServersModelFilter on _ServersModelBase {
       _fakeMatchesCache = 0;
       return _counts = (v, 0);
     }
-    g._ensureStats();
+    g._ensureStats(catalog: catalog, templates: _joinTemplates);
     if (g._fakeCountCache == 0) {
       _fakeMatchRows = Set<ListRow>.identity();
       _fakeMatchesCache = 0;
@@ -865,23 +865,60 @@ mixin _ServersModelFilter on _ServersModelBase {
         dead == null &&
         fake == null;
     final narrows = onlyText && !_viewDirty && !_orderDirty && _touchedRows.isEmpty && _narrows(fName, name ?? fName) && _narrows(fMap, map ?? fMap);
-    fName = name ?? fName;
-    fMap = map ?? fMap;
-    fVersion = version ?? fVersion;
-    fMode = mode ?? fMode;
-    fGeoRegion = geoRegion != null ? _normalizeGeoRegion(geoRegion) : fGeoRegion;
-    fGeoCountry = geoCountry != null ? geoCountry.trim() : fGeoCountry;
-    fLatency = latency ?? fLatency;
-    fNotFull = notFull ?? fNotFull;
-    fHasPlayers = hasPlayers ?? fHasPlayers;
-    fNoPassword = noPassword ?? fNoPassword;
-    fNoBots = noBots ?? fNoBots;
-    fWdLimitedGear = wdLimitedGear ?? fWdLimitedGear;
-    fWdInfantryOnly = wdInfantryOnly ?? fWdInfantryOnly;
-    fWdHardcore = wdHardcore ?? fWdHardcore;
-    fL4d2Official = l4d2Official ?? fL4d2Official;
-    hideDead = dead ?? hideDead;
-    hideFake = fake ?? hideFake;
+    final nextName = name ?? fName;
+    final nextMap = map ?? fMap;
+    final nextVersion = version ?? fVersion;
+    final nextMode = mode ?? fMode;
+    final nextGeoRegion = geoRegion != null ? _normalizeGeoRegion(geoRegion) : fGeoRegion;
+    final nextGeoCountry = geoCountry != null ? geoCountry.trim() : fGeoCountry;
+    final nextLatency = latency ?? fLatency;
+    final nextNotFull = notFull ?? fNotFull;
+    final nextHasPlayers = hasPlayers ?? fHasPlayers;
+    final nextNoPassword = noPassword ?? fNoPassword;
+    final nextNoBots = noBots ?? fNoBots;
+    final nextWdLimitedGear = wdLimitedGear ?? fWdLimitedGear;
+    final nextWdInfantryOnly = wdInfantryOnly ?? fWdInfantryOnly;
+    final nextWdHardcore = wdHardcore ?? fWdHardcore;
+    final nextL4d2Official = l4d2Official ?? fL4d2Official;
+    final nextHideDead = dead ?? hideDead;
+    final nextHideFake = fake ?? hideFake;
+    final geoChanged = nextGeoRegion != fGeoRegion || nextGeoCountry != fGeoCountry;
+    final anyChanged = nextName != fName ||
+        nextMap != fMap ||
+        nextVersion != fVersion ||
+        nextMode != fMode ||
+        geoChanged ||
+        nextLatency != fLatency ||
+        nextNotFull != fNotFull ||
+        nextHasPlayers != fHasPlayers ||
+        nextNoPassword != fNoPassword ||
+        nextNoBots != fNoBots ||
+        nextWdLimitedGear != fWdLimitedGear ||
+        nextWdInfantryOnly != fWdInfantryOnly ||
+        nextWdHardcore != fWdHardcore ||
+        nextL4d2Official != fL4d2Official ||
+        nextHideDead != hideDead ||
+        nextHideFake != hideFake;
+    fName = nextName;
+    fMap = nextMap;
+    fVersion = nextVersion;
+    fMode = nextMode;
+    fGeoRegion = nextGeoRegion;
+    fGeoCountry = nextGeoCountry;
+    fLatency = nextLatency;
+    fNotFull = nextNotFull;
+    fHasPlayers = nextHasPlayers;
+    fNoPassword = nextNoPassword;
+    fNoBots = nextNoBots;
+    fWdLimitedGear = nextWdLimitedGear;
+    fWdInfantryOnly = nextWdInfantryOnly;
+    fWdHardcore = nextWdHardcore;
+    fL4d2Official = nextL4d2Official;
+    hideDead = nextHideDead;
+    hideFake = nextHideFake;
+    if (anyChanged) {
+      scrollResetGen++;
+    }
     _saveFilters();
     if (version != null) {
       _versions = null;
@@ -897,6 +934,9 @@ mixin _ServersModelFilter on _ServersModelBase {
     _changed(rows: false, narrow: narrows);
     if ((_multi[tab]?.length ?? 0) > 1) {
       _pruneMulti();
+    }
+    if (geoChanged) {
+      _triggerGeoFilterViewportRefresh();
     }
     if (DebugLog.enabled && sw != null) {
       final vRows = _view.length;
@@ -929,6 +969,82 @@ mixin _ServersModelFilter on _ServersModelBase {
 
   /// Filters that hide servers of the chosen game are set (05 L2a: Change filters gold).
   bool get filtersNarrowing => filter.narrowing;
+
+  static String _shortGeoRegionLabel(String label) {
+    final trimmed = label.trim();
+    if (trimmed.isEmpty) return '';
+    if (euSubRegionKeyOf(trimmed).isNotEmpty) {
+      return trimmed;
+    }
+    return switch (geoRegionKeyOf(trimmed)) {
+      'eu' => 'EU',
+      'north_america' => 'NA',
+      'south_america' => 'SA',
+      'asia' => 'AS',
+      'oceania' => 'OC',
+      'middle_east' => 'ME',
+      'africa' => 'AF',
+      _ => trimmed,
+    };
+  }
+
+  static String _shortGeoCountryLabel(String country) {
+    final want = country.trim().toLowerCase();
+    if (want.isEmpty) return '';
+    if (want.length == 2 && isoCountryTable.containsKey(want.toUpperCase())) {
+      return want.toUpperCase();
+    }
+    for (final entry in isoCountryTable.entries) {
+      if (entry.value.$1.toLowerCase() == want) {
+        return entry.key;
+      }
+    }
+    return '1';
+  }
+
+  /// Number of active user narrowing filters (excluding default `hideFake`).
+  int get activeFilterCount {
+    var n = 0;
+    if (fName.trim().isNotEmpty) n++;
+    if (!(quickAdd && classicBar) && fMap.trim().isNotEmpty) n++;
+    if (fVersion.isNotEmpty) n++;
+    if (fMode.isNotEmpty) n++;
+    if (geoRegionFilterAvailable && (geoCountryFilterActive ? fGeoCountry.isNotEmpty : fGeoRegion.isNotEmpty)) n++;
+    if (!isWardogsGame && hostHasQueries && fLatency > 0) n++;
+    if (fNotFull) n++;
+    if (fHasPlayers) n++;
+    if (fNoPassword) n++;
+    if (hideDead) n++;
+    if (!isWardogsGame && !l4d2OfficialFilterAvailable && fNoBots) n++;
+    if (l4d2OfficialFilterAvailable && fL4d2Official) n++;
+    if (isWardogsGame && fWdLimitedGear) n++;
+    if (isWardogsGame && fWdInfantryOnly) n++;
+    if (isWardogsGame && fWdHardcore) n++;
+    return n;
+  }
+
+  /// Compact active-filter label (`EU`, `NA`, `2`, etc.) or empty when no narrowing filters are active.
+  String get activeFilterIndicator {
+    final count = activeFilterCount;
+    if (count == 0) {
+      return '';
+    }
+    final geoActive =
+        geoRegionFilterAvailable && (geoCountryFilterActive ? fGeoCountry.isNotEmpty : fGeoRegion.isNotEmpty);
+    if (count == 1 && geoActive) {
+      if (geoCountryFilterActive) {
+        return _shortGeoCountryLabel(fGeoCountry);
+      }
+      return isWardogsGame ? selectedGeoRegion : _shortGeoRegionLabel(selectedGeoRegion);
+    }
+    return '$count';
+  }
+
+  /// Parenthesized suffix for `Filters` / `Change filters` headers (` (EU)`, ` (2)`), or empty when none are active.
+  String get activeFilterSuffix {
+    final ind = activeFilterIndicator;
+    return ind.isEmpty ? '' : ' ($ind)';
+  }
 
   /// The filters stand as [resetFilters] leaves them: Reset has nothing to do and is off (05 L2b). Hide fake servers
   /// counts on Internet only, the one tab that shows it (05 L2d, 04 F11); Scan only installed games counts on non-Internet tabs.

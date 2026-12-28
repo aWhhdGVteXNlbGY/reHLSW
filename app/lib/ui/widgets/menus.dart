@@ -336,6 +336,7 @@ VoidCallback showMenuAt(
     onSide: onSide,
     drop: drop,
     hostFocus: hostFocus,
+    anchorRect: anchorRect,
     openerToken: openerToken,
   );
 }
@@ -353,12 +354,16 @@ VoidCallback _showMenuInOverlay(
   void Function(int dir)? onSide,
   required bool drop,
   FocusNode? hostFocus,
+  Rect? anchorRect,
   Object? openerToken,
 }) {
   final overlay = popupOverlayOf(context);
   // Callers give window positions; convert into the popup overlay's coordinate space.
   final ob = overlay.context.findRenderObject() as RenderBox?;
   final local = ob == null || !ob.hasSize ? at : ob.globalToLocal(at);
+  final localAnchor = anchorRect == null || ob == null || !ob.hasSize
+      ? anchorRect
+      : Rect.fromPoints(ob.globalToLocal(anchorRect.topLeft), ob.globalToLocal(anchorRect.bottomRight));
   late OverlayEntry e;
   late final OpenPopupHandle handle;
   var closed = false;
@@ -397,6 +402,7 @@ VoidCallback _showMenuInOverlay(
       onSide: onSide,
       drop: drop,
       hostFocus: hostFocus,
+      anchorRect: localAnchor,
     ),
   );
   handle = OpenPopups.addHandle(View.maybeOf(context)?.viewId ?? 0, close, openerToken: openerToken);
@@ -572,6 +578,7 @@ class _MenuLayer extends StatefulWidget {
     this.onSide,
     this.drop = false,
     this.hostFocus,
+    this.anchorRect,
     this.native = false,
     this.nativeOwnerViewId = 0,
     this.nativeMargins = EdgeInsets.zero,
@@ -608,6 +615,7 @@ class _MenuLayer extends StatefulWidget {
   final RehlswTheme? theme;
   final Offset at;
   final bool above;
+  final Rect? anchorRect;
   final List<MenuEntry> entries;
   final double minWidth;
   final double? maxHeight;
@@ -1346,7 +1354,7 @@ class _MenuLayerState extends State<_MenuLayer> {
                     ),
                   ),
                   CustomSingleChildLayout(
-                    delegate: _MenuPlace(widget.at, widget.above, maxWidth: capW, maxHeight: capH),
+                    delegate: _MenuPlace(widget.at, widget.above, maxWidth: capW, maxHeight: capH, anchorRect: widget.anchorRect),
                     child: KeyedSubtree(key: _mainKey, child: RepaintBoundary(key: const ValueKey<String>('menu-panel'), child: panel)),
                   ),
                   if (_open != null && _openRect != null)
@@ -1625,7 +1633,7 @@ class _MenuLayerState extends State<_MenuLayer> {
                   Label(e.shortcut!, style: t.secondary, color: e.enabled ? (hot ? c.onSelection : c.textMuted) : c.textDisabled),
                   SizedBox(width: m.px(2)),
                 ],
-                if (e.submenu != null) ...<Widget>[SizedBox(width: m.px(16)), PText('›', style: t.body.copyWith(color: hot ? c.onSelection : c.textSecondary))],
+                if (e.submenu != null) ...<Widget>[SizedBox(width: m.px(16)), PText('\u203A', style: t.body.copyWith(color: hot ? c.onSelection : c.textSecondary))],
               ],
             ),
           );
@@ -1728,7 +1736,7 @@ class _MenuLayerState extends State<_MenuLayer> {
 }
 
 class _MenuPlace extends SingleChildLayoutDelegate {
-  _MenuPlace(this.at, this.above, {this.flipX, this.maxWidth, this.maxHeight});
+  _MenuPlace(this.at, this.above, {this.flipX, this.maxWidth, this.maxHeight, this.anchorRect});
 
   final Offset at;
   final bool above;
@@ -1737,6 +1745,7 @@ class _MenuPlace extends SingleChildLayoutDelegate {
   final double? flipX;
   final double? maxWidth;
   final double? maxHeight;
+  final Rect? anchorRect;
 
   @override
   BoxConstraints getConstraintsForChild(BoxConstraints c) {
@@ -1753,8 +1762,22 @@ class _MenuPlace extends SingleChildLayoutDelegate {
       x = flipX != null ? flipX! - child.width : size.width - child.width;
     }
     var y = above ? at.dy - child.height : at.dy;
-    if (y + child.height > size.height) {
-      y = size.height - child.height;
+    if (above && y < 0) {
+      final below = anchorRect != null ? anchorRect!.bottom + 2 : at.dy;
+      if (below + child.height <= size.height || (size.height - below) > at.dy) {
+        y = below;
+      }
+    } else if (!above && y + child.height > size.height) {
+      if (anchorRect != null) {
+        final aboveY = anchorRect!.top - 2 - child.height;
+        if (aboveY >= 0 || anchorRect!.top > (size.height - anchorRect!.bottom)) {
+          y = aboveY;
+        } else {
+          y = size.height - child.height;
+        }
+      } else {
+        y = size.height - child.height;
+      }
     }
     return Offset(
       x.clamp(0.0, math.max(0.0, size.width - child.width)).toDouble(),
@@ -1764,7 +1787,7 @@ class _MenuPlace extends SingleChildLayoutDelegate {
 
   @override
   bool shouldRelayout(_MenuPlace old) =>
-      old.at != at || old.above != above || old.flipX != flipX || old.maxWidth != maxWidth || old.maxHeight != maxHeight;
+      old.at != at || old.above != above || old.flipX != flipX || old.maxWidth != maxWidth || old.maxHeight != maxHeight || old.anchorRect != anchorRect;
 }
 
 /// Shows [message] in a tooltip after the pointer rests on [child] for 500 ms; null shows nothing.

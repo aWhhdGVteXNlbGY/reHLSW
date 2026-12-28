@@ -6,7 +6,7 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:rehlsw_core/rehlsw_core.dart'
-    show DebugLog, Q3Text, ServerRecord, TextSafe, detailMapName, formatWonBaseVersion, l4d2MapInfo, rehldsWonTooltip, rowDim;
+    show DebugLog, Q3Text, ServerRecord, TextSafe, detailMapName, formatWonBaseVersion, l4d1MapInfo, l4d2MapInfo, rehldsWonTooltip, rowDim;
 
 import '../../core/geo_service.dart';
 import '../../core/host_caps.dart';
@@ -40,7 +40,7 @@ const List<ColumnSpec> serverColumns = <ColumnSpec>[
   ColumnSpec('Servers', 'Servers', 236, 'servers'),
   ColumnSpec('Game', 'Game', 100, 'game'),
   ColumnSpec('Mode', 'Mode', 56, 'mode'),
-  ColumnSpec('Players', 'Players', 128, 'players'),
+  ColumnSpec('Players', 'Players', 154, 'players'),
   ColumnSpec('Map', 'Map', 104, 'map'),
   ColumnSpec('Latency', 'Latency', 70, 'latency'),
   ColumnSpec('Country', 'Country', 118, 'country'),
@@ -264,7 +264,9 @@ const String playersTip = 'Bright: humans, dim: bots';
 
 /// View state of the list: first row, rows that fit, column widths while dragging.
 class ServerListController extends ChangeNotifier {
-  ServerListController(this.model, this.ui) {
+  ServerListController(this.model, this.ui)
+      : _seenScrollResetGen = model.scrollResetGen,
+        _lastTabGame = (model.tab, model.game) {
     last = this;
   }
 
@@ -495,7 +497,6 @@ class ServerListController extends ChangeNotifier {
     var mapW = _fitWide['Map'] ?? 0.0;
     var playersW = _fitWide['Players'] ?? 0.0;
     final playersCap = (196.0 * scale).roundToDouble();
-    final hasQueue = model.visibleHasQueue;
 
     final resolved = PixelFont.resolve(style);
     double measure(String s) {
@@ -521,7 +522,7 @@ class ServerListController extends ChangeNotifier {
         verW < verCap ||
         (needGame && gameW < gameCap) ||
         (needMap && mapW < mapCap) ||
-        (hasQueue && playersW < playersCap)) {
+        playersW < playersCap) {
       final limit = math.min(rows.length, 5000);
       for (var i = 0; i < limit; i++) {
         final r = rows[i];
@@ -554,7 +555,7 @@ class ServerListController extends ChangeNotifier {
             mapW = w;
           }
         }
-        if (hasQueue && rec.queue > 0 && playersW < playersCap) {
+        if ((rec.queue > 0 || rec.bots > 0) && playersW < playersCap) {
           // the room beside the text: the capacity bar, in a classic look the cell's edges only
           final w = measure(r.row.playersWithQueue) + (classic ? 10.0 : (56.0 * scale).roundToDouble());
           if (w > playersW) {
@@ -565,7 +566,7 @@ class ServerListController extends ChangeNotifier {
             verW >= verCap &&
             (!needGame || gameW >= gameCap) &&
             (!needMap || mapW >= mapCap) &&
-            (!hasQueue || playersW >= playersCap)) {
+            playersW >= playersCap) {
           break;
         }
       }
@@ -618,7 +619,7 @@ class ServerListController extends ChangeNotifier {
     'Servers': 236,
     'Game': 100,
     'Mode': 56,
-    'Players': 128,
+    'Players': 154,
     'Map': 104,
     'Latency': 70,
     'Version': 54,
@@ -1017,6 +1018,8 @@ class ServerListController extends ChangeNotifier {
   List<ListRow>? _lastView;
   ListRow? _anchor;
   int _anchorOffset = 0;
+  int _seenScrollResetGen;
+  (ServersTab, String) _lastTabGame;
 
   /// The order the last view had (tab, column, direction): another one on the same tab is a sort by the user.
   (ServersTab, String, bool)? _lastSort;
@@ -1026,6 +1029,46 @@ class ServerListController extends ChangeNotifier {
   void reanchor() {
     final v = rows;
     final sort = (model.tab, model.sortColumn, model.sortAsc);
+    final tabGame = (model.tab, model.game);
+    final resetGen = model.scrollResetGen;
+    if (resetGen != _seenScrollResetGen) {
+      final gameChanged = tabGame != _lastTabGame;
+      _seenScrollResetGen = resetGen;
+      _lastTabGame = tabGame;
+      _lastView = v;
+      _lastSort = sort;
+      if (!gameChanged) {
+        final sel = model.selected;
+        final a = _anchor;
+        final selIdx = sel == null ? -1 : v.indexOf(sel);
+        if (selIdx >= 0) {
+          firstRow = identical(a, sel) ? math.max(0, selIdx - _anchorOffset) : _firstRowFor(selIdx);
+          return;
+        }
+        if (a != null) {
+          final aIdx = v.indexOf(a);
+          if (aIdx >= 0) {
+            firstRow = math.max(0, aIdx - _anchorOffset);
+            return;
+          }
+        }
+      }
+      firstRow = 0;
+      _anchor = null;
+      _anchorOffset = 0;
+      model.setScroll(0);
+      model.setViewport(0, visibleRows);
+      return;
+    }
+    if (tabGame.$1 != _lastTabGame.$1) {
+      _lastTabGame = tabGame;
+      _lastView = v;
+      _lastSort = sort;
+      _anchor = null;
+      _anchorOffset = 0;
+      return;
+    }
+    _lastTabGame = tabGame;
     final old = _lastSort;
     final sorted = old != null && old.$1 == sort.$1 && old != sort;
     _lastSort = sort;
@@ -2386,8 +2429,15 @@ class _RowsState extends State<_Rows> {
                                   showAddons: showAddons,
                                   showLimits: showLimits,
                                 ),
-                              // while the search runs, "..." under the last row, starting where the names do
-                              if (ctl.model.scanning && rows.isNotEmpty && ctl.firstRow + count >= rows.length)
+                              // while servers are actively being probed, "..." under the last row, starting where the names do
+                              if (ctl.model.scanning &&
+                                  rows.isNotEmpty &&
+                                  ctl.firstRow + count >= rows.length &&
+                                  (ctl.model.tab != ServersTab.internet ||
+                                      ctl.model.internetList == null ||
+                                      ctl.model.internetList!.listed == 0 ||
+                                      ctl.model.internetList!.asked < ctl.model.internetList!.listed ||
+                                      rows.any((r) => r.pending)))
                                 SizedBox(
                                   key: const ValueKey<String>('rows:busy'),
                                   width: math.max(0.0, box.maxWidth - lane),
@@ -2628,7 +2678,7 @@ class _ServerRow extends StatelessWidget {
         children: <Widget>[
           Positioned(
             left: 0,
-            width: math.max(0, pw - lx(50)),
+            width: math.max(0, pw - (f.max > 0 ? lx(50) : lx(5))),
             top: 0,
             bottom: 0,
             child: Align(
@@ -2649,6 +2699,12 @@ class _ServerRow extends StatelessWidget {
               message: () {
                 if (e.row.isL4d2Row) {
                   final info = l4d2MapInfo(f.map);
+                  if (info != null) {
+                    return '${info.label} - ${info.chapterTitle} (${f.map})';
+                  }
+                }
+                if (e.row.isL4d1Row) {
+                  final info = l4d1MapInfo(f.map);
                   if (info != null) {
                     return '${info.label} - ${info.chapterTitle} (${f.map})';
                   }
@@ -3105,7 +3161,7 @@ String listModeFor(ServerRecord f) {
 }
 
 Widget _versionCell(ListRow e, ServerRecord f, Widget Function(String) left) {
-  final text = e.pending || !e.online ? '' : listVersionFor(f);
+  final text = e.pending ? '' : listVersionFor(f);
   final child = left(text);
   final rw = f.rehldsWon;
   if (text.isEmpty || rw == null || rw.isEmpty) {

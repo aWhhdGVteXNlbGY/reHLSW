@@ -5,6 +5,7 @@ import 'dart:typed_data';
 
 import 'package:rehlsw_core/io.dart';
 import 'package:rehlsw_core/rehlsw_core.dart';
+import 'package:rehlsw_core/src/query/q3.dart' show q3ModeFor;
 import 'package:rehlsw_core/testing.dart';
 import 'package:test/test.dart';
 
@@ -130,5 +131,130 @@ void main() {
     final live = await clock.run(() => Queries(env).live(cod4, '198.51.100.42', 28960));
     expect(live.info?.name, 'CoD4X Downgradeserver');
     expect(live.info?.pingMs, 30);
+    expect(live.playersReceived, isFalse);
+    expect(live.infoOnlyFallback, isTrue);
+  });
+
+  test('Q3 strips color codes from mapname, returns empty mode on missing gametype, and computes unified bot counts', () {
+    final q3 = cat.byKey('quake3')!;
+    final warfork = cat.byKey('warfork')!;
+    final et = cat.byKey('wolfenstein_et')!;
+    final fam = Families().of(q3)!;
+
+    expect(q3ModeFor(q3, const {}), '');
+    expect(q3ModeFor(q3, const {'gametype': '0'}), isNotEmpty);
+
+    // 1) mapname color codes stripped in statusResponse and infoResponse, plus g_humanplayers in both.
+    final coloredStatus = Uint8List.fromList([
+      ...ff4,
+      ...latin1.encode(
+        'statusResponse\n\\sv_hostname\\^1Red^7 Arena\\mapname\\^2q3dm17^7 \\sv_maxclients\\16\\g_humanplayers\\1\\protocol\\68\n'
+        '10 35 "Human"\n5 0 "BotA"\n3 0 "BotB"\n',
+      ),
+    ]);
+    final recStatus = fam.parse(q3, coloredStatus, const Endpoint('198.51.100.50', 27960), 25)!;
+    expect(recStatus.map, 'q3dm17');
+    expect(recStatus.mode, '');
+    expect(recStatus.players, 3);
+    expect(recStatus.bots, 2);
+    expect(recStatus.botsByServer, isTrue);
+
+    final coloredInfo = Uint8List.fromList([
+      ...ff4,
+      ...latin1.encode(
+        'infoResponse\n\\hostname\\^3Info^7 Arena\\mapname\\^4q3dm6\\clients\\6\\sv_maxclients\\16\\g_humanplayers\\2\\protocol\\68',
+      ),
+    ]);
+    final recInfo = fam.parse(q3, coloredInfo, const Endpoint('198.51.100.50', 27960), 25)!;
+    expect(recInfo.map, 'q3dm6');
+    expect(recInfo.bots, 4);
+    expect(recInfo.botsByServer, isTrue);
+
+    // 2) omnibot_playing > 0 counts bots; omnibot_playing = -1 is ignored.
+    final etBots = Uint8List.fromList([
+      ...ff4,
+      ...latin1.encode(
+        'statusResponse\n\\sv_hostname\\ET Omni\\mapname\\oasis\\sv_maxclients\\24\\omnibot_playing\\5\\protocol\\84\n'
+        '1 0 "B1"\n1 0 "B2"\n1 0 "B3"\n1 0 "B4"\n1 0 "B5"\n10 40 "H1"\n',
+      ),
+    ]);
+    final recEt = fam.parse(et, etBots, const Endpoint('198.51.100.51', 27960), 20)!;
+    expect(recEt.bots, 5);
+    expect(recEt.botsByServer, isTrue);
+
+    final etNeg = Uint8List.fromList([
+      ...ff4,
+      ...latin1.encode(
+        'statusResponse\n\\sv_hostname\\ET NoOmni\\mapname\\oasis\\sv_maxclients\\24\\omnibot_playing\\-1\\protocol\\84\n'
+        '10 40 "H1"\n',
+      ),
+    ]);
+    final recEtNeg = fam.parse(et, etNeg, const Endpoint('198.51.100.51', 27960), 20)!;
+    expect(recEtNeg.bots, 0);
+
+    // 3) Warfork/Warsow excludes score == -9999 (Spectator/TV) from ping0Bots heuristic.
+    final wfTv = Uint8List.fromList([
+      ...ff4,
+      ...latin1.encode(
+        'statusResponse\n\\sv_hostname\\WF TV\\mapname\\wfdm2\\sv_maxclients\\16\\protocol\\26\n'
+        '-9999 0 "WarforkTV"\n',
+      ),
+    ]);
+    final recWf = fam.parse(warfork, wfTv, const Endpoint('198.51.100.52', 44400), 30)!;
+    expect(recWf.players, 1);
+    expect(recWf.bots, 0, reason: 'score == -9999 spectator/TV is excluded from ping0Bots');
+  });
+
+  test('ServerTracker preserves Q3 players/rules on infoOnlyFallback, uses adaptive backoff, and reuses one UDP socket', () async {
+    final clock = FakeClock();
+    final net = FakeNetwork(clock, replyDelayMs: 15);
+    final q3 = cat.byKey('quake3')!;
+    final statusReply = [
+      ...ff4,
+      ...latin1.encode(
+        'statusResponse\n\\sv_hostname\\Q3 Track\\mapname\\q3dm17\\sv_maxclients\\16\\g_humanplayers\\1\\version\\Q3 1.32e\\protocol\\68\n'
+        '20 30 "Alice"\n5 0 "Bot1"\n',
+      ),
+    ];
+    final infoReply = [
+      ...ff4,
+      ...latin1.encode(
+        'infoResponse\n\\hostname\\Q3 Track\\mapname\\q3dm17\\clients\\2\\sv_maxclients\\16\\protocol\\68',
+      ),
+    ];
+    // Tick 1 gets statusResponse; Tick 2 gets silence on getstatus (triggers getinfo fallback).
+    net.udpServer('198.51.100.60', 27960)
+      ..onTurns([...ff4, ...latin1.encode('getstatus')], [statusReply, const [], const []])
+      ..onPrefix([...ff4, ...latin1.encode('getinfo')], [infoReply]);
+
+    final env = QueryEnv(catalog: cat, net: net, clock: clock);
+    final seen = <(int at, LiveResult res)>[];
+    final tracker = ServerTracker(
+      Queries(env),
+      q3,
+      '198.51.100.60',
+      27960,
+      onAnswer: (res, _) => seen.add((clock.nowMs(), res)),
+    );
+    await clock.run(() async {
+      await tracker.start();
+      await clock.delay(7500);
+      tracker.stop();
+    });
+
+    expect(seen.length, greaterThanOrEqualTo(2));
+    // Tick 1: full statusResponse.
+    expect(seen[0].$2.players.length, 2);
+    expect(seen[0].$2.rule('sv_hostname'), 'Q3 Track');
+    expect(seen[0].$2.info?.bots, 1);
+    // Tick 2: infoOnlyFallback preserves previous players, rules, version, and bots.
+    expect(seen[1].$2.infoOnlyFallback, isTrue);
+    expect(seen[1].$2.players.length, 2);
+    expect(seen[1].$2.rule('sv_hostname'), 'Q3 Track');
+    expect(seen[1].$2.info?.bots, 1);
+    // If tick 3 arrived, adaptive backoff delayed it by >= 4000 ms after tick 2.
+    if (seen.length >= 3) {
+      expect(seen[2].$1 - seen[1].$1, greaterThanOrEqualTo(4000));
+    }
   });
 }

@@ -259,10 +259,10 @@ void main() {
           expect(need.secondUrl, startsWith('https://'), reason: '$os $steamKey');
         }
 
-        // jediacademy lists OpenJK and TaystJK as manual GitHub release links (rolling repos).
+        // jediacademy lists OpenJK and TaystJK as rolling GitHub release clients.
         final jaClients = clientsFor(manifests, 'jediacademy').where((m) => m.steamApp == 0).toList();
         expect(jaClients.map((c) => c.name).toList(), <String>['OpenJK', 'TaystJK'], reason: '$os jediacademy clients');
-        expect(jaClients.every((c) => !c.available && c.openFolder && c.client!.manual), isTrue, reason: '$os jediacademy flags');
+        expect(jaClients.every((c) => !c.available && c.openFolder && !c.client!.manual && c.client!.rolling), isTrue, reason: '$os jediacademy flags');
 
         // quake3 offers Install client... on both Windows and Linux with pinned ioquake3, Quake3e, CNQ3.
         final q3Def = catalog.byKey('quake3')!;

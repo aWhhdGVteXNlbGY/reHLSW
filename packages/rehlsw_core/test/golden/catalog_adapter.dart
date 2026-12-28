@@ -319,6 +319,15 @@ class CatalogAdapter extends AreaAdapter {
         if (g['Key'] == 'xonotic') g['Modes'] = cat.byKey('xonotic')!.modes;
         // data fix (02 rule 35b, public servers): the Soldier of Fortune II modes
         if (g['Key'] == 'soldierfortune2') g['Modes'] = cat.byKey('soldierfortune2')!.modes;
+        // data fix: modes added for Q3-family and Dino D-Day; Halo display title and keywords
+        if (const {'jediknight2', 'jediacademy', 'padman', 'eliteforce2', 'warfork', 'dinodday'}.contains(g['Key'])) {
+          g['Modes'] = cat.byKey(g['Key']! as String)!.modes;
+        }
+        if (g['Key'] == 'halo') {
+          final h = cat.byKey('halo')!;
+          g['Name'] = h.name;
+          g['Titles'] = h.titles;
+        }
         // data fix (03 rules 27a to 27f): list sources of old games after GameSpy
         if (newSources.containsKey(g['Key'])) {
           final s = cat.byKey(g['Key']! as String)!.toJson();

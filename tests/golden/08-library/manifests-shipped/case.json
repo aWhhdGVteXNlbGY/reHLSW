@@ -138,7 +138,7 @@
             "connect": "",
             "servers": true,
             "steamApp": 0,
-            "client": "",
+            "client": "github:FWGS/xash3d-fwgs/xash3d-fwgs-win32-amd64.7z@continuous",
             "extras": 2
           }
         ],
@@ -153,7 +153,7 @@
             "connect": "",
             "servers": true,
             "steamApp": 0,
-            "client": "",
+            "client": "github:FWGS/xash3d-fwgs/xash3d-fwgs-linux-amd64.tar.gz@continuous",
             "extras": 2
           }
         ]
@@ -432,7 +432,7 @@
             "connect": "+connect <ADDRPORT>",
             "servers": true,
             "steamApp": 0,
-            "client": "",
+            "client": "github:JACoders/OpenJK/OpenJK-windows-x86_64.zip@latest",
             "extras": 2
           },
           {
@@ -445,7 +445,7 @@
             "connect": "+connect <ADDRPORT>",
             "servers": true,
             "steamApp": 0,
-            "client": "",
+            "client": "github:taysta/TaystJK/TaystJK-windows-x86_64.zip@latest-build",
             "extras": 2
           }
         ],
@@ -460,7 +460,7 @@
             "connect": "+connect <ADDRPORT>",
             "servers": true,
             "steamApp": 0,
-            "client": "",
+            "client": "github:JACoders/OpenJK/OpenJK-linux-x86_64.tar.gz@latest",
             "extras": 2
           },
           {
@@ -473,7 +473,7 @@
             "connect": "+connect <ADDRPORT>",
             "servers": true,
             "steamApp": 0,
-            "client": "",
+            "client": "github:taysta/TaystJK/TaystJK-linux-x86_64.tar.gz@latest-build",
             "extras": 2
           }
         ]
@@ -1137,7 +1137,7 @@
             "connect": "+connect <ADDRPORT>",
             "servers": true,
             "steamApp": 0,
-            "client": "",
+            "client": "github:q2pro/q2pro/q2pro-client_win64_x64.zip@nightly",
             "extras": 3
           },
           {
@@ -1150,7 +1150,7 @@
             "connect": "+connect <ADDRPORT>",
             "servers": true,
             "steamApp": 0,
-            "client": "",
+            "client": "github:res2k/q2repro/q2repro-rerelease-client_win64_x64.zip@nightly",
             "extras": 2
           },
           {
@@ -1200,11 +1200,11 @@
               "quake2"
             ],
             "supported": true,
-            "exe": "",
+            "exe": "q2pro64.exe",
             "connect": "+connect <ADDRPORT>",
             "servers": true,
             "steamApp": 0,
-            "client": "",
+            "client": "github:q2pro/q2pro/q2pro-client_win64_x64.zip@nightly",
             "extras": 3
           },
           {
@@ -1213,11 +1213,11 @@
               "quake2"
             ],
             "supported": true,
-            "exe": "",
+            "exe": "q2repro.exe",
             "connect": "+connect <ADDRPORT>",
             "servers": true,
             "steamApp": 0,
-            "client": "",
+            "client": "github:res2k/q2repro/q2repro-rerelease-client_win64_x64.zip@nightly",
             "extras": 2
           },
           {
@@ -1275,7 +1275,7 @@
             "connect": "",
             "servers": false,
             "steamApp": 0,
-            "client": "github:ec-/Quake3e/quake3e-windows-x86_64.zip@2026-10-14#33cc1017bf48de2b1256f74e063387e6e3b8507de309622a0e082c5b9b58279b",
+            "client": "github:ec-/Quake3e/quake3e-windows-mingw-x86_64.zip@latest",
             "extras": 4
           },
           {
@@ -1301,7 +1301,7 @@
             "connect": "",
             "servers": false,
             "steamApp": 0,
-            "client": "",
+            "client": "github:Defrag-racing/oDFe/oDFe-windows-x86_64.zip@latest",
             "extras": 4
           }
         ],
@@ -1329,7 +1329,7 @@
             "connect": "",
             "servers": false,
             "steamApp": 0,
-            "client": "github:ec-/Quake3e/quake3e-linux-x86_64.zip@2026-10-14#2bb1e9e2cf6044d38995676d6c2729123a6ab48590b6ef66f9ea9c3361d643f6",
+            "client": "github:ec-/Quake3e/quake3e-linux-x86_64.zip@latest",
             "extras": 4
           },
           {
@@ -1355,7 +1355,7 @@
             "connect": "",
             "servers": false,
             "steamApp": 0,
-            "client": "",
+            "client": "github:Defrag-racing/oDFe/oDFe-linux-x86_64.zip@latest",
             "extras": 4
           }
         ]
@@ -2134,7 +2134,7 @@
             "connect": "",
             "servers": true,
             "steamApp": 0,
-            "client": "",
+            "client": "github:FWGS/xash3d-fwgs/xash3d-fwgs-win32-amd64.7z@continuous",
             "extras": 2
           }
         ],
@@ -2149,7 +2149,7 @@
             "connect": "",
             "servers": true,
             "steamApp": 0,
-            "client": "",
+            "client": "github:FWGS/xash3d-fwgs/xash3d-fwgs-linux-amd64.tar.gz@continuous",
             "extras": 2
           }
         ]

@@ -224,6 +224,9 @@ class ServerRow {
   bool get isWardogsRow =>
       gameLower == 'wardogs' || invite.contains('wardogs.game') || invite.contains('wardogserverlist.com');
 
+  /// True when this row represents a Left 4 Dead 1 server.
+  bool get isL4d1Row => isL4d1Server(game: game, folder: folder);
+
   /// True when this row represents a Left 4 Dead 2 server.
   bool get isL4d2Row => isL4d2Server(game: game, folder: folder);
 
@@ -300,22 +303,32 @@ class ServerRow {
   }
 
   int _computeHumans() {
-    if (!botsByServer) return slots.$1;
     final f = _fastSlots(players);
-    if (f != null) return f.$1;
+    if (f != null) {
+      if (botsByServer) return f.$1;
+      if (f.$2 >= 0 && f.$1 > 0) return f.$1;
+      return slots.$1;
+    }
     final m = _slotsRx.firstMatch(players);
-    return m == null ? 0 : tryInt(m.group(1)) ?? 0;
+    if (m == null) return botsByServer ? 0 : slots.$1;
+    final first = tryInt(m.group(1)) ?? 0;
+    if (botsByServer) return first;
+    if (m.group(2) != null && first > 0) return first;
+    return slots.$1;
   }
 
   /// "humans (total) / slots": current = total when given.
   late final (int, int) slots = _slotsCur != null && _slotsMax != null ? (_slotsCur, _slotsMax) : _computeSlots();
 
-  /// Humans: the first number when the server reports its bots, else the current count of [slots].
+  /// Humans: the first number when the server reports its bots or mixes humans and bots, else the current count of [slots].
   late final int humans = _humansValue ?? _computeHumans();
 
   bool get full {
     final (c, mx) = slots;
-    return online && mx > 0 && c >= mx;
+    if (!online || mx <= 0 || c < mx) return false;
+    final b = bots > 0 ? bots : (c > humans ? c - humans : 0);
+    if (b > 0 && humans < mx && (c > mx || (humans == 0 && botsByServer))) return false;
+    return true;
   }
 
   late final int ping = _pingValue ?? (tryInt(latency) ?? -1);
@@ -331,23 +344,28 @@ class ServerRow {
   late final String searchHaystack = title.isEmpty ? plainLower : '$plainLower ${Q3Text.plain(title).toLowerCase()}';
   late final String mapLower = map.toLowerCase();
 
-  /// User-facing map name (`Dark Carnival 1/5` for L4D2, `Lake Balaton (Dawn)` for HLL, raw [map] otherwise).
+  /// User-facing map name (`Dark Carnival 1/5` for L4D2, `No Mercy 1/5` for L4D1, `Lake Balaton (Dawn)` for HLL, workshop-stripped otherwise).
   late final String displayMap = isL4d2Row
-      ? (l4d2MapLabel(map) ?? map)
-      : (isHllRow ? (hllMapLabel(map) ?? map) : map);
+      ? (l4d2MapLabel(map) ?? stripWorkshopPrefix(map))
+      : (isL4d1Row
+          ? (l4d1MapLabel(map) ?? stripWorkshopPrefix(map))
+          : (isHllRow ? (hllMapLabel(map) ?? stripWorkshopPrefix(map)) : stripWorkshopPrefix(map)));
 
   /// Lowercase map search text covering both raw map code and user-facing label.
   late final String mapSearchHaystack = _computeMapSearchHaystack();
 
   String _computeMapSearchHaystack() {
-    if (isL4d2Row) {
-      final info = l4d2MapInfo(map);
+    if (isL4d2Row || isL4d1Row) {
+      final info = isL4d2Row ? l4d2MapInfo(map) : l4d1MapInfo(map);
       if (info == null) return mapLower;
       final labelLower = info.label.toLowerCase();
       final titleLower = info.chapterTitle.toLowerCase();
-      final extra = 'chapter ${info.chapter} ch${info.chapter}${info.chapter == info.total ? ' finale' : ''}';
-      if (mapLower.contains(titleLower)) return '$mapLower $labelLower $extra';
-      return '$mapLower $labelLower $titleLower $extra';
+      final extra = info.total > 1
+          ? 'chapter ${info.chapter} ch${info.chapter}${info.chapter == info.total ? ' finale' : ''}'
+          : '';
+      final tail = extra.isEmpty ? '' : ' $extra';
+      if (mapLower.contains(titleLower)) return '$mapLower $labelLower$tail';
+      return '$mapLower $labelLower $titleLower$tail';
     }
     if (isHllRow) {
       final info = hllMapInfo(map);
@@ -464,7 +482,39 @@ String euSubRegionLabelOf(String raw) {
 }
 
 /// The server reported its bot count itself (A2S of a Steam app, the WON details tail): a certain count, not a ping guess.
-bool botsCertain(ServerRecord f) => f.bots > 0 && f.bots <= f.players && (f.botsByServer || f.appId > 0);
+bool botsCertain(ServerRecord f) => f.bots > 0 && (f.botsByServer || f.appId > 0);
+
+/// Canonical `(humans, bots, total, full)` occupancy derived from [f], matching [playersText] and [ServerRow].
+({int humans, int bots, int total, bool full}) serverOccupancy(ServerRecord f, {bool online = true}) {
+  final p = f.players < 0 ? 0 : f.players;
+  final bRaw = f.bots < 0 ? 0 : f.bots;
+  final mx = f.max < 0 ? 0 : f.max;
+  final int humans;
+  final int bots;
+  final int total;
+  final bool hasBots;
+  if (bRaw > p) {
+    humans = p;
+    bots = bRaw;
+    total = p + bRaw;
+    hasBots = true;
+  } else if (bRaw > 0 && (bRaw < p || botsCertain(f))) {
+    humans = p - bRaw;
+    bots = bRaw;
+    total = p;
+    hasBots = true;
+  } else {
+    humans = p;
+    bots = 0;
+    total = p;
+    hasBots = false;
+  }
+  final full = online &&
+      mx > 0 &&
+      total >= mx &&
+      !(hasBots && humans < mx && (total > mx || humans == 0));
+  return (humans: humans, bots: bots, total: total, full: full);
+}
 
 /// The players text of an answer (L12).
 String playersText(ServerRecord f) {
@@ -1243,22 +1293,26 @@ int _comparePingAsc(ServerRow a, ServerRow b) {
   return 0;
 }
 
-/// O(N) counting sort for players (0..255) with latency-ascending and arrival tie-breakers.
+/// O(N) counting sort for players (humans 0..255) with total-players, latency-ascending, and arrival tie-breakers.
 List<T> _sortPlayers<T>(List<T> items, ServerRow Function(T) rowOf, bool asc) {
   const int maxFastPlayers = 255;
   final n = items.length;
+  final sign = asc ? 1 : -1;
   final no = Float64List(n);
   final k = Float64List(n);
+  final total = Float64List(n);
   final pingRank = Uint8List(n);
   final ping = Float64List(n);
   final counts = Int32List(maxFastPlayers + 1);
   var anyOutside = false;
   for (var i = 0; i < n; i++) {
     final r = rowOf(items[i]);
-    final v = r.slots.$1;
+    final v = r.humans;
+    final tot = r.slots.$1;
     final p = r.ping;
     no[i] = r.no.toDouble();
     k[i] = v.toDouble();
+    total[i] = tot.toDouble();
     ping[i] = p.toDouble();
     pingRank[i] = p >= 0 ? 0 : (r.online ? 2 : 1);
     if (v >= 0 && v <= maxFastPlayers) {
@@ -1268,6 +1322,8 @@ List<T> _sortPlayers<T>(List<T> items, ServerRow Function(T) rowOf, bool asc) {
     }
   }
   int cmpTie(int i, int j) {
+    final tv = _cmp(total[i], total[j]) * sign;
+    if (tv != 0) return tv;
     final rk = pingRank[i] - pingRank[j];
     if (rk != 0) return rk;
     if (pingRank[i] == 0) {
@@ -1279,7 +1335,6 @@ List<T> _sortPlayers<T>(List<T> items, ServerRow Function(T) rowOf, bool asc) {
   }
 
   if (anyOutside) {
-    final sign = asc ? 1 : -1;
     final idx = List<int>.generate(n, (i) => i, growable: false);
     idx.sort((i, j) {
       final v = _cmp(k[i], k[j]) * sign;
@@ -1476,13 +1531,18 @@ List<T> reverseSortedByRows<T>(
   _reverseRange(out, 0, n);
   if (column == 'players') {
     var runStart = 0;
-    var runKey = rowOf(out[0]).slots.$1;
+    final r0 = rowOf(out[0]);
+    var runHumans = r0.humans;
+    var runTotal = r0.slots.$1;
     for (var i = 1; i < n; i++) {
-      final k = rowOf(out[i]).slots.$1;
-      if (k != runKey) {
+      final ri = rowOf(out[i]);
+      final h = ri.humans;
+      final t = ri.slots.$1;
+      if (h != runHumans || t != runTotal) {
         if (i - runStart > 1) _reverseRange(out, runStart, i);
         runStart = i;
-        runKey = k;
+        runHumans = h;
+        runTotal = t;
       }
     }
     if (n - runStart > 1) _reverseRange(out, runStart, n);
@@ -1634,8 +1694,10 @@ int Function(ServerRow a, ServerRow b) rowComparator(
       };
     case 'players':
       return (a, b) {
-        final v = a.slots.$1.compareTo(b.slots.$1) * sign;
-        if (v != 0) return v;
+        final hv = a.humans.compareTo(b.humans) * sign;
+        if (hv != 0) return hv;
+        final tv = a.slots.$1.compareTo(b.slots.$1) * sign;
+        if (tv != 0) return tv;
         final pv = _comparePingAsc(a, b);
         return pv != 0 ? pv : a.no.compareTo(b.no);
       };
@@ -1757,8 +1819,13 @@ int compareRows(
       final rb = pb >= 0 ? 0 : (b.online ? 2 : 1);
       v = ra != rb ? ra - rb : (ra == 0 ? (pa - pb) * sign : 0);
     case 'players':
-      final pv = a.slots.$1.compareTo(b.slots.$1) * sign;
-      v = pv != 0 ? pv : _comparePingAsc(a, b);
+      final hv = a.humans.compareTo(b.humans) * sign;
+      if (hv != 0) {
+        v = hv;
+      } else {
+        final tv = a.slots.$1.compareTo(b.slots.$1) * sign;
+        v = tv != 0 ? tv : _comparePingAsc(a, b);
+      }
     case 'ip':
       final ipCmp = a.ipSortKey.compareTo(b.ipSortKey) * sign;
       v = ipCmp != 0

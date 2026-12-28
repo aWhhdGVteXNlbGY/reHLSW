@@ -21,12 +21,14 @@ void main() {
     final folders = <String, List<String>>{};
     var ip = 0;
     for (final d in games) {
-      final own = d.folders?.first ?? (d.key.startsWith('halflife_') ? 'cstrike' : 'base');
-      final f = <String>[own, if (d.key.startsWith('halflife_')) ...['dod', 'tfc'] else ...['moda', 'modb']];
+      final f = d.key.startsWith('halflife_') ? <String>['cstrike', 'dod', 'tfc'] : <String>['moda', 'modb', 'modc'];
+      final baseFolder = d.folders?.first ?? '';
       folders[d.name] = f;
       net.internet[d.name] = <ServerRecord>[
-        for (var i = 0; i < 6; i++)
-          rec('s$i', '198.51.${(ip ~/ 250) % 250}.${ip++ % 250 + 1}', 27015, game: d.name).copyWith(folder: f[i < 3 ? 0 : (i < 5 ? 1 : 2)]),
+        for (var i = 0; i < 9; i++)
+          rec('s$i', '198.51.${(ip ~/ 250) % 250}.${ip++ % 250 + 1}', 27015, game: d.name).copyWith(folder: f[i < 4 ? 0 : (i < 7 ? 1 : 2)]),
+        if (baseFolder.isNotEmpty)
+          rec('base', '198.51.${(ip ~/ 250) % 250}.${ip++ % 250 + 1}', 27015, game: d.name).copyWith(folder: baseFolder),
       ];
     }
     final m = model(net: net)..setTab(ServersTab.internet);
@@ -48,7 +50,7 @@ void main() {
       }
       for (var i = 0; i < 3; i++) {
         final e = mods[i];
-        final n = const [3, 2, 1][i];
+        final n = const [4, 3, 2][i];
         final name = m.modName(e);
         final label = m.gameChoiceLabel(e);
         final icon = m.iconOf(e);
@@ -65,7 +67,7 @@ void main() {
       m.chooseGame(mods[1]);
       await Future<void>.delayed(Duration.zero);
       final shown = [for (final r in m.view) r.rec.folder.toLowerCase()];
-      if (shown.length != 2 || shown.any((x) => x != f[1].toLowerCase())) {
+      if (shown.length != 3 || shown.any((x) => x != f[1].toLowerCase())) {
         bad.add('${d.key}: mod ${f[1]} shows $shown');
       }
     }

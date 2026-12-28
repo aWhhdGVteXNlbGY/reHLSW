@@ -40,6 +40,12 @@ class WindowViews extends ChangeNotifier {
   bool Function()? autoRetry;
   void Function(bool on)? setAutoRetry;
 
+  /// True while Auto-retry is actively watching [row].
+  bool Function(ListRow row)? isRetrying;
+
+  /// Notifies open windows (e.g. Server info) that Auto-retry state changed.
+  void notifyRetryChanged() => notifyListeners();
+
   /// Top-level window triggers (used by system tray menu actions and cross-window links).
   VoidCallback? openGames;
   VoidCallback? openSettings;

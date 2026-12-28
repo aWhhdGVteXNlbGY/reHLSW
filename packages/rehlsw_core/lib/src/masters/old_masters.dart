@@ -27,16 +27,17 @@ Future<Uint8List> _readUntil(
   int max,
   bool Function(Uint8List head, int total) done, {
   int headCap = 264,
+  bool Function()? cancelled,
 }) async {
   final b = BytesBuilder(copy: false);
   final head = Uint8List(headCap);
   var headLen = 0;
-  while (b.length < max) {
+  while (b.length < max && !(cancelled?.call() ?? false)) {
     final left = until - clock.nowMs();
     if (left <= 0) break;
     final rem = max - b.length;
     final n = await t.read(rem < 8192 ? rem : 8192, left);
-    if (n == null || n.isEmpty) break;
+    if (n == null || n.isEmpty || (cancelled?.call() ?? false)) break;
     final take = n.length > rem ? Uint8List.sublistView(n, 0, rem) : n;
     b.add(take);
     if (headLen < headCap) {
@@ -75,17 +76,28 @@ Uint8List powerServerRequest(String challenge, String game, String key) =>
         '\\enctype\\3\\final\\\\queryid\\1.1\\\\list\\cmp\\gamename\\$game\\final\\');
 
 /// One PowerServer master: the servers of [game] and whether it answered with a valid list.
-Future<({List<Endpoint> servers, bool answered})> powerServerQuery(QueryEnv env, String hostPort, String game, String key) async {
+Future<({List<Endpoint> servers, bool answered})> powerServerQuery(
+  QueryEnv env,
+  String hostPort,
+  String game,
+  String key, {
+  bool Function()? cancelled,
+}) async {
   const none = (servers: <Endpoint>[], answered: false);
+  if (cancelled?.call() ?? false) return none;
   final (host, port) = splitHostPort(hostPort, 28900);
-  final ip = await env.masters.open(env.net, host, port);
+  final ip = await env.masters.open(env.net, host, port, cancelled: cancelled);
+  if (ip == null || (cancelled?.call() ?? false)) return none;
   final until = env.clock.nowMs() + powerServerMs;
-  if (ip == null) return none;
-  final t = await env.net.tcp(ip, port, powerServerMs);
+  final t = await env.net.tcp(ip, port, tcpMasterConnectMs);
   if (t == null) return none;
   try {
-    final hello = await t.read(4096, until - env.clock.nowMs());
-    if (hello == null || hello.isEmpty) return none;
+    if (cancelled?.call() ?? false) return none;
+    final leftHello = until - env.clock.nowMs();
+    final helloWait = leftHello < gamespyHelloMs ? leftHello : gamespyHelloMs;
+    if (helloWait <= 0) return none;
+    final hello = await t.read(4096, helloWait);
+    if (hello == null || hello.isEmpty || (cancelled?.call() ?? false)) return none;
     final sec = gsChallenge(latin1Of(hello));
     if (sec == null) return none;
     await t.write(powerServerRequest(sec, game, key));
@@ -95,7 +107,8 @@ Future<({List<Endpoint> servers, bool answered})> powerServerQuery(QueryEnv env,
       final n4 = _be32(head, 4), n6 = _be32(head, 8);
       if (n4 > powerServerMax || n6 > powerServerMax || n4 % 6 != 0 || n6 % 18 != 0) return true;
       return total >= 12 + n4 + n6;
-    }, headCap: 12);
+    }, headCap: 12, cancelled: cancelled);
+    if (cancelled?.call() ?? false) return none;
     final l = parsePowerServerList(body);
     return l == null ? none : (servers: l, answered: true);
   } finally {
@@ -162,17 +175,26 @@ List<Endpoint>? decodeAvp2(List<int> raw, List<int> nonce) {
 final Random _avp2Random = Random.secure();
 
 /// The AvP2 community master: the listed servers and whether it answered with a valid list.
-Future<({List<Endpoint> servers, bool answered})> avp2Query(QueryEnv env, String host, int port, {List<int>? nonce}) async {
+Future<({List<Endpoint> servers, bool answered})> avp2Query(
+  QueryEnv env,
+  String host,
+  int port, {
+  List<int>? nonce,
+  bool Function()? cancelled,
+}) async {
   const none = (servers: <Endpoint>[], answered: false);
+  if (cancelled?.call() ?? false) return none;
   final nc = nonce ?? [for (var i = 0; i < 16; i++) _avp2Random.nextInt(256)];
-  final ip = await env.masters.open(env.net, host, port);
+  final ip = await env.masters.open(env.net, host, port, cancelled: cancelled);
+  if (ip == null || (cancelled?.call() ?? false)) return none;
   final until = env.clock.nowMs() + avp2Ms;
-  if (ip == null) return none;
-  final t = await env.net.tcp(ip, port, avp2Ms);
+  final t = await env.net.tcp(ip, port, tcpMasterConnectMs);
   if (t == null) return none;
   try {
+    if (cancelled?.call() ?? false) return none;
     await t.write(avp2Request(nc));
-    final raw = await _readUntil(t, env.clock, until, avp2BannerMax + 4 + avp2BodyMax, _avp2Done);
+    final raw = await _readUntil(t, env.clock, until, avp2BannerMax + 4 + avp2BodyMax, _avp2Done, cancelled: cancelled);
+    if (cancelled?.call() ?? false) return none;
     final l = decodeAvp2(raw, nc);
     return l == null ? none : (servers: l, answered: true);
   } finally {

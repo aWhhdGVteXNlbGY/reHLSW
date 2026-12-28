@@ -186,6 +186,7 @@ class WebNet extends ServerNet {
     RowSink? found,
     SourcesSink? sources,
     bool dropFakes = true,
+    bool Function(String host)? probeHost,
     bool Function()? cancelled,
   }) async {
     if (d.key == 'wardogs') {

@@ -495,6 +495,8 @@ void main() {
           'preset': 'Secret',
           'players': 42,
           'soft_max_players': 80,
+          'run_level': 1,
+          'round_start_time': '2026-12-27T20:00:00Z',
           'queue': 3,
           'round_id': 12345,
           'panic_bunker': false,
@@ -555,8 +557,27 @@ void main() {
     expect(liveIp.info?.name, 'WizDen Lizard');
     expect(liveIp.info?.players, 42);
     expect(liveIp.info?.map, 'Saltern');
+    expect(liveIp.rule('preset'), 'Secret');
+    expect(liveIp.rule('run_level'), '1');
+    expect(liveIp.rule('round_id'), '12345');
+    expect(liveIp.rule('soft_max_players'), '80');
+    expect(liveIp.rule('round_start_time'), '2026-12-27T20:00:00Z');
+    expect(liveIp.rule('tags'), 'lang:en, region:eu_w, rp:low');
+    expect(liveIp.rule('address'), 'ss14://5.196.40.85:1212');
     expect(liveIp.rule('region'), 'EU West');
     expect(liveIp.rule('queue'), '3');
+
+    // Verify [master] summary logs answered=2 (not answered=0) for HTTPS-only SS14.
+    final logs = <String>[];
+    final prevSink = DebugLog.sink;
+    DebugLog.sink = (tag, msg) => logs.add('[$tag] $msg');
+    try {
+      final res = await InternetLists(env).list(ss14, runFollowUps: false);
+      expect(res.rows, hasLength(2));
+      expect(logs.any((l) => l.contains('[master] summary game=ss14') && l.contains('answered=2 kept=2')), isTrue);
+    } finally {
+      DebugLog.sink = prevSink;
+    }
 
     final liveUri = await httpsLiveFallback(env, ss14, 'ss14://5.196.40.85:1212/', '5.196.40.85', 0);
     expect(liveUri?.info?.name, 'WizDen Lizard');

@@ -63,7 +63,7 @@ class ServersSidebar extends StatefulWidget {
   final ServersModel model;
   final UiSettings ui;
 
-  /// Games (by name) with a free client (L29 " free").
+  /// Games (by name) with a free client (not dimmed even when not installed).
   final Set<String> freeGames;
 
   /// Installed games; a game neither installed nor free is dim (L29). Null: not known, nothing dim.
@@ -394,7 +394,6 @@ class ServersSidebarState extends State<ServersSidebar> {
             : c.text,
         ellipsis: true,
       ),
-      sub: widget.freeGames.contains(_m.realName(g)) ? 'free' : null,
       // L28: the star place before the count is always kept (names never shift): a pinned game shows its filled star, a
       // recent one a hollow star on hover; a click pins or unpins
       trailingFor: (hover) => Row(

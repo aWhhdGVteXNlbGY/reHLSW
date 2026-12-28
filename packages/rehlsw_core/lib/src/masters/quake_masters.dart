@@ -17,7 +17,7 @@ final RegExp _portSepRx = RegExp('[+,]');
 bool _ff4(List<int> d) => d.length >= 4 && d[0] == 0xFF && d[1] == 0xFF && d[2] == 0xFF && d[3] == 0xFF;
 
 /// WON: "e" + token; FF FF FF FF 66 0A|0D + next token + 6 byte entries; token 0 ends; 100 pages, past 3000 stops.
-Future<List<Endpoint>> wonList(QueryEnv env, String hostPort) async {
+Future<List<Endpoint>> wonList(QueryEnv env, String hostPort, {bool Function()? cancelled}) async {
   final (host, port) = splitHostPort(hostPort, 27010);
   final res = <Endpoint>[];
   await udpMasterPages(env, host, port, const [0x65, 0, 0, 0, 0], 100, 3000, (d) {
@@ -29,7 +29,7 @@ Future<List<Endpoint>> wonList(QueryEnv env, String hostPort) async {
     }
     if (tok.every((b) => b == 0) || res.length > 3000) return null;
     return [0x65, ...tok];
-  });
+  }, cancelled: cancelled);
   return res;
 }
 
@@ -129,14 +129,18 @@ int? valvePortFor(String entry, String filter) {
 /// dpmaster: "getservers PROTO empty full"; getserversResponse + "\" + 6 bytes; ends at \EOT with 3 zero bytes or the packet end
 /// (rule 13: an address starting E O T is a server; rule 13b: id and Activision masters end every packet with EOT). Rule 13a: an entry of 12 hex digits is the address as text
 /// (the first Quake 3 master format, still spoken by the Elite Force masters): 8 digits IPv4, 4 digits port.
-Future<List<Endpoint>> dpmasterList(QueryEnv env, String hostPort, String protocol, {int port = 27950}) async {
+Future<List<Endpoint>> dpmasterList(QueryEnv env, String hostPort, String protocol,
+    {int port = 27950, void Function()? answered, bool Function()? cancelled}) async {
   final (host, hp) = splitHostPort(hostPort, port);
   final res = <Endpoint>[];
   final req = concatBytes([const [0xFF, 0xFF, 0xFF, 0xFF], latin1Bytes('getservers $protocol empty full\n')]);
   await udpMasterRead(env, host, hp, req, (d) {
-    if (d.length >= 22 && _ff4(d) && latin1Of(d, 4, 22) == 'getserversResponse') noteMasterAnswered();
+    if (d.length >= 22 && _ff4(d) && latin1Of(d, 4, 22) == 'getserversResponse') {
+      noteMasterAnswered();
+      answered?.call();
+    }
     return dpmasterTake(d, res);
-  });
+  }, cancelled: cancelled);
   return res;
 }
 
@@ -191,7 +195,7 @@ bool dpmasterTake(List<int> d, List<Endpoint> res) {
 }
 
 /// QuakeWorld master: "c\n\0"; FF FF FF FF 64 0A + 6 byte entries.
-Future<List<Endpoint>> qwList(QueryEnv env, String host, int port) async {
+Future<List<Endpoint>> qwList(QueryEnv env, String host, int port, {bool Function()? cancelled}) async {
   final res = <Endpoint>[];
   await udpMasterRead(env, host, port, const [0x63, 10, 0], (d) {
     // Verify the header so stray packets are not parsed as server lists or counted as answers
@@ -201,12 +205,12 @@ Future<List<Endpoint>> qwList(QueryEnv env, String host, int port) async {
       res.add(ep4(d, o, (d[o + 4] << 8) | d[o + 5]));
     }
     return res.length < udpMasterCap;
-  });
+  }, cancelled: cancelled);
   return res;
 }
 
 /// Quake 2 master: "query\n"; FF FF FF FF "servers" + 1 byte + 6 byte entries.
-Future<List<Endpoint>> q2List(QueryEnv env, String host, int port) async {
+Future<List<Endpoint>> q2List(QueryEnv env, String host, int port, {bool Function()? cancelled}) async {
   final res = <Endpoint>[];
   await udpMasterRead(env, host, port, latin1Bytes('query\n'), (d) {
     if (d.length < 12 || !_ff4(d) || d[4] != 0x73) return true;
@@ -215,12 +219,12 @@ Future<List<Endpoint>> q2List(QueryEnv env, String host, int port) async {
       res.add(ep4(d, o, (d[o + 4] << 8) | d[o + 5]));
     }
     return res.length < udpMasterCap;
-  });
+  }, cancelled: cancelled);
   return res;
 }
 
 /// Doom 3 master: FF FF "getServers" 00 + int 0 + 2 zero bytes; FF FF "servers" 00 + entries, port little endian.
-Future<List<Endpoint>> d3List(QueryEnv env, String host, int port) async {
+Future<List<Endpoint>> d3List(QueryEnv env, String host, int port, {bool Function()? cancelled}) async {
   final res = <Endpoint>[];
   final req = concatBytes([const [0xFF, 0xFF], latin1Bytes('getServers\x00'), const [0, 0, 0, 0, 0, 0]]);
   await udpMasterRead(env, host, port, req, (d) {
@@ -230,12 +234,12 @@ Future<List<Endpoint>> d3List(QueryEnv env, String host, int port) async {
       res.add(ep4(d, o, d[o + 4] | (d[o + 5] << 8)));
     }
     return res.length < udpMasterCap;
-  });
+  }, cancelled: cancelled);
   return res;
 }
 
 /// Odamex master: int32 777123; the same int, count, entries (port little endian); public IPv4, port 0 dropped; 4000.
-Future<List<Endpoint>> odamexList(QueryEnv env, String host, int port) async {
+Future<List<Endpoint>> odamexList(QueryEnv env, String host, int port, {bool Function()? cancelled}) async {
   final res = <Endpoint>[];
   await udpMasterRead(env, host, port, le32(777123), (d) {
     if (d.length < 6 || ByteReader(d).i32le() != 777123) return false;
@@ -248,6 +252,6 @@ Future<List<Endpoint>> odamexList(QueryEnv env, String host, int port) async {
       if (pt > 0 && publicV4(ep.host)) res.add(ep);
     }
     return false;
-  });
+  }, cancelled: cancelled);
   return res;
 }

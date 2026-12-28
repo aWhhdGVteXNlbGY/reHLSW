@@ -180,7 +180,7 @@ class SafeHttpsRedirectHandler(urllib.request.HTTPRedirectHandler):
             new_host = (urllib.parse.urlsplit(resolved).hostname or "").lower()
             if old_host != new_host:
                 new_req.remove_header("Authorization")
-                new_req.remove_unredirected_header("Authorization")
+                new_req.unredirected_hdrs.pop("Authorization", None)
         return new_req
 
 
@@ -424,7 +424,7 @@ def parse_manifest_items(rel_path: str, abs_path: str) -> List[ManifestItem]:
             cur_item.only_raw += " " + raw_line.strip()
         elif key in ("into", "into-linux"):
             cur_item.into_raw += " " + uval
-        elif key in ("manual", "manual-windows", "manual-linux") and uval.lower() in ("yes", "true"):
+        elif key in ("manual", "manual-windows", "manual-linux", "rolling", "rolling-linux") and uval.lower() in ("yes", "true"):
             cur_item.manual = True
 
     flush_item()

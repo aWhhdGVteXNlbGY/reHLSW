@@ -52,10 +52,13 @@ mixin _ServersModelScan on _ServersModelBase {
           lan.rows[idx].answer(f, at: now(), mono: _mono());
         } else {
           rowIndex[key] = lan.rows.length;
-          lan.rows.add(ListRow(f, query: queryOf(_families, catalog, f), no: lan.rows.length)
-            ..pings.add(f.pingMs > 0 ? f.pingMs : 0)
+          final row = ListRow(f, query: queryOf(_families, catalog, f), no: lan.rows.length)
             ..answeredAt = now()
-            ..answeredMono = _mono());
+            ..answeredMono = _mono();
+          if (f.pingMs > 0) {
+            row.pings.add(f.pingMs);
+          }
+          lan.rows.add(row);
         }
         lan.bump();
         _changed();
@@ -201,10 +204,12 @@ mixin _ServersModelScan on _ServersModelBase {
     }
     g
       ..scanning = true
+      ..quickScanning = false
       ..status = 'Asking the master servers'
       ..asked = 0
       ..answered = 0
       ..listed = 0
+      ..probeTarget = 0
       .._stream = stream;
     net.clearMasters();
     _changed();
@@ -221,7 +226,8 @@ mixin _ServersModelScan on _ServersModelBase {
             g
               ..scanning = false
               ..status = ''
-              ..listed = 0;
+              ..listed = 0
+              ..probeTarget = 0;
             _changed();
           }
           return;
@@ -230,6 +236,8 @@ mixin _ServersModelScan on _ServersModelBase {
         unawaited(banRefresh);
       }
     }
+    final probeHost = _activeGeoProbeFilter(d);
+    final probeTargetKeys = probeHost == null ? null : <String>{};
     Future<List<ServerRecord>>? later;
     List<Seen> playerSnaps = const [];
     Map<String, int> steamPlayers = const {};
@@ -239,6 +247,7 @@ mixin _ServersModelScan on _ServersModelBase {
         d,
         off: sourcesOff(d.name),
         dropFakes: false,
+        probeHost: probeHost,
         cancelled: cancelled,
         status: (s) {
           if (cancelled()) {
@@ -251,6 +260,43 @@ mixin _ServersModelScan on _ServersModelBase {
         listed: (rows) {
           if (cancelled()) {
             return;
+          }
+          final bans = net.bans;
+          if (d.onlineSource.contains('valve:') &&
+              rows.length > megaFeedRowThreshold &&
+              !hasSteamKey() &&
+              hasFeedUrl()) {
+            var pop = 0;
+            var empty = 0;
+            for (final f in rows) {
+              if (probeHost != null && !probeHost(f.host)) {
+                continue;
+              }
+              if (bans != null &&
+                  !bans.isAllowed(f.host, f.port) &&
+                  bans.why(f.host, f.port, game: d.key, gamedir: f.folder, appId: f.appId) != null) {
+                continue;
+              }
+              if (f.players > 0) {
+                pop++;
+              } else {
+                empty++;
+              }
+            }
+            g.probeTarget = pop + math.min(empty, megaFeedEmptyProbeCap);
+          } else if (probeHost != null && probeTargetKeys != null) {
+            for (final f in rows) {
+              if (!probeHost(f.host)) {
+                continue;
+              }
+              if (bans != null &&
+                  !bans.isAllowed(f.host, f.port) &&
+                  bans.why(f.host, f.port, game: d.key, gamedir: f.folder, appId: f.appId) != null) {
+                continue;
+              }
+              probeTargetKeys.add(recKey(f));
+            }
+            g.probeTarget = probeTargetKeys.length;
           }
           _streamQueue(stream, listed: rows);
         },
@@ -307,11 +353,21 @@ mixin _ServersModelScan on _ServersModelBase {
       final keep = <ListRow>[];
       final keptRows = Set<ListRow>.identity();
       final rRows = r.rows;
+      final unprobed = r.unprobedKeys;
       final gRows = g.rows;
       final gLen = gRows.length;
+      final udpProbed = hostHasQueries && _hasUdpCarrier(d) && g.asked > 0;
+      final hasDirectHttps = d.onlineSource.contains('w3d:') ||
+          d.onlineSource.contains('crymp') ||
+          d.onlineSource.contains('ddnet') ||
+          d.onlineSource.contains('t2m') ||
+          d.onlineSource.contains('swat4') ||
+          d.onlineSource.contains('bflist') ||
+          d.onlineSource.contains('iw4x');
       for (var i = 0; i < rRows.length; i++) {
         final rawF = rRows[i];
         final f = d.key == 'wardogs' ? _mergeWardogsCachedDetail(rawF) : rawF;
+        final isUnprobed = unprobed.isNotEmpty && f.invite.isEmpty && unprobed.contains(rowKey(f.host, f.port));
         ListRow? old;
         if (i < gLen) {
           final cand = gRows[i];
@@ -335,15 +391,48 @@ mixin _ServersModelScan on _ServersModelBase {
           }
         }
         if (old == null) {
-          final row = ListRow(f, query: queryOfFor(d, fam, f), no: i)
-            ..pings.add(f.pingMs > 0 ? f.pingMs : 0)
-            ..answeredAt = at
-            ..answeredMono = monoAt;
+          final silentNew = udpProbed && !isUnprobed && f.invite.isEmpty && f.pingMs <= 0 && !hasDirectHttps;
+          final row = ListRow(
+            f,
+            query: queryOfFor(d, fam, f),
+            no: i,
+            asked: f.max > 0 || f.name.isNotEmpty || !silentNew,
+            online: !silentNew,
+          );
+          if (f.pingMs > 0) {
+            row.pings.add(f.pingMs);
+          }
+          if (silentNew) {
+            row
+              ..consecutiveSilent = 1
+              ..askedAt = at
+              ..askedMono = monoAt;
+          } else if (!isUnprobed) {
+            row
+              ..answeredAt = at
+              ..answeredMono = monoAt;
+          }
           keep.add(row);
           continue;
         }
         if (!stream.answeredRows.contains(old)) {
-          old.answer(f, at: at, mono: monoAt);
+          if (isUnprobed) {
+            old
+              ..rec = f
+              ..asked = f.max > 0 || f.name.isNotEmpty
+              ..online = true
+              ..pending = false
+              ..askedAt = null
+              ..askedMono = null
+              ..answeredAt = null
+              ..answeredMono = null;
+          } else if (udpProbed && f.invite.isEmpty && f.pingMs <= 0 && stream.seenRows.contains(old)) {
+            old.rec = f;
+            old.asked = f.max > 0 || f.name.isNotEmpty;
+            old.silent(at: at, mono: monoAt);
+          } else {
+            old.answer(f, at: at, mono: monoAt);
+          }
         }
         old.no = i;
         keep.add(old);
@@ -352,12 +441,14 @@ mixin _ServersModelScan on _ServersModelBase {
       // A listed server that never answered stays as a "no answer" row after the answered ones (05 L0): a list that
       // filled up never falls to a few rows. A row that answered but is not in the result was left out
       // (fake, wrong game) and goes. Hide unresponsive hides the silent rows. A row asked directly during the scan (a link,
-      // 07 J11) keeps its own answer.
+      // 07 J11) keeps its own answer. Shared-carrier games (e.g. Doom / Doom II) drop unanswered pending rows because an
+      // unanswered server cannot be attributed to one game.
+      final sharedCarrier = d.family.isEmpty && askedAs(catalog, d).length > 1;
       if (keptRows.length < gLen) {
         for (var i = 0; i < gLen; i++) {
           final x = gRows[i];
           final direct = stream.directRows.contains(x);
-          if (!keptRows.contains(x) && (direct || !stream.answeredRows.contains(x))) {
+          if (!keptRows.contains(x) && (direct || (!stream.answeredRows.contains(x) && !(sharedCarrier && x.pending)))) {
             if (!direct) {
               x.silent(at: at, mono: monoAt);
             }
@@ -392,6 +483,7 @@ mixin _ServersModelScan on _ServersModelBase {
         ..log = r.fakeLog
         ..note = r.note
         ..sources = r.sources
+        ..incomplete = false
         ..at = now();
       saveCache();
       mark('cache');
@@ -445,7 +537,9 @@ mixin _ServersModelScan on _ServersModelBase {
         }
         row.no = i;
       }
-      g.bump();
+      g
+        ..incomplete = true
+        ..bump();
       if (DebugLog.enabled) {
         var answeredCount = 0;
         for (var i = 0; i < g.rows.length; i++) {
@@ -466,8 +560,10 @@ mixin _ServersModelScan on _ServersModelBase {
       if (!_disposed && g.scanGen == gen) {
         g
           ..scanning = false
+          ..quickScanning = false
           ..status = ''
           ..listed = 0
+          ..probeTarget = 0
           ..sources = [for (final s in g.sources) if (s.provider != 'querying') s];
         _evictOldInternetLists();
         _changed();
@@ -488,18 +584,36 @@ mixin _ServersModelScan on _ServersModelBase {
       await _followUpsOf(g, d.name, later, scanAt);
     }
     // 04 P2-P6: local client observer runs asynchronously in the background after follow-ups settle;
-    // skipped only when the R2 static feed actually delivered the list (avoids 50 s UDP tail and shared-hoster false positives).
-    if (!cancelled() && !g.scanning && identical(g.at, scanAt) && identical(_internet[d.name], g) && !feedUsed && d.family == 'goldsrc' && g.rows.length >= 2) {
+    // when the R2 static feed delivered the list, run selectively (Pass A P5 + Pass D P6 only, skipping Pass B/C).
+    bool observerCancelled() =>
+        _disposed ||
+        g.scanning ||
+        g.scanGen != gen ||
+        !identical(g.at, scanAt) ||
+        !identical(_internet[d.name], g) ||
+        tab != ServersTab.internet ||
+        ServersModel.realOf(game).$1 != d.name;
+    if (!observerCancelled() && d.family == 'goldsrc' && g.rows.length >= 2 && (!feedUsed || playerSnaps.isNotEmpty)) {
+      final List<ServerRecord> obsRows;
+      if (feedUsed) {
+        final snapKeys = <String>{for (final s in playerSnaps) rowKey(s.host, s.port)};
+        obsRows = <ServerRecord>[
+          for (final x in g.rows)
+            if (snapKeys.contains(x.key)) x.rec.copyWith(players: 0, max: 0, pingMs: 0),
+        ];
+      } else {
+        obsRows = <ServerRecord>[for (final x in g.rows) x.rec];
+      }
       unawaited(
         net
             .observe(
-              [for (final x in g.rows) x.rec],
+              obsRows,
               game: d.key,
               playerSnaps: playerSnaps,
               steamPlayers: steamPlayers,
-              cancelled: () => _disposed || g.scanning || !identical(g.at, scanAt) || !identical(_internet[d.name], g),
+              cancelled: observerCancelled,
               onUpdated: () {
-                if (_disposed || g.scanning || !identical(g.at, scanAt) || !identical(_internet[d.name], g)) {
+                if (observerCancelled()) {
                   return;
                 }
                 judgeRows(g.rows, d.name, mirrors, bans: net.bans, gameKey: d.key, family: d.family);
@@ -546,8 +660,10 @@ mixin _ServersModelScan on _ServersModelBase {
       }
       g
         ..scanning = false
+        ..quickScanning = false
         ..status = ''
         ..listed = 0
+        ..probeTarget = 0
         ..sources = [for (final s in g.sources) if (s.provider != 'querying') s]
         ..bump();
       _changed();
@@ -568,6 +684,7 @@ mixin _ServersModelScan on _ServersModelBase {
         ..scanning = false
         ..status = ''
         ..listed = 0
+        ..probeTarget = 0
         ..bump();
       _changed();
       return;
@@ -652,6 +769,7 @@ mixin _ServersModelScan on _ServersModelBase {
     if (_disposed || g.scanning || !identical(g.at, at) || !identical(_internet[game], g)) {
       return;
     }
+    var changed = false;
     final byKey = {for (final x in g.rows) x.key: x};
     for (final f in got) {
       final x = byKey[rowKey(f.host, f.port)];
@@ -664,11 +782,24 @@ mixin _ServersModelScan on _ServersModelBase {
       final nextWon = f.rehldsWon ?? x.rec.rehldsWon;
       if (nextListed != x.rec.listed || nextProto != x.rec.proto || nextVersion != x.rec.version || nextWon != x.rec.rehldsWon) {
         x.rec = x.rec.copyWith(listed: nextListed, proto: nextProto, version: nextVersion, rehldsWon: nextWon);
+        changed = true;
       }
     }
     final gameDef = catalog.byName(game);
     final key = gameDef?.key ?? '';
+    final prevFakes = List<String?>.generate(g.rows.length, (i) => g.rows[i].fake, growable: false);
     judgeRows(g.rows, game, mirrors, bans: net.bans, gameKey: key, family: gameDef?.family ?? '');
+    if (!changed) {
+      for (var i = 0; i < g.rows.length; i++) {
+        if (g.rows[i].fake != prevFakes[i]) {
+          changed = true;
+          break;
+        }
+      }
+    }
+    if (!changed) {
+      return;
+    }
     g.bump();
     _changed();
   }
@@ -730,6 +861,7 @@ mixin _ServersModelScan on _ServersModelBase {
             if (nextFake == null && playersNotBelievable(rec.players, rec.listed)) {
               nextFake = 'claims ${rec.players} players, player list has ${rec.listed}';
             }
+            nextFake ??= r.liveRosterFake;
             if (nextFake == null && r.fake != null) {
               // Preserve existing cluster/farm verdict between periodic full passes.
               nextFake = r.fake;
@@ -871,9 +1003,11 @@ mixin _ServersModelScan on _ServersModelBase {
         s.answeredRows.add(have);
       } else {
         final x = ListRow(f, query: queryOfFor(d, fam, f), no: g.rows.length)
-          ..pings.add(f.pingMs > 0 ? f.pingMs : 0)
           ..answeredAt = at
           ..answeredMono = monoAt;
+        if (f.pingMs > 0) {
+          x.pings.add(f.pingMs);
+        }
         g.rows.add(x);
         changed.add(x);
         byKey[x.key] = x;
@@ -977,7 +1111,7 @@ mixin _ServersModelScan on _ServersModelBase {
 
   /// True when an in-place row update changed the active sort column's key.
   bool _sortKeyChanged(ServerRow before, ServerRow after) => switch (sortColumn) {
-    'players' => before.slots.$1 != after.slots.$1 || before.ping != after.ping || before.online != after.online,
+    'players' => before.humans != after.humans || before.slots.$1 != after.slots.$1 || before.ping != after.ping || before.online != after.online,
     'latency' => before.ping != after.ping || before.online != after.online,
     'servers' => before.plainFold != after.plainFold,
     'map' => before.mapFold != after.mapFold,
@@ -1037,14 +1171,25 @@ mixin _ServersModelScan on _ServersModelBase {
           lan
             ..scanning = false
             ..status = '';
-          if (lanSortDirty) {
-            _orderDirty = true;
-          }
           _versions = null;
           _modes = null;
           _geoCountries = null;
-          _changed(view: false);
-          rowsTick.value++;
+          if (filter.active || hideDead) {
+            if (lanSortDirty) {
+              _orderDirty = true;
+            }
+            _viewRebuildReason = 'quickRefresh';
+            _changed(rows: false);
+            rowsTick.value++;
+          } else if (lanSortDirty) {
+            _orderDirty = true;
+            _viewRebuildReason = 'quickRefresh';
+            _changed(rows: false, sortOnly: true);
+            rowsTick.value++;
+          } else {
+            _changed(view: false);
+            rowsTick.value++;
+          }
         }
       }
       return;
@@ -1077,12 +1222,24 @@ mixin _ServersModelScan on _ServersModelBase {
       return bans.why(rec.host, rec.port, game: d.key, gamedir: rec.folder, appId: rec.appId) != null;
     }
 
+    final geoFilterActive = staticFilter.geoRegion.isNotEmpty || staticFilter.geoCountry.isNotEmpty;
+    final geoProbeHost = _activeGeoProbeFilter(d);
     List<ListRow>? staticMatched;
-    if (!auto && staticFilter.active) {
+    if ((!auto && staticFilter.active) || (auto && geoFilterActive)) {
+      final scopeFilter = auto
+          ? (ServerFilter()
+            ..geoRegion = staticFilter.geoRegion
+            ..geoCountry = staticFilter.geoCountry)
+          : staticFilter;
       final matched = <ListRow>[
         for (var i = 0; i < g.rows.length; i++)
-          if (staticFilter.match(g.rows[i].row, catalog, pending: g.rows[i].pending)) g.rows[i],
+          if (scopeFilter.match(g.rows[i].row, catalog, pending: g.rows[i].pending) &&
+              (geoProbeHost == null || geoProbeHost(g.rows[i].rec.host)))
+            g.rows[i],
       ];
+      if (matched.isEmpty && geoFilterActive) {
+        return;
+      }
       if (matched.isNotEmpty && matched.length < g.rows.length) {
         staticMatched = matched;
       }
@@ -1143,10 +1300,16 @@ mixin _ServersModelScan on _ServersModelBase {
       }
     }
 
+    final gate = net.queryEnv?.gate;
     final byQuery = <Endpoint, List<ListRow>>{};
     final byGameRow = <String, List<ListRow>>{};
     var queued = 0;
     var skippedInvite = 0;
+    var skippedTracked = 0;
+    final trackedAt = now();
+    final trackedMono = _mono();
+    final trackedChanged = Set<ListRow>.identity();
+    var trackedSortDirty = false;
     for (final r in candidates) {
       if (queued >= quickRefreshMax) {
         break;
@@ -1154,6 +1317,26 @@ mixin _ServersModelScan on _ServersModelBase {
       // Skip invite-only or hostless rows (e.g. OpenTTD invite rows) so UDP requery never marks them silent.
       if (r.rec.invite.isNotEmpty || r.rec.host.isEmpty || r.rec.port <= 0) {
         skippedInvite++;
+        continue;
+      }
+      // Skip live-tracked servers so bulkProbe endpoint count matches queued count exactly.
+      if (gate != null && gate.tracked(r.query.host, r.query.port)) {
+        skippedTracked++;
+        final t = gate.trackedAnswer(r.query.host, r.query.port);
+        if (t is LiveResult && t.info != null) {
+          final beforeRow = r.row;
+          r.answer(
+            t.info!.game == d.name ? t.info! : t.info!.copyWith(game: d.name),
+            at: trackedAt,
+            mono: trackedMono,
+          );
+          if (_sortKeyChanged(beforeRow, r.row)) {
+            trackedSortDirty = true;
+            _touchedRows.add(r);
+          }
+          trackedChanged.add(r);
+          _syncRowVisibleStats(r);
+        }
         continue;
       }
       final group = byQuery[r.query];
@@ -1166,6 +1349,14 @@ mixin _ServersModelScan on _ServersModelBase {
       (byGameRow[r.key] ??= <ListRow>[]).add(r);
     }
     if (byQuery.isEmpty) {
+      if (trackedChanged.isNotEmpty) {
+        g.at = now();
+        if (trackedSortDirty || filter.active || hideDead) {
+          _rowsChanged(trackedChanged, reason: 'quickRefresh');
+        } else {
+          rowsTick.value++;
+        }
+      }
       return;
     }
     final gen = ++g.scanGen;
@@ -1177,22 +1368,33 @@ mixin _ServersModelScan on _ServersModelBase {
         'scan',
         'quickRefresh start game=${d.key} trigger=${auto ? 'auto' : 'manual'} scoped=$scoped '
         'total=${g.rows.length} staticMatch=${staticMatched?.length ?? g.rows.length} view=$vLen '
-        'queued=${byQuery.length} skippedBanned=$skippedBanned skippedInvite=$skippedInvite '
+        'queued=${byQuery.length} skippedBanned=$skippedBanned skippedInvite=$skippedInvite skippedTracked=$skippedTracked '
         'first=$visStart last=$lastVis',
       );
     }
+    final askCount = byQuery.length;
     g
       ..scanning = true
-      ..status = auto ? 'Updating servers ...' : 'Asking ${counted(byQuery.length, 'server')}'
+      ..quickScanning = true
+      ..status = auto ? 'Updating servers ...' : 'Asking ${ServersModel.formatCount(askCount)} ${askCount == 1 ? 'server' : 'servers'}'
       ..asked = 0
-      ..answered = 0;
+      ..answered = 0
+      ..listed = askCount
+      ..probeTarget = askCount;
     _changed(view: false);
 
     final answeredRows = Set<ListRow>.identity();
+    final answeredEps = <Endpoint>{};
+    final batchChanged = Set<ListRow>.identity()..addAll(trackedChanged);
     Timer? flushTimer;
-    var flushDirty = false;
-    var sortDirty = false;
+    var flushDirty = trackedChanged.isNotEmpty;
+    var batchSortDirty = trackedSortDirty;
+    var sortDirty = trackedSortDirty;
     var fakeFlipped = false;
+
+    final flushInterval = g.rows.length > ServersModel.streamFlushLargeThreshold
+        ? ServersModel.streamFlushLargeEvery
+        : _quickRefreshFlushEvery;
 
     void flushNow() {
       flushTimer?.cancel();
@@ -1202,12 +1404,24 @@ mixin _ServersModelScan on _ServersModelBase {
         return;
       }
       flushDirty = false;
+      if (batchChanged.isNotEmpty &&
+          (batchSortDirty || filter.active || hideDead) &&
+          tab == ServersTab.internet &&
+          identical(internetList, g)) {
+        final changed = Set<ListRow>.identity()..addAll(batchChanged);
+        batchChanged.clear();
+        batchSortDirty = false;
+        _rowsChanged(changed, reason: 'quickRefresh');
+        return;
+      }
+      batchChanged.clear();
+      batchSortDirty = false;
       rowsTick.value++;
     }
 
     void scheduleFlush() {
       flushDirty = true;
-      flushTimer ??= Timer(_quickRefreshFlushEvery, flushNow);
+      flushTimer ??= Timer(flushInterval, flushNow);
     }
 
     void applyAnswer(ServerRecord f, DateTime at, Duration monoAt, int mirrorNow) {
@@ -1222,10 +1436,17 @@ mixin _ServersModelScan on _ServersModelBase {
       for (final r in matched) {
         final beforeRow = r.row;
         r.answer(shaped, at: at, mono: monoAt);
-        if (!sortDirty && _sortKeyChanged(beforeRow, r.row)) {
+        final keyChanged = _sortKeyChanged(beforeRow, r.row);
+        if (keyChanged) {
           sortDirty = true;
+          batchSortDirty = true;
+        }
+        if (keyChanged || filter.active || hideDead) {
+          _touchedRows.add(r);
         }
         answeredRows.add(r);
+        answeredEps.add(r.query);
+        batchChanged.add(r);
         _syncRowVisibleStats(r);
         if (r.rec.invite.isEmpty) {
           mirrors.noteKey(r.key, r.rec.name, r.rec.map, mirrorNow);
@@ -1252,8 +1473,15 @@ mixin _ServersModelScan on _ServersModelBase {
       flushTimer?.cancel();
       flushTimer = null;
       if (cancelled()) {
-        if (flushDirty && !_disposed) {
-          rowsTick.value++;
+        if (!_disposed) {
+          if (batchChanged.isNotEmpty &&
+              (batchSortDirty || filter.active || hideDead) &&
+              tab == ServersTab.internet &&
+              identical(internetList, g)) {
+            _rowsChanged(batchChanged, reason: 'quickRefresh');
+          } else if (flushDirty) {
+            rowsTick.value++;
+          }
         }
         return;
       }
@@ -1272,6 +1500,7 @@ mixin _ServersModelScan on _ServersModelBase {
           if (f != null) {
             r.answer(f.game == d.name ? f : f.copyWith(game: d.name), at: at, mono: monoAt);
             answeredRows.add(r);
+            answeredEps.add(r.query);
             _syncRowVisibleStats(r);
             if (r.rec.invite.isEmpty) {
               mirrors.noteKey(r.key, r.rec.name, r.rec.map, mirrorNow);
@@ -1282,8 +1511,14 @@ mixin _ServersModelScan on _ServersModelBase {
             r.silent(at: at, mono: monoAt);
             _syncRowVisibleStats(r);
           }
-          if (!sortDirty && _sortKeyChanged(beforeRow, r.row)) {
+          batchChanged.add(r);
+          final keyChanged = _sortKeyChanged(beforeRow, r.row);
+          if (keyChanged) {
             sortDirty = true;
+            batchSortDirty = true;
+          }
+          if (keyChanged || filter.active || hideDead) {
+            _touchedRows.add(r);
           }
         }
       }
@@ -1299,12 +1534,8 @@ mixin _ServersModelScan on _ServersModelBase {
       g.at = now();
       saveCache();
       if (DebugLog.enabled) {
-        var totalRows = 0;
-        for (final group in byQuery.values) {
-          totalRows += group.length;
-        }
-        final answeredCount = answeredRows.length;
-        final silentCount = totalRows - answeredCount;
+        final answeredCount = answeredEps.length;
+        final silentCount = byQuery.length - answeredCount;
         final elapsedMs = (_mono() - qrStartMono).inMilliseconds;
         DebugLog.log(
           'scan',
@@ -1321,7 +1552,7 @@ mixin _ServersModelScan on _ServersModelBase {
         final elapsedMs = (_mono() - qrStartMono).inMilliseconds;
         DebugLog.log(
           'scan',
-          'quickRefresh done game=${d.key} answered=${answeredRows.length} silent=0 elapsed=${elapsedMs}ms error=$e',
+          'quickRefresh done game=${d.key} answered=${answeredEps.length} silent=${byQuery.length - answeredEps.length} elapsed=${elapsedMs}ms error=$e',
         );
       }
       try {
@@ -1335,13 +1566,28 @@ mixin _ServersModelScan on _ServersModelBase {
       if (!_disposed && g.scanGen == gen) {
         g
           ..scanning = false
-          ..status = '';
+          ..quickScanning = false
+          ..status = ''
+          ..listed = 0
+          ..probeTarget = 0;
         if (fakeFlipped && hideFake) {
+          _viewRebuildReason = 'quickRefresh';
           _changed();
-        } else {
-          if (sortDirty) {
-            _orderDirty = true;
+        } else if (tab == ServersTab.internet &&
+            identical(internetList, g) &&
+            (batchSortDirty || sortDirty || _orderDirty || _touchedRows.isNotEmpty || filter.active || hideDead)) {
+          _versions = null;
+          _modes = null;
+          _geoCountries = null;
+          if (batchChanged.isNotEmpty && !_orderDirty && !fakeFlipped) {
+            _rowsChanged(batchChanged, reason: 'quickRefresh');
+            _changed(view: false);
+          } else {
+            _viewRebuildReason = 'quickRefresh';
+            _changed(rows: false);
+            rowsTick.value++;
           }
+        } else {
           _versions = null;
           _modes = null;
           _geoCountries = null;
@@ -1400,6 +1646,9 @@ mixin _ServersModelScan on _ServersModelBase {
       if (lastMono != null) {
         final diff = nowMono - lastMono;
         return diff < Duration.zero ? const Duration(days: 1) : diff;
+      }
+      if (r.askedAt == null && r.answeredAt == null && r.online && r.rec.pingMs <= 0) {
+        return const Duration(days: 1);
       }
       final ref = r.askedAt ?? r.answeredAt ?? g.at;
       if (ref != null) {
@@ -1513,9 +1762,11 @@ mixin _ServersModelScan on _ServersModelBase {
       );
     }
     final answeredRows = Set<ListRow>.identity();
+    final mutatedRows = Set<ListRow>.identity();
     Timer? flushTimer;
     var flushDirty = false;
     var anyUpdated = false;
+    var sortDirty = false;
 
     void flushNow() {
       flushTimer?.cancel();
@@ -1541,10 +1792,15 @@ mixin _ServersModelScan on _ServersModelBase {
       }
       final beforeRow = r.row;
       r.answer(f.game == d.name ? f : f.copyWith(game: d.name), at: at, mono: monoAt);
-      if (!_orderDirty && _sortKeyChanged(beforeRow, r.row)) {
-        _orderDirty = true;
+      final keyChanged = _sortKeyChanged(beforeRow, r.row);
+      if (keyChanged) {
+        sortDirty = true;
+      }
+      if (keyChanged || filter.active || hideDead) {
+        _touchedRows.add(r);
       }
       answeredRows.add(r);
+      mutatedRows.add(r);
       _syncRowVisibleStats(r);
       if (r.rec.invite.isEmpty) {
         mirrors.noteKey(r.key, r.rec.name, r.rec.map, mirrorNow);
@@ -1570,8 +1826,15 @@ mixin _ServersModelScan on _ServersModelBase {
       flushTimer?.cancel();
       flushTimer = null;
       if (cancelled()) {
-        if (flushDirty && !_disposed) {
-          rowsTick.value++;
+        if (!_disposed) {
+          if (mutatedRows.isNotEmpty &&
+              (sortDirty || filter.active || hideDead) &&
+              tab == ServersTab.internet &&
+              identical(internetList, g)) {
+            _rowsChanged(mutatedRows, reason: 'viewport');
+          } else if (flushDirty) {
+            rowsTick.value++;
+          }
         }
         return;
       }
@@ -1584,10 +1847,15 @@ mixin _ServersModelScan on _ServersModelBase {
         if (r != null && !answeredRows.contains(r)) {
           final beforeRow = r.row;
           r.answer(f.game == d.name ? f : f.copyWith(game: d.name), at: at, mono: monoAt);
-          if (!_orderDirty && _sortKeyChanged(beforeRow, r.row)) {
-            _orderDirty = true;
+          final keyChanged = _sortKeyChanged(beforeRow, r.row);
+          if (keyChanged) {
+            sortDirty = true;
+          }
+          if (keyChanged || filter.active || hideDead) {
+            _touchedRows.add(r);
           }
           answeredRows.add(r);
+          mutatedRows.add(r);
           _syncRowVisibleStats(r);
           if (r.rec.invite.isEmpty) {
             mirrors.noteKey(r.key, r.rec.name, r.rec.map, mirrorNow);
@@ -1601,16 +1869,40 @@ mixin _ServersModelScan on _ServersModelBase {
       for (final r in selected) {
         if (!answeredRows.contains(r)) {
           final beforeRow = r.row;
-          r.silent(at: at, mono: monoAt);
-          if (!_orderDirty && _sortKeyChanged(beforeRow, r.row)) {
-            _orderDirty = true;
+          r.viewportMiss(at: at, mono: monoAt);
+          final keyChanged = _sortKeyChanged(beforeRow, r.row);
+          if (keyChanged) {
+            sortDirty = true;
           }
+          if (keyChanged || filter.active || hideDead) {
+            _touchedRows.add(r);
+          }
+          mutatedRows.add(r);
           _syncRowVisibleStats(r);
           anyUpdated = true;
           flushDirty = true;
         }
       }
-      if (flushDirty && !_disposed) {
+      // Only refresh Last updated when a non-scroll viewport refresh covers at least half the list.
+      if (answeredRows.isNotEmpty && !_disposed && trigger != 'scroll' && answeredRows.length * 2 >= g.rows.length) {
+        g.at = at;
+        flushDirty = true;
+      }
+      if (!_disposed && (sortDirty || _orderDirty || (anyUpdated && (filter.active || hideDead)))) {
+        if (mutatedRows.isNotEmpty && !_orderDirty) {
+          _rowsChanged(mutatedRows, reason: 'viewport');
+        } else {
+          _viewRebuildReason = 'viewport';
+          if (filter.active || hideDead) {
+            _changed(rows: false);
+          } else {
+            _changed(rows: false, sortOnly: true);
+          }
+          if (flushDirty) {
+            rowsTick.value++;
+          }
+        }
+      } else if (flushDirty && !_disposed) {
         rowsTick.value++;
       }
       if (anyUpdated && !_disposed) {
@@ -1763,6 +2055,7 @@ mixin _ServersModelScan on _ServersModelBase {
     var answeredCount = 0;
     g
       ..scanning = true
+      ..quickScanning = true
       ..status = 'Fetching weather ...'
       ..asked = 0
       ..answered = 0
@@ -1809,7 +2102,10 @@ mixin _ServersModelScan on _ServersModelBase {
       if (!_disposed && g.scanGen == gen) {
         g
           ..scanning = false
-          ..status = '';
+          ..quickScanning = false
+          ..status = ''
+          ..listed = 0
+          ..probeTarget = 0;
         _changed();
       }
     }
@@ -2050,6 +2346,7 @@ mixin _ServersModelScan on _ServersModelBase {
   }
 
   void stopAutoRefresh() {
+    _autoRefreshWanted = false;
     _autoRefreshActive = false;
     _auto?.cancel();
     _auto = null;
@@ -2069,7 +2366,18 @@ mixin _ServersModelScan on _ServersModelBase {
     }
     if (tab == ServersTab.internet) {
       if (game.isNotEmpty && internetList != null) {
-        unawaited(refreshViewportIfStale());
+        final g = internetList!;
+        final d = catalog.byName(ServersModel.realOf(game).$1);
+        if (supportsViewportRefresh(d)) {
+          unawaited(refreshViewportIfStale());
+        } else {
+          final since = g.lastAuto ?? g.at;
+          final maxRows = hostHasQueries && d != null && _hasUdpCarrier(d) ? autoQuickNonViewportRowsMax : autoQuickRowsMax;
+          if (!g.scanning && since != null && autoQuickRefresh(g.rows.length, _age(since), maxRows: maxRows)) {
+            g.lastAuto = now();
+            unawaited(quickRefresh(auto: true));
+          }
+        }
       }
       return;
     }

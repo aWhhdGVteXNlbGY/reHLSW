@@ -71,7 +71,7 @@ void main() {
     final games = catalog.games.where(isListedGame).take(ServersModel.maxCachedGameLists + 6).toList();
     expect(games.length, ServersModel.maxCachedGameLists + 6);
     final scanGate = Completer<void>();
-    final holdingGame = games[1].name;
+    final holdingGame = games[ServersModel.maxCachedGameLists + 1].name;
     final net = _HoldingScanNet(
       internet: <String, List<ServerRecord>>{
         for (var i = 0; i < games.length; i++)
@@ -83,35 +83,30 @@ void main() {
     final m = model(net: net);
     addTearDown(m.dispose);
 
-    // Populate first 24 games; game[1] stays scanning until scanGate completes.
+    // Populate first 24 games.
     for (var i = 0; i < ServersModel.maxCachedGameLists; i++) {
       final name = games[i].name;
       m.chooseGame(name);
-      if (name != holdingGame) {
-        await m.refreshAll();
-      } else {
-        await Future<void>.delayed(Duration.zero);
-      }
-    }
-    expect(m.cachedGameListCount, ServersModel.maxCachedGameLists);
-    expect(m.hasCachedGameList(holdingGame), isTrue);
-
-    // Touch games[0] so games[2] becomes the oldest idle unselected entry.
-    m.chooseGame(games[0].name);
-    await Future<void>.delayed(Duration.zero);
-
-    // Load 2 more games past the cap: games[0] (recently used), holdingGame (scanning),
-    // and the currently selected game must stay while oldest idle entries are evicted.
-    for (var i = ServersModel.maxCachedGameLists; i < ServersModel.maxCachedGameLists + 2; i++) {
-      m.chooseGame(games[i].name);
       await m.refreshAll();
     }
     expect(m.cachedGameListCount, ServersModel.maxCachedGameLists);
+
+    // Touch games[0] so games[1] and games[2] become the oldest idle unselected entries.
+    m.chooseGame(games[0].name);
+    await Future<void>.delayed(Duration.zero);
+
+    // Load 2 more games past the cap: the second one stays scanning.
+    // games[0] (recently used) and holdingGame (active scanning) must stay while oldest idle entries are evicted.
+    m.chooseGame(games[ServersModel.maxCachedGameLists].name);
+    await m.refreshAll();
+    m.chooseGame(holdingGame);
+    await Future<void>.delayed(Duration.zero);
+    expect(m.cachedGameListCount, ServersModel.maxCachedGameLists);
     expect(m.hasCachedGameList(games[0].name), isTrue);
     expect(m.hasCachedGameList(holdingGame), isTrue);
-    expect(m.hasCachedGameList(games[ServersModel.maxCachedGameLists + 1].name), isTrue);
+    expect(m.internetList?.scanning, isTrue);
+    expect(m.hasCachedGameList(games[1].name), isFalse);
     expect(m.hasCachedGameList(games[2].name), isFalse);
-    expect(m.hasCachedGameList(games[3].name), isFalse);
 
     scanGate.complete();
     await Future<void>.delayed(Duration.zero);
@@ -134,6 +129,7 @@ class _HoldingScanNet extends FakeNet {
     RowSink? found,
     SourcesSink? sources,
     bool dropFakes = true,
+    bool Function(String host)? probeHost,
     bool Function()? cancelled,
   }) async {
     if (d.name == holdGame) {

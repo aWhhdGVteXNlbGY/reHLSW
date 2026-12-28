@@ -455,7 +455,7 @@ void main() {
     expect(dl.asked.where((u) => u.startsWith('https://api.github.com/repos/')), isEmpty);
     await t.tap(find.byKey(const ValueKey<String>('official:client:Quake3e')));
     await t.pumpAndSettle();
-    expect(dl.asked.where((u) => u.startsWith('https://github.com/ec-/Quake3e/releases/download/2026-10-14/')), isNotEmpty);
+    expect(dl.asked.where((u) => u.startsWith('https://api.github.com/repos/ec-/Quake3e/releases/tags/latest')), isNotEmpty);
     await t.tap(button('Cancel'));
     await t.pumpAndSettle();
     expect(find.byKey(const ValueKey<String>('dialog:official')), findsNothing);
@@ -535,7 +535,7 @@ void main() {
 
     await t.tap(find.byKey(const ValueKey<String>('missing-exe:link')));
     await t.pump();
-    expect(openedPages, ['https://github.com/FWGS/xash3d-fwgs/releases']);
+    expect(openedPages, ['https://github.com/FWGS/xash3d-fwgs/releases/tag/continuous']);
 
     await t.tap(button('Open folder'));
     await t.pump();
@@ -878,7 +878,7 @@ items:
 
   group('Install - Counter-Strike 1.6 responsive layout and resizing', () {
     const notice0 = 'Open-source engine only, needs valve/ and cstrike/ from your Steam or retail copy';
-    const notice1 = 'Download Xash3D FWGS and CS16Client from GitHub releases (rolling builds)';
+    const notice1 = 'Rolling GitHub builds verified by GitHub Releases API SHA-256 digest';
 
     for (final look in const <String>['re', 're-light', '2003']) {
       testWidgets('$look: wraps notice text inside dialog bounds and resizes larger/smaller with zero overflow', (t) async {

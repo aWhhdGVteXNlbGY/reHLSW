@@ -13,6 +13,56 @@ import 'package:rehlsw_platform/rehlsw_platform.dart' as plat;
 import 'model_test.dart' show q3;
 import 'support.dart';
 
+class _MegaFeedTestNet extends FakeNet {
+  _MegaFeedTestNet({required this.rows, required this.unprobedKeys, super.answers});
+  final List<ServerRecord> rows;
+  final Set<String> unprobedKeys;
+
+  @override
+  Future<InternetResult> scan(
+    GameDef d, {
+    void Function(String)? status,
+    ProbeProgress? progress,
+    Set<String> off = const {},
+    ListSink? listed,
+    RowSink? found,
+    SourcesSink? sources,
+    bool dropFakes = true,
+    bool Function(String host)? probeHost,
+    bool Function()? cancelled,
+  }) async {
+    listed?.call(rows);
+    progress?.call(rows.length - unprobedKeys.length, 0);
+    return InternetResult(rows, feedUsed: true, unprobedKeys: unprobedKeys);
+  }
+}
+
+class _HeldMegaScanNet extends FakeNet {
+  _HeldMegaScanNet({required this.rows, required this.scanHold, required this.onProgressSink});
+  final List<ServerRecord> rows;
+  final Completer<void> scanHold;
+  final void Function(ProbeProgress? p) onProgressSink;
+
+  @override
+  Future<InternetResult> scan(
+    GameDef d, {
+    void Function(String)? status,
+    ProbeProgress? progress,
+    Set<String> off = const {},
+    ListSink? listed,
+    RowSink? found,
+    SourcesSink? sources,
+    bool dropFakes = true,
+    bool Function(String host)? probeHost,
+    bool Function()? cancelled,
+  }) async {
+    onProgressSink(progress);
+    listed?.call(rows);
+    await scanHold.future;
+    return InternetResult(rows, feedUsed: true);
+  }
+}
+
 class _StreamingTestNet extends FakeNet {
   _StreamingTestNet({super.internet, super.answers});
 
@@ -249,7 +299,7 @@ void main() {
   });
 
   group('Top-to-bottom streaming Quick refresh and O(1) visible stats', () {
-    test('orders Wave 0 (viewport + buffer) before Wave 1, streams rows before pass ends without re-sorting, and updates stats', () async {
+    test('orders Wave 0 (viewport + buffer) before Wave 1, streams and re-sorts flushed batches cleanly, and updates stats', () async {
       final initial = <ServerRecord>[
         for (var i = 0; i < 60; i++)
           rec('Srv ${i.toString().padLeft(2, '0')}', '198.51.100.${i + 1}', 27960, players: 2, max: 16, ping: 10 + i),
@@ -271,6 +321,7 @@ void main() {
       // Position viewport at row 25..34 (10 visible).
       m.setViewport(25, 10);
       final beforeView = m.view;
+      final updatedRow = beforeView[25];
       expect(m.visiblePlayerCount, 120);
       expect(m.visibleLiveCount, 60);
 
@@ -286,17 +337,20 @@ void main() {
       expect(net.lastRequeryEps.length, 60);
       expect(net.lastRequeryEps[0], const Endpoint('198.51.100.26', 27960));
       expect(net.lastRequeryEps[9], const Endpoint('198.51.100.35', 27960));
+      // Status line uses fixed probe target denominator with no repeated server count.
+      expect(m.internetList!.listed, 60);
+      expect(m.internetList!.statusLine, 'Scanning: 0 of 60 servers');
 
       // Stream one answer mid-pass with a faster ping (1 ms) and more players (12).
       net.activeFound!(initial[25].copyWith(players: 12, pingMs: 1));
       await Future<void>.delayed(const Duration(milliseconds: 180));
 
       // Row updated in place, rowsTick fired BEFORE pass ended, visible stats updated by delta (+10),
-      // and _view identity/order stayed FROZEN (no cursor jump or teleport).
-      expect(beforeView[25].rec.players, 12);
-      expect(beforeView[25].rec.pingMs, 1);
+      // and view re-sorted cleanly so the 12-player server moves to the top.
+      expect(updatedRow.rec.players, 12);
+      expect(updatedRow.rec.pingMs, 1);
       expect(ticksDuringPass, greaterThanOrEqualTo(1));
-      expect(identical(m.view, beforeView), isTrue, reason: 'view order must stay frozen mid-pass');
+      expect(m.view.first, same(updatedRow), reason: 'flushed quickRefresh batch must keep sort order accurate');
       expect(m.visiblePlayerCount, 130, reason: 'incremental O(1) player count delta');
 
       // Finish pass.
@@ -304,9 +358,10 @@ void main() {
       await run;
       m.rowsTick.removeListener(onTick);
 
-      // Unanswered row 30 marked silent at pass end.
+      // Unanswered row 30 marked silent at pass end and sorted to the bottom.
       final row30 = m.internetList!.rows.firstWhere((r) => r.rec.host == '198.51.100.31');
       expect(row30.online, isFalse);
+      expect(m.view.last, same(row30));
     });
   });
 
@@ -374,7 +429,7 @@ void main() {
   });
 
   group('Viewport refresh (+5/+15 buffer, per-IP rotating cap, cooldowns, non-UDP exclusion, debounced cache)', () {
-    test('selects visible top-to-bottom, +15 below, +5 above, caps at 60 (80 if visible > 60), never sets scanning or re-sorts', () async {
+    test('selects visible top-to-bottom, +15 below, +5 above, caps at 60 (80 if visible > 60), never sets scanning, and re-sorts on completion', () async {
       var clock = DateTime(2026, 12, 27, 12, 0, 0);
       final initial = <ServerRecord>[
         for (var i = 0; i < 120; i++)
@@ -390,6 +445,7 @@ void main() {
       m.chooseGame(q3);
       await pumpEventQueue();
       final writesAfterScan = fs.cacheWrites;
+      final scanAt = m.internetList!.at;
 
       // Immediately after scan (< 60 s), stale viewport refresh skips everything.
       m.setViewport(20, 10);
@@ -398,7 +454,6 @@ void main() {
 
       // Advance 65 s -> stale viewport refresh runs: visible 20..29, below 30..44 (+15), above 15..19 (+5) = 30 rows.
       clock = clock.add(const Duration(seconds: 65));
-      final beforeView = m.view;
       var scanningSeen = false;
       m.addListener(() {
         if (m.internetList?.scanning == true) scanningSeen = true;
@@ -406,7 +461,10 @@ void main() {
       await m.refreshViewportIfStale();
 
       expect(scanningSeen, isFalse, reason: 'viewport refresh must never set g.scanning = true');
-      expect(identical(m.view, beforeView), isTrue, reason: 'viewport refresh must never re-sort mid-reading');
+      // 30 refreshed rows jumped to 10 players and must sort ahead of the remaining 2-player rows.
+      expect(m.view.first.rec.players, 10, reason: 'viewport refresh re-sorts cleanly on completion');
+      // Partial probe (30 of 120 rows) must NOT overwrite Last updated timestamp.
+      expect(m.internetList!.at, scanAt, reason: 'partial viewport probe must not overwrite g.at');
       expect(net.viewportRequeries, 1);
       expect(net.lastViewportEndpoints.length, 30);
       // Priority: visible 20..29 first, then below 30..44, then above 15..19.
@@ -434,7 +492,7 @@ void main() {
       ];
       final answers = <String, ServerRecord>{
         for (var i = 0; i < 24; i++)
-          if (i != 0) '198.51.100.88:${27015 + i}': initial[i].copyWith(players: 4),
+          if (i != 0) '198.51.100.88:${27015 + i}': initial[i].copyWith(map: 'q3dm17'),
       };
       final net = FakeNet(internet: {q3: initial}, answers: answers);
       final m = model(net: net, now: () => clock);
@@ -517,7 +575,7 @@ void main() {
       expect(m.internetList!.rows.first.rec.players, 8);
     });
 
-    test('in-place viewport refresh marks order dirty for later sortBy without jumping on noteOnly', () async {
+    test('viewport refresh re-sorts cleanly on completion while preserving selection', () async {
       var clock = DateTime(2026, 12, 27, 12, 0, 0);
       final initial = <ServerRecord>[
         rec('High', '198.51.100.1', 27960, players: 12, max: 16, ping: 20),
@@ -538,21 +596,363 @@ void main() {
 
       final beforeView = m.view;
       expect(beforeView.map((r) => r.rec.name).toList(), <String>['High', 'Mid', 'Low']);
+      final picked = beforeView[0];
+      m.select(picked);
 
       clock = clock.add(const Duration(seconds: 70));
       m.setViewport(0, 10);
       await m.refreshViewportIfStale();
-      // View stays frozen while reading, even after noteOnly (e.g. Ctrl+C copy).
-      expect(identical(m.view, beforeView), isTrue);
-      m
-        ..note = 'Copied 198.51.100.1:27960'
-        ..noteOnly();
-      expect(identical(m.view, beforeView), isTrue);
+      // View re-sorts cleanly even with a selected row, and selection stays bound to High.
+      expect(m.view.map((r) => r.rec.name).toList(), <String>['Low', 'High', 'Mid']);
+      expect(m.selected, same(picked));
 
-      // Clicking Players sort now re-sorts fresh (ascending: Mid=6, High=12, Low=15) instead of stale flipOnly.
+      // Clicking Players sort reverses cleanly to ascending: Mid=6, High=12, Low=15.
       m.sortBy('players');
       expect(m.sortAsc, isTrue);
       expect(m.view.map((r) => r.rec.name).toList(), <String>['Mid', 'High', 'Low']);
+
+      // Unselected at top (viewportFirst == 0): viewport refresh re-sorts at pass end.
+      m.select(null);
+      net.answers['198.51.100.3:27960'] = initial[2].copyWith(players: 2);
+      clock = clock.add(const Duration(seconds: 70));
+      await m.refreshViewportIfStale();
+      expect(m.view.map((r) => r.rec.name).toList(), <String>['Low', 'Mid', 'High']);
+    });
+
+    test('viewportMiss keeps row online on 1st miss without 0-ping bar, then marks silent on 2nd miss', () async {
+      var clock = DateTime(2026, 12, 27, 12, 0, 0);
+      final initial = <ServerRecord>[rec('Alpha', '198.51.100.1', 27960, players: 4, ping: 25)];
+      final net = FakeNet(internet: {q3: initial}, answers: const <String, ServerRecord>{});
+      final m = model(net: net, now: () => clock);
+      addTearDown(m.dispose);
+      m.chooseGame(q3);
+      await pumpEventQueue();
+      final r = m.internetList!.rows.single;
+      expect(r.online, isTrue);
+      expect(r.pings, <int>[25]);
+
+      // 1st miss: row stays online, consecutiveSilent == 1, no 0 pushed into pings.
+      clock = clock.add(const Duration(seconds: 70));
+      await m.refreshViewportIfStale();
+      expect(r.online, isTrue);
+      expect(r.consecutiveSilent, 1);
+      expect(r.pings, <int>[25]);
+
+      // 2nd consecutive miss: row flips offline, consecutiveSilent == 2, 0 pushed into pings.
+      clock = clock.add(const Duration(seconds: 70));
+      await m.refreshViewportIfStale();
+      expect(r.online, isFalse);
+      expect(r.consecutiveSilent, 2);
+      expect(r.pings, <int>[25, 0]);
+    });
+
+    test('both auto and manual quickRefresh re-sort cleanly on completion', () async {
+      final initial = <ServerRecord>[
+        rec('Alpha', '198.51.100.1', 27960, players: 10, max: 16, ping: 20),
+        rec('Beta', '198.51.100.2', 27960, players: 2, max: 16, ping: 30),
+      ];
+      final answers = <String, ServerRecord>{
+        '198.51.100.1:27960': initial[0].copyWith(players: 1),
+        '198.51.100.2:27960': initial[1].copyWith(players: 14),
+      };
+      final net = _StreamingTestNet(internet: {q3: initial}, answers: answers);
+      final m = model(net: net);
+      addTearDown(m.dispose);
+      m.chooseGame(q3);
+      await pumpEventQueue();
+      expect(m.view.map((r) => r.rec.name).toList(), <String>['Alpha', 'Beta']);
+
+      // Auto quickRefresh re-sorts cleanly instead of leaving scrambled rows.
+      await m.quickRefresh(auto: true);
+      expect(m.view.map((r) => r.rec.name).toList(), <String>['Beta', 'Alpha']);
+
+      // Manual quickRefresh also re-sorts immediately at pass end.
+      answers['198.51.100.1:27960'] = initial[0].copyWith(players: 16);
+      await m.quickRefresh(auto: false);
+      expect(m.view.map((r) => r.rec.name).toList(), <String>['Alpha', 'Beta']);
+    });
+
+    test('isTrafficPaused is focus-dependent while playing and restores timers on Alt-Tab back', () async {
+      var clock = DateTime(2026, 12, 27, 12, 0, 0);
+      final initial = <ServerRecord>[rec('Alpha', '198.51.100.1', 27960, players: 2, ping: 30)];
+      final net = FakeNet(
+        internet: {q3: initial},
+        answers: {'198.51.100.1:27960': initial.first.copyWith(players: 9)},
+      );
+      final m = model(net: net, now: () => clock);
+      addTearDown(m.dispose);
+      m.chooseGame(q3);
+      await pumpEventQueue();
+      m.startAutoRefresh();
+
+      // Launching a game while reHLSW is focused does NOT pause traffic or kill refresh.
+      m.setPlaying('Quake 3 Arena on 198.51.100.1:27960');
+      expect(m.isTrafficPaused, isFalse);
+      expect(m.isViewportRefreshPaused, isFalse);
+
+      // Once game window takes focus (inactive: true), traffic pauses immediately.
+      m.setAppLifecycle(hidden: false, inactive: true, stateName: 'inactive');
+      expect(m.isTrafficPaused, isTrue);
+      expect(m.isViewportRefreshPaused, isTrue);
+      clock = clock.add(const Duration(seconds: 70));
+      await m.refreshViewportIfStale();
+      expect(net.viewportRequeries, 0);
+
+      // Alt-Tab back to reHLSW while game still runs (resumed): unpauses and refreshes stale viewport.
+      m.setAppLifecycle(hidden: false, inactive: false, stateName: 'resumed');
+      await pumpEventQueue();
+      expect(m.isTrafficPaused, isFalse);
+      expect(m.isViewportRefreshPaused, isFalse);
+      expect(net.viewportRequeries, 1);
+      expect(m.internetList!.rows.first.rec.players, 9);
+    });
+
+    test('refreshViewport updates g.at only on non-scroll full-coverage probes, not scroll probes', () async {
+      var clock = DateTime(2026, 12, 27, 12, 0, 0);
+      final initial = <ServerRecord>[rec('Alpha', '198.51.100.1', 27960, players: 2, ping: 30)];
+      final net = FakeNet(
+        internet: {q3: initial},
+        answers: {'198.51.100.1:27960': initial.first.copyWith(players: 6, pingMs: 22)},
+      );
+      final m = model(net: net, now: () => clock);
+      addTearDown(m.dispose);
+      m.chooseGame(q3);
+      await pumpEventQueue();
+      final beforeAt = m.internetList!.at;
+      expect(beforeAt, clock);
+
+      // Scroll probe never overwrites Last updated.
+      clock = clock.add(const Duration(seconds: 75));
+      await m.refreshViewportIfStale(trigger: 'scroll');
+      expect(m.internetList!.at, beforeAt);
+
+      // Full-coverage open probe (>= 50% of list answered) updates Last updated.
+      clock = clock.add(const Duration(seconds: 75));
+      await m.refreshViewportIfStale(trigger: 'open');
+      expect(m.internetList!.at, clock);
+    });
+
+    test('openOnly and toggleOpen do not dirty view or trigger duplicate game-switch rebuilds', () async {
+      final initial = <ServerRecord>[
+        rec('OA Base', '198.51.100.1', 27960, game: 'OpenArena').copyWith(folder: 'baseoa'),
+        rec('OA Mod', '198.51.100.2', 27960, game: 'OpenArena').copyWith(folder: 'oax'),
+      ];
+      final m = model(net: FakeNet(internet: {'OpenArena': initial}));
+      addTearDown(m.dispose);
+      m.chooseGame('OpenArena');
+      await pumpEventQueue();
+      final viewBefore = m.view;
+
+      m.openOnly('OpenArena');
+      expect(identical(m.view, viewBefore), isTrue, reason: 'openOnly must not invalidate sorted view');
+      m.toggleOpen('OpenArena');
+      expect(identical(m.view, viewBefore), isTrue, reason: 'toggleOpen must not invalidate sorted view');
+    });
+
+    test('childrenOf hides empty/whitespace and all-fake mods when hideFake is on and countLine formats thousands', () async {
+      final oa = catalog.byKey('openarena')!;
+      final rows = <ServerRecord>[
+        rec('OA Stock', '198.51.100.1', 27960, game: oa.name).copyWith(folder: 'baseoa'),
+        rec('OA BlankFolder', '198.51.100.2', 27960, game: oa.name).copyWith(folder: '   '),
+        // Fake server (players > max) in an otherwise empty mod folder.
+        rec('OA FakeMod', '198.51.100.3', 27960, game: oa.name, players: 99, max: 16).copyWith(folder: 'fakemod'),
+      ];
+      final m = model(net: FakeNet(internet: {oa.name: rows}));
+      addTearDown(m.dispose);
+      m.chooseGame(oa.name);
+      await pumpEventQueue();
+
+      expect(m.hideFake, isTrue);
+      expect(m.childrenOf(oa.name), isEmpty, reason: 'no chevron when only blank or fake-hidden mod folders exist');
+      m.toggleOpen(oa.name);
+      expect(m.isOpen(oa.name), isFalse, reason: 'toggleOpen is a no-op when childrenOf is empty');
+
+      // Showing fakes reveals the mod folder again.
+      m.setFilters(fake: false);
+      expect(m.childrenOf(oa.name), hasLength(1));
+
+      // Count line formats >= 1,000 with commas consistently.
+      final many = <ServerRecord>[
+        for (var i = 0; i < 1205; i++)
+          rec('Srv $i', '198.51.${i ~/ 250}.${(i % 250) + 1}', 27960, players: 1, max: 16, ping: 20),
+      ];
+      final m2 = model(net: FakeNet(internet: {q3: many}));
+      addTearDown(m2.dispose);
+      m2.chooseGame(q3);
+      await pumpEventQueue();
+      m2.internetList!.leftOut = 1234;
+      m2.touched();
+      expect(m2.countLine.$1, startsWith('1,205 servers (1,234 fake hidden)   Last updated: '));
+      expect(m2.countLine.$2, '1,234 fake hidden');
+    });
+
+    test('mega-feed refreshAll sets probeTarget to populated + empty cap instead of total feed rows', () async {
+      final ark = catalog.byKey('ark_evolved')!;
+      final hold = Completer<void>();
+      final rows = <ServerRecord>[
+        for (var i = 0; i < 400; i++)
+          ServerRecord(
+            name: 'Pop $i',
+            game: ark.name,
+            players: 5,
+            max: 70,
+            map: 'TheIsland',
+            pingMs: 0,
+            host: '198.51.${i ~/ 200}.${(i % 200) + 1}',
+            port: 7777,
+            queryPort: 27015,
+          ),
+        for (var i = 0; i < 9700; i++)
+          ServerRecord(
+            name: 'Empty $i',
+            game: ark.name,
+            players: 0,
+            max: 70,
+            map: 'TheIsland',
+            pingMs: 0,
+            host: '198.52.${(i ~/ 200) % 250}.${(i % 200) + 1}',
+            port: 7777 + (i ~/ 50000),
+            queryPort: 27015 + (i ~/ 50000),
+          ),
+      ];
+      ProbeProgress? progressSink;
+      final net = _HeldMegaScanNet(
+        rows: rows,
+        scanHold: hold,
+        onProgressSink: (p) => progressSink = p,
+      );
+      final m = model(net: net);
+      m.hasSteamKey = () => false;
+      m.hasFeedUrl = () => true;
+      addTearDown(m.dispose);
+      m.chooseGame(ark.name);
+      await pumpEventQueue();
+
+      // 400 populated + 2,000 capped empty = 2,400 actual probe targets (not 10,100 listed rows).
+      expect(m.internetList!.probeTarget, 2400);
+      progressSink?.call(1800, 1783);
+      expect(m.internetList!.statusLine, 'Scanning: 1,783 of 2,400 servers');
+
+      hold.complete();
+      await pumpEventQueue();
+      expect(m.internetList!.probeTarget, 0);
+    });
+
+    test('setAppLifecycle(resumed) after a brief inactive blip does not reset active periodic viewport timer', () async {
+      var clock = DateTime(2026, 12, 27, 12, 0, 0);
+      final initial = <ServerRecord>[rec('Alpha', '198.51.100.1', 27960, players: 2, ping: 30)];
+      final net = FakeNet(
+        internet: {q3: initial},
+        answers: {'198.51.100.1:27960': initial.first.copyWith(players: 4, pingMs: 25)},
+      );
+      final m = model(net: net, now: () => clock);
+      addTearDown(m.dispose);
+      m.chooseGame(q3);
+      await pumpEventQueue();
+      m.setAutoRefreshSeconds(30);
+      m.startAutoRefresh();
+
+      // Short inactive/resumed focus blip (< 15 s) while not playing must NOT restart the running 30 s timer.
+      m.setAppLifecycle(hidden: false, inactive: true, stateName: 'inactive');
+      expect(m.isViewportRefreshPaused, isFalse);
+      m.setAppLifecycle(hidden: false, inactive: false, stateName: 'resumed');
+      expect(m.isViewportRefreshPaused, isFalse);
+      expect(net.viewportRequeries, 0);
+
+      // Verify the timer still fires after full pause/resume cycle (when timer WAS cancelled).
+      m.setAppLifecycle(hidden: true, inactive: false, stateName: 'hidden');
+      expect(m.isViewportRefreshPaused, isTrue);
+      clock = clock.add(const Duration(seconds: 70));
+      m.setAppLifecycle(hidden: false, inactive: false, stateName: 'resumed');
+      await pumpEventQueue();
+      expect(net.viewportRequeries, 1);
+    });
+
+    test('cached non-viewport gs1 game with up to 150 rows triggers autoQuickRefresh on open', () async {
+      var clock = DateTime(2026, 12, 27, 12, 0, 0);
+      final ut = catalog.byKey('ut99')!;
+      expect(ut.family, 'gs1');
+      final initial = <ServerRecord>[
+        for (var i = 0; i < 79; i++)
+          ServerRecord(
+            name: 'UT $i',
+            game: ut.name,
+            players: 2,
+            max: 16,
+            map: 'DM-Deck16][',
+            pingMs: 30,
+            host: '198.51.100.${i + 1}',
+            port: 7777,
+            queryPort: 7778,
+          ),
+      ];
+      final answers = <String, ServerRecord>{
+        for (final r in initial) '${r.host}:${r.queryPort}': r.copyWith(players: 4),
+      };
+      final net = _StreamingTestNet(internet: {ut.name: initial}, answers: answers);
+      final m = model(net: net, now: () => clock);
+      addTearDown(m.dispose);
+      expect(m.supportsViewportRefresh(ut), isFalse);
+      m.chooseGame(ut.name);
+      await pumpEventQueue();
+      expect(net.requeries, 0);
+
+      // Switch away, advance > 300 s, switch back -> 79 cached gs1 rows auto-refresh (<= 150 cap).
+      m.chooseGame(q3);
+      await pumpEventQueue();
+      clock = clock.add(const Duration(seconds: 310));
+      m.chooseGame(ut.name);
+      await pumpEventQueue();
+      expect(net.requeries, 1);
+    });
+
+    test('unprobed mega-feed empty rows stay online and ping on scroll, while probed unanswered rows mark silent', () async {
+      final ark = catalog.byKey('ark_evolved')!;
+      final popDead = ServerRecord(
+        name: 'Pop Dead',
+        game: ark.name,
+        players: 12,
+        max: 70,
+        map: 'TheIsland',
+        pingMs: 0,
+        host: '198.51.100.1',
+        port: 7777,
+        queryPort: 27015,
+      );
+      final emptyUnprobed = ServerRecord(
+        name: 'Empty Unprobed',
+        game: ark.name,
+        players: 0,
+        max: 70,
+        map: 'TheIsland',
+        pingMs: 0,
+        host: '198.51.100.2',
+        port: 7777,
+        queryPort: 27015,
+      );
+      final net = _MegaFeedTestNet(
+        rows: <ServerRecord>[popDead, emptyUnprobed],
+        unprobedKeys: const <String>{'198.51.100.2:7777'},
+        answers: <String, ServerRecord>{
+          '198.51.100.2:27015': emptyUnprobed.copyWith(players: 3, pingMs: 42),
+        },
+      );
+      final m = model(net: net);
+      addTearDown(m.dispose);
+      m.chooseGame(ark.name);
+      await pumpEventQueue();
+
+      final byKey = {for (final r in m.internetList!.rows) r.key: r};
+      expect(byKey['198.51.100.1:7777']!.online, isFalse, reason: 'probed unanswered populated row marks silent');
+      expect(byKey['198.51.100.2:7777']!.online, isTrue, reason: 'unprobed mega-feed empty row stays online');
+      expect(byKey['198.51.100.2:7777']!.pending, isFalse);
+
+      // Immediately scrolling to the unprobed row pings it live without waiting 60 s.
+      m.setViewport(0, 10);
+      await m.refreshViewportIfStale(trigger: 'scroll');
+      expect(net.viewportRequeries, 1);
+      expect(byKey['198.51.100.2:7777']!.rec.pingMs, 42);
+      expect(byKey['198.51.100.2:7777']!.rec.players, 3);
     });
   });
 

@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:rehlsw/core/ui_settings.dart';
 import 'package:rehlsw/main.dart';
 import 'package:rehlsw/ui/servers/details_band.dart';
+import 'package:rehlsw/ui/widgets/paint.dart' show RehlswIcon, SkinIcon;
 
 typedef _Rows = List<List<(String, bool, bool)>>;
 
@@ -65,5 +66,36 @@ void main() {
     await t.pump();
     final names2 = <String>[for (final e in t.widgetList<Text>(find.byType(Text))) e.data ?? ''];
     expect(names2.indexOf('r'), lessThan(names2.indexOf('s')), reason: 'the order given: ${names2.join(',')}');
+  });
+
+  testWidgets('BandTable sort chevron points down for default descending Score and flips up/down on clicks', (t) async {
+    final ui = UiSettings.memory();
+    final cols = <BandColumn>[
+      const BandColumn('Name', 150),
+      const BandColumn('Score', 60, right: true, sorted: true),
+    ];
+    final rows = <List<(String, bool, bool)>>[
+      [_c('Top'), _c('99')],
+      [_c('Low'), _c('10')],
+    ];
+    _now.value = (cols, rows);
+    await t.pumpWidget(_table(ui));
+    await t.pump();
+
+    RehlswIcon chevronIcon() => t.widget<SkinIcon>(find.descendant(of: find.byKey(const ValueKey<String>('header:players')), matching: find.byType(SkinIcon))).icon;
+
+    // Default pre-sorted Score (99, 10) is descending -> chevronDown.
+    expect(chevronIcon(), RehlswIcon.chevronDown);
+
+    // Click Score once -> ascending (10, 99) -> chevronUp.
+    final state = t.state<BandTableState>(find.byType(BandTable));
+    state.sortBy(1);
+    await t.pump();
+    expect(chevronIcon(), RehlswIcon.chevronUp);
+
+    // Click Score again -> descending (99, 10) -> chevronDown.
+    state.sortBy(1);
+    await t.pump();
+    expect(chevronIcon(), RehlswIcon.chevronDown);
   });
 }

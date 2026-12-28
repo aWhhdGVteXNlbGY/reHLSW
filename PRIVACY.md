@@ -10,7 +10,7 @@ When reHLSW contacts a remote server, that server receives your IP address and s
 
 Each automatic request below can be turned off in Settings:
 
-- Built-in Steam server feed (`master.rehlsw.workers.dev`): read-only HTTPS GET requests for static Steam server snapshots (and classic-game snapshots for Web Lite). Uncheck `Use built-in Steam server feed` in `Settings > Master Servers > Steam` to disable it, or set a custom HTTPS feed URL. The hosted Steam feed backend code is maintained separately, and the desktop app works without it.
+- Built-in Steam server feed (`master.rehlsw.workers.dev`): read-only HTTPS GET requests for static Steam server snapshots (and classic-game snapshots for reHLSW Web). Uncheck `Use built-in Steam server feed` in `Settings > Master Servers > Steam` to disable it, or set a custom HTTPS feed URL. The hosted Steam feed backend code is maintained separately, and the desktop app works without it.
 - Shared fake-server blocklist (`master.rehlsw.workers.dev`): read-only HTTPS GET requests for the shared observer fake-server blocklist. Uncheck `Use shared fake-server blocklist` in `Settings > Master Servers > Steam` to disable it.
 - Signed app update check (`github.com` and `api.github.com`): checks for a newer signed `update.json` release manifest about every 20 hours. Can be disabled in Settings (and is automatically disabled on APT, DNF, and Flatpak installs).
 - Installed game client update check (`github.com`, `api.github.com`, and configured client release hosts): checks installed open-source clients for newer versions 30 seconds after start and every 24 hours thereafter. Can be disabled in Settings.
@@ -53,9 +53,9 @@ Entering a Steam Web API key is strictly optional. If you configure one:
 - Storage: on Windows, protected with per-user Windows DPAPI (`CryptProtectData` with app-specific entropy). On Linux, stored in a `0600` owner-only file with local machine-id obfuscation (not an OS keyring). Checking `Session only` keeps the key in memory only and never writes it to disk.
 - Scope and revocation: a Steam Web API key cannot log into your account, change your password or email, bypass Steam Guard, use your Steam Wallet or Community Market, or accept, confirm, or cancel trades. If a key leaks, it has write access to `IGameServersService` (Game Server Login Tokens on your account), read access to trade offers and profile data per your privacy settings, and shares your 100,000 calls/day quota. Never share your key, and revoke it in one click at `https://steamcommunity.com/dev/apikey`.
 
-## reHLSW Web Lite
+## reHLSW Web
 
-[reHLSW Web Lite](https://lite.rehlsw.workers.dev) is the read-only browser edition hosted on Cloudflare Workers:
+[reHLSW Web](https://lite.rehlsw.workers.dev) is the read-only browser edition hosted on Cloudflare Workers:
 
 - Fetches server snapshots and lists from `master.rehlsw.workers.dev` (Steam games and classic-game snapshots) and the WARDOGS API (`api.wardogservers.com`, with join links via `wardogserverlist.com`).
 - Stores UI preferences (skin, theme, filters, and favorites) locally in your browser's `localStorage`.

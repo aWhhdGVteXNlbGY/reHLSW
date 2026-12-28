@@ -431,4 +431,130 @@ void main() {
       expect(fOff.match(community, cat), isFalse);
     });
   });
+
+  group('L4D1 campaign maps and Steam Workshop prefix stripping', () {
+    test('detects L4D1 by game title, key, folder, and Steam AppID 500', () {
+      expect(isL4d1GameName('Left 4 Dead'), isTrue);
+      expect(isL4d1GameName('left4dead'), isTrue);
+      expect(isL4d1GameName('Left 4 Dead 2'), isFalse);
+      expect(isL4d1Server(appId: 500), isTrue);
+      expect(isL4d1Server(folder: 'left4dead'), isTrue);
+      expect(isL4d1Server(game: 'Left 4 Dead'), isTrue);
+      expect(isL4d1Server(game: 'Left 4 Dead 2', folder: 'left4dead2', appId: 550), isFalse);
+    });
+
+    test('maps all 26 official L4D1 maps and l4d_vs_* variants to readable labels', () {
+      expect(l4d1OfficialMaps.length, 26);
+      expect(l4d1MapLabel('l4d_hospital01_apartment'), 'No Mercy 1/5');
+      expect(l4d1MapLabel('l4d_hospital05_rooftop'), 'No Mercy 5/5');
+      expect(l4d1MapLabel('l4d_vs_hospital01_apartment'), 'No Mercy 1/5');
+      expect(l4d1MapLabel('l4d_vs_hospital05_rooftop'), 'No Mercy 5/5');
+      expect(l4d1MapLabel('l4d_garage01_alleys'), 'Crash Course 1/2');
+      expect(l4d1MapLabel('l4d_garage02_lots'), 'Crash Course 2/2');
+      expect(l4d1MapLabel('l4d_smalltown01_caves'), 'Death Toll 1/5');
+      expect(l4d1MapLabel('l4d_vs_smalltown05_houseboat'), 'Death Toll 5/5');
+      expect(l4d1MapLabel('l4d_airport01_greenhouse'), 'Dead Air 1/5');
+      expect(l4d1MapLabel('l4d_vs_airport05_runway'), 'Dead Air 5/5');
+      expect(l4d1MapLabel('l4d_farm01_hilltop'), 'Blood Harvest 1/5');
+      expect(l4d1MapLabel('l4d_vs_farm05_cornfield'), 'Blood Harvest 5/5');
+      expect(l4d1MapLabel('l4d_river01_docks'), 'The Sacrifice 1/3');
+      expect(l4d1MapLabel('l4d_river02_barge'), 'The Sacrifice 2/3');
+      expect(l4d1MapLabel('l4d_river03_port'), 'The Sacrifice 3/3');
+      expect(l4d1MapLabel('l4d_sv_lighthouse'), 'The Last Stand');
+      expect(l4d1MapLabel('custom_l4d1_map'), isNull);
+
+      expect(displayMapName('Left 4 Dead', 'l4d_vs_hospital03_sewers'), 'No Mercy 3/5');
+      expect(detailMapName('Left 4 Dead', 'l4d_vs_hospital03_sewers'), 'No Mercy 3/5 (l4d_vs_hospital03_sewers)');
+      expect(displayMapName('Counter-Strike 1.6', 'l4d_hospital01_apartment'), 'l4d_hospital01_apartment');
+    });
+
+    test('stripWorkshopPrefix strips workshop/<id>/ for display while detailMapName keeps raw map', () {
+      expect(stripWorkshopPrefix('workshop/123456789/de_dust2'), 'de_dust2');
+      expect(stripWorkshopPrefix('workshop/42/maps/my_map'), 'maps/my_map');
+      expect(stripWorkshopPrefix('workshop/999/'), 'workshop/999/');
+      expect(stripWorkshopPrefix('de_dust2'), 'de_dust2');
+      expect(stripWorkshopPrefix(''), '');
+
+      expect(displayMapName('Counter-Strike: Global Offensive', 'workshop/243702660/aim_botz'), 'aim_botz');
+      expect(detailMapName('Counter-Strike: Global Offensive', 'workshop/243702660/aim_botz'), 'workshop/243702660/aim_botz');
+      expect(displayMapName('Left 4 Dead 2', 'workshop/77777/my_custom_m1'), 'my_custom_m1');
+      expect(detailMapName('Left 4 Dead 2', 'workshop/77777/my_custom_m1'), 'workshop/77777/my_custom_m1');
+
+      final cat = Rig.catalog;
+      final l4d1Row = ServerRow(name: 'L4D1 Pub', game: 'Left 4 Dead', map: 'l4d_vs_farm03_bridge', folder: 'left4dead');
+      expect(l4d1Row.isL4d1Row, isTrue);
+      expect(l4d1Row.displayMap, 'Blood Harvest 3/5');
+      expect((ServerFilter()..map = 'blood harvest').match(l4d1Row, cat), isTrue);
+      expect((ServerFilter()..map = 'l4d_vs_farm03').match(l4d1Row, cat), isTrue);
+
+      final wsRow = ServerRow(name: 'CSGO WS', game: 'Counter-Strike: Global Offensive', map: 'workshop/243702660/aim_botz');
+      expect(wsRow.displayMap, 'aim_botz');
+      expect(wsRow.map, 'workshop/243702660/aim_botz');
+    });
+
+    test('normalizes Chinese localized L4D2 official campaign names and resolves chapter stage', () {
+      final l4d1Def = Rig.catalog.byKey('left4dead')!;
+      final l4d2DefCat = Rig.catalog.byKey('left4dead2')!;
+      final csDef = Rig.catalog.byKey('counterstrike16')!;
+
+      // Dead Center 1:Hotel, Dead Center 4:Atrium, Dark Carnival 1:Highway, No Mercy 5:Rooftop, The Last Stand 2
+      const dc1 = '\u6b7b\u4ea1\u4e2d\u5fc3 1:\u65c5\u9986';
+      const dc4 = '\u6b7b\u4ea1\u4e2d\u5fc3 4:\u4e2d\u5ead';
+      const dark1 = '\u9ed1\u8272\u72c2\u6b22\u8282 1:\u9ad8\u901f\u516c\u8def';
+      const nm5 = '\u6beb\u4e0d\u7559\u60c5 5:\u5c4b\u9876';
+      const tls2 = '\u4e34\u6b7b\u4e00\u640f 2:\u706f\u5854';
+      const dcOutOfRange = '\u6b7b\u4ea1\u4e2d\u5fc3 5:\u65e0\u6548';
+
+      expect(l4d2MapLabel(dc1), 'Dead Center 1/4');
+      expect(l4d2MapLabel(dc4), 'Dead Center 4/4');
+      expect(l4d2MapLabel(dark1), 'Dark Carnival 1/5');
+      expect(l4d2MapLabel(nm5), 'No Mercy 5/5');
+      expect(l4d2MapLabel(tls2), 'The Last Stand 2/2');
+      expect(l4d2MapLabel(dcOutOfRange), isNull);
+
+      expect(displayMapName('Left 4 Dead 2', dc1), 'Dead Center 1/4');
+      expect(detailMapName('Left 4 Dead 2', dc4), 'Dead Center 4/4 ($dc4)');
+      expect(l4d2VtfCandidates(dc1), ['c1m1_hotel', 'c1']);
+
+      expect(l4dChapterStage(l4d2DefCat, 'c1m1_hotel'), 'start');
+      expect(l4dChapterStage(l4d2DefCat, 'c1m2_streets'), '');
+      expect(l4dChapterStage(l4d2DefCat, 'c1m4_atrium'), 'finale');
+      expect(l4dChapterStage(l4d2DefCat, dc1), 'start');
+      expect(l4dChapterStage(l4d2DefCat, dc4), 'finale');
+      expect(l4dChapterStage(l4d1Def, 'l4d_hospital01_apartment'), 'start');
+      expect(l4dChapterStage(l4d1Def, 'l4d_vs_hospital05_rooftop'), 'finale');
+      expect(l4dChapterStage(l4d1Def, 'l4d_hospital03_sewers'), '');
+      expect(l4dChapterStage(l4d1Def, 'l4d_sv_lighthouse'), '');
+      expect(l4dChapterStage(null, 'l4d_hospital01_apartment'), 'start');
+      expect(l4dChapterStage(null, dc4), 'finale');
+      expect(l4dChapterStage(csDef, 'c1m1_hotel'), '');
+
+      // Crash Course 1/2 (slash must not strip campaign prefix) and Dark Carnival [Highway] (chapter title without digit).
+      const cc1 = '\u5760\u673a\u9669\u9014 1/2';
+      const cc2 = '\u5760\u673a\u9669\u9014 2/2';
+      const ccBare = '\u5760\u673a\u9669\u9014';
+      const dcHighway = '\u9ed1\u8272\u72c2\u6b22\u8282 [\u9ad8\u901f\u516c\u8def]';
+      const dcBare = '\u9ed1\u8272\u72c2\u6b22\u8282';
+      expect(l4d2MapLabel(cc1), 'Crash Course 1/2');
+      expect(l4d2MapLabel(cc2), 'Crash Course 2/2');
+      expect(l4d2MapLabel(ccBare), 'Crash Course');
+      expect(l4d2MapLabel(dcHighway), 'Dark Carnival 1/5');
+      expect(l4d2MapLabel(dcBare), 'Dark Carnival');
+      expect(displayMapName('Left 4 Dead 2', cc1), 'Crash Course 1/2');
+      expect(displayMapName('Left 4 Dead 2', dcHighway), 'Dark Carnival 1/5');
+      expect(l4d2VtfCandidates(cc1), ['c9m1_alleys', 'c9']);
+      expect(l4d2VtfCandidates(dcHighway), ['c2m1_highway', 'c2']);
+
+      // Feed decoder drops Chinese ad spam in L4D2 mode while keeping canonical keywords.
+      final feedAd = decodeFeedRow(l4d2Def, {
+        'a': '155.133.244.76:27018',
+        'n': 'CN Server',
+        'm': 'c1m1_hotel',
+        'g': 'left4dead2',
+        'i': 550,
+        't': 'AAA\u59dc\u4e1d\u513f\u6279\u53d1',
+      });
+      expect(feedAd?.mode, '');
+    });
+  });
 }

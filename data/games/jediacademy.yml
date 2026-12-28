@@ -21,6 +21,17 @@ games:
       match:
         - version: \(internal\)JAmp:.*
         - version: JAmp:.*
+    modes:
+      0: Free For All
+      1: Holocron
+      2: Jedi Master
+      3: Duel
+      4: Power Duel
+      5: Single Player
+      6: Team FFA
+      7: Siege
+      8: Capture the Flag
+      9: Capture the Ysalamiri
 
 join-templates:
   games:

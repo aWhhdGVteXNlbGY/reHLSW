@@ -313,6 +313,7 @@ void main() {
     final allowed = <String, Pattern>{
       'lib/core/desktop_io.dart': RegExp(r'Process\.(start|run|runSync)\(|ShellExecute'), // behind DesktopPlatform.current
       'lib/core/game_actions.dart': 'Process.start(', // GameActionSys.real, behind check.actions
+      'lib/core/install.dart': RegExp(r'Process\.(run|runSync)\('), // 7z tool probe and extraction, behind CheckRun.current
       'lib/core/join.dart': 'Process.start(', // IoProcessLauncher, behind check.launcher
       'lib/core/linux_runner.dart': 'Process.start(', // Linux installer, behind CheckRun.current
       'lib/core/services.dart': 'Process.start(', // realLaunch, behind check.restart

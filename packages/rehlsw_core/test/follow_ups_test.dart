@@ -274,4 +274,60 @@ void main() {
     expect(crossLines.firstWhere((x) => x.$1 == 'Version').$2, 'reHLDSWON 1.1 (143e6ae), 1.1.2.7/Stdio (Linux, Dedicated, WON/Steam P48 + P46)');
     expect(crossLines.firstWhere((x) => x.$1 == 'AddOns').$2, 'None');
   });
+
+  test('rehldsWonTargets returns empty for Source games even with crossplay text and skips non-GoldSrc appIds', () {
+    final r = Rig();
+    final kf2 = r.game('Killing Floor 2');
+    final kf2Row = const ServerRecord(
+      name: 'KF2 Crossplay Server',
+      game: 'Killing Floor 2',
+      players: 4,
+      max: 6,
+      map: 'KF-BioticsLab',
+      pingMs: 25,
+      host: '9.9.11.1',
+      port: 7777,
+      desc: 'crossplay',
+      proto: 17,
+      appId: 232090,
+    );
+    expect(rehldsWonTargets(r.q, kf2, [kf2Row], 10), isEmpty);
+
+    final css = r.game('Counter-Strike: Source');
+    final cssRow = const ServerRecord(
+      name: 'CSS Crossplay',
+      game: 'Counter-Strike: Source',
+      players: 8,
+      max: 32,
+      map: 'de_dust2',
+      pingMs: 20,
+      host: '9.9.11.2',
+      port: 27015,
+      desc: 'crossplay',
+      proto: 17,
+      appId: 240,
+    );
+    expect(rehldsWonTargets(r.q, css, [cssRow], 10), isEmpty);
+
+    // Even under a GoldSrc catalog entry, a row carrying a Source appId (e.g. 240 or 232090) is skipped.
+    final cs16 = r.game('Counter-Strike 1.6');
+    final bogusApp = const ServerRecord(
+      name: 'Crossplay Mismatch',
+      game: 'Counter-Strike 1.6',
+      players: 4,
+      max: 16,
+      map: 'de_dust2',
+      pingMs: 20,
+      host: '9.9.11.3',
+      port: 27015,
+      desc: 'crossplay',
+      proto: 48,
+      appId: 232090,
+    );
+    expect(rehldsWonTargets(r.q, cs16, [bogusApp], 10), isEmpty);
+
+    // Genuine GoldSrc row with crossplay text IS selected.
+    final realCross = bogusApp.copyWith(appId: 10);
+    expect(rehldsWonTargets(r.q, cs16, [realCross], 10), [0]);
+  });
 }

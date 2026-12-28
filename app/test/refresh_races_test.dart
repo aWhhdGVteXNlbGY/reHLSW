@@ -63,6 +63,7 @@ class _RaceNet extends FakeNet {
     RowSink? found,
     SourcesSink? sources,
     bool dropFakes = true,
+    bool Function(String host)? probeHost,
     bool Function()? cancelled,
   }) async {
     if (!manualScans) {

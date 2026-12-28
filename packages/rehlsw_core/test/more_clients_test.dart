@@ -226,18 +226,24 @@ void main() {
     expect([for (final m in clientsFor(win, 'quake3')) m.source].where((s) => s.contains('defrag')), isEmpty);
   });
 
-  test('08 G24f: Quake3e is pinned to dated tag 2026-10-14; oDFe links GitHub releases manually', () {
+  test('08 G24f: Quake3e and oDFe use rolling GitHub releases verified by API SHA-256 digest', () {
     final w = client(win, 'quake3', 'oDFe'), l = client(linux, 'quake3', 'oDFe');
     final q3eW = client(win, 'quake3', 'Quake3e'), q3eL = client(linux, 'quake3', 'Quake3e');
     expect([w.exe, l.exe], ['oDFe.x64.exe', 'oDFe.x64']);
     expect(w.about, 'Engine of the DeFRaG community. Needs pak0 to pak8 in baseq3, see the patch data');
     expect([w.isDefault, w.openFolder, w.servers, w.available], [false, q3eW.openFolder, q3eW.servers, q3eW.available]);
-    expect(w.client!.manual, isTrue);
-    expect(l.client!.manual, isTrue);
-    expect(w.client!.page, 'https://github.com/Defrag-racing/oDFe/releases');
-    expect(q3eW.source, 'github:ec-/Quake3e/quake3e-windows-x86_64.zip@2026-10-14#33cc1017bf48de2b1256f74e063387e6e3b8507de309622a0e082c5b9b58279b');
-    expect(q3eL.source, 'github:ec-/Quake3e/quake3e-linux-x86_64.zip@2026-10-14#2bb1e9e2cf6044d38995676d6c2729123a6ab48590b6ef66f9ea9c3361d643f6');
-    expect([validFetchSpec(q3eW.source), validFetchSpec(q3eL.source)], [true, true]);
+    expect(w.client!.manual, isFalse);
+    expect(w.client!.rolling, isTrue);
+    expect(l.client!.manual, isFalse);
+    expect(l.client!.rolling, isTrue);
+    expect(w.source, 'github:Defrag-racing/oDFe/oDFe-windows-x86_64.zip@latest');
+    expect(l.source, 'github:Defrag-racing/oDFe/oDFe-linux-x86_64.zip@latest');
+    expect(w.client!.page, 'https://github.com/Defrag-racing/oDFe/releases/tag/latest');
+    expect(q3eW.client!.rolling, isTrue);
+    expect(q3eL.client!.rolling, isTrue);
+    expect(q3eW.source, 'github:ec-/Quake3e/quake3e-windows-mingw-x86_64.zip@latest');
+    expect(q3eL.source, 'github:ec-/Quake3e/quake3e-linux-x86_64.zip@latest');
+    expect([validFetchSpec(q3eW.source), validFetchSpec(q3eL.source), isRollingGithubSpec(q3eW.source), isRollingGithubSpec(w.source)], [true, true, true, true]);
   });
 
   test('08 G24f, G29, G38: ReleaseResolver checks digest when resolving a GitHub spec; missing or mismatched digest fails', () async {

@@ -51,14 +51,13 @@ clients:
     exe: quake3e.x64.exe
     exe-linux: quake3e.x64
     about: Fast engine. Needs pak0 to pak8 in baseq3 next to it
-    info: Release 2026-10-14
+    info: Rolling build from GitHub releases
     items:
       - name: Quake3e
-        url: https://github.com/ec-/Quake3e/releases/download/2026-10-14/quake3e-windows-x86_64.zip
-        sha256: 33cc1017bf48de2b1256f74e063387e6e3b8507de309622a0e082c5b9b58279b
-        url-linux: https://github.com/ec-/Quake3e/releases/download/2026-10-14/quake3e-linux-x86_64.zip
-        sha256-linux: 2bb1e9e2cf6044d38995676d6c2729123a6ab48590b6ef66f9ea9c3361d643f6
-        page: https://github.com/ec-/Quake3e/releases/tag/2026-10-14
+        url: https://github.com/ec-/Quake3e/releases/download/latest/quake3e-windows-mingw-x86_64.zip
+        url-linux: https://github.com/ec-/Quake3e/releases/download/latest/quake3e-linux-x86_64.zip
+        rolling: yes
+        page: https://github.com/ec-/Quake3e/releases/tag/latest
         required: yes
       - name: Patch data pak1 to pak8 (id Software)
         url: https://files.ioquake3.org/quake3-latest-pk3s.zip
@@ -122,11 +121,13 @@ clients:
     exe: oDFe.x64.exe
     exe-linux: oDFe.x64
     about: Engine of the DeFRaG community. Needs pak0 to pak8 in baseq3, see the patch data
-    info: Manual download from GitHub releases (rolling build)
+    info: Rolling build from GitHub releases
     items:
-      - name: oDFe (GitHub releases)
-        manual: yes
-        page: https://github.com/Defrag-racing/oDFe/releases
+      - name: oDFe
+        url: https://github.com/Defrag-racing/oDFe/releases/download/latest/oDFe-windows-x86_64.zip
+        url-linux: https://github.com/Defrag-racing/oDFe/releases/download/latest/oDFe-linux-x86_64.zip
+        rolling: yes
+        page: https://github.com/Defrag-racing/oDFe/releases/tag/latest
         required: yes
       - name: Patch data pak1 to pak8 (id Software)
         url: https://files.ioquake3.org/quake3-latest-pk3s.zip

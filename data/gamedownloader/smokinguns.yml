@@ -13,6 +13,6 @@ items:
   - name: Smokin' Guns 1.1 (416 MB)
     url: https://www.smokin-guns.org/download/Smokin_Guns_1.1.zip
     sha256: 575b26742c27fb7edcf6a7e6f9ac14bbed5f8c7e9cf214cdd86659cd3fac6004
-    page: https://www.smokin-guns.org/downloads
+    page: https://github.com/smokin-guns/SmokinGuns
     required: yes
     strip: 1

@@ -28,6 +28,8 @@ class FakeItem {
       this.dayz = false,
       this.hlMod = false,
       this.softMax = false,
+      this.kf2 = false,
+      this.rtcw = false,
       this.version = ''});
   final String host;
 
@@ -74,6 +76,12 @@ class FakeItem {
   /// True for games whose reported max is a soft cap that real servers routinely exceed (e.g. Space Station 14).
   final bool softMax;
 
+  /// True for Killing Floor 2 (232090), where MaxPlayersMutator legitimately runs up to 64 players on 6 reported slots.
+  final bool kf2;
+
+  /// True for Return to Castle Wolfenstein, whose stock engine caps players and slots at 64.
+  final bool rtcw;
+
   /// Server version string trimmed for spoofed-version checks (e.g. "9.99.9.9").
   final String version;
 
@@ -98,6 +106,7 @@ const Set<String> _sourceCsGames = {'Counter-Strike: Source', 'Counter-Strike: G
 const int _csgoApp = 4465480;
 const int _cs2App = 730;
 const int _dayzApp = 221100;
+const int _kf2App = 232090;
 final RegExp _bareProtoVersionRx = RegExp(r'^P[1-9]\d*$');
 final RegExp _versionProtoRx = RegExp(r'(?:^|\()P(\d+)\)?$');
 final RegExp _verSuffixRx = RegExp(r'\s*\(P\d+\)\s*$');
@@ -210,6 +219,15 @@ bool _isHlMod(bool goldSrc, String folder, int appId, String game) {
 bool _isSoftMax(String gameKey, String game) =>
     gameKey.trim().toLowerCase() == 'ss14' || game.trim() == 'Space Station 14';
 
+bool _isKf2(String gameKey, String game, int appId) =>
+    appId == _kf2App ||
+    gameKey.trim().toLowerCase() == 'killingfloor2' ||
+    game.trim() == 'Killing Floor 2';
+
+bool _isRtcw(String gameKey, String game) =>
+    gameKey.trim().toLowerCase() == 'rtcw' ||
+    game.trim() == 'Return to Castle Wolfenstein';
+
 /// The item of an answer or a list record (F10).
 FakeItem fakeItemOf(ServerRecord f, {String family = '', bool? isGoldSrc}) {
   final goldSrc = _isGoldSrcEngine(f.game, f.proto, f.appId, family: family, isGoldSrc: isGoldSrc);
@@ -226,6 +244,8 @@ FakeItem fakeItemOf(ServerRecord f, {String family = '', bool? isGoldSrc}) {
     dayz: _isDayz(f.game, f.appId),
     hlMod: _isHlMod(goldSrc, f.folder, f.appId, f.game),
     softMax: _isSoftMax(f.gameKey, f.game),
+    kf2: _isKf2(f.gameKey, f.game, f.appId),
+    rtcw: _isRtcw(f.gameKey, f.game),
     version: _bareVersion(f.version),
   );
 }
@@ -257,6 +277,8 @@ FakeItem fakeItemOfRow(
       dayz: _isDayz(game, 0),
       hlMod: _isHlMod(goldSrc, folder, 0, game),
       softMax: _isSoftMax('', game),
+      kf2: _isKf2('', game, 0),
+      rtcw: _isRtcw('', game),
       version: _bareVersion(version));
 }
 
@@ -265,6 +287,7 @@ const int fakeCrossIpMirrorPlayers = 3, fakeCrossIpMirrorHumans = 4;
 const int fakeFarmSize = 49, fakeGoldSrcSlots = 32, fakeGoldSrcVisibleSlotsMax = 100, fakeBusySize = 30, fakeBusyAverage = 20;
 const int fakeSourceCsImpossibleSlots = 128, fakeSourceCsMaxPlayers = 65;
 const int fakeDayzMaxPlayers = 240, fakeGoldSrcOver32Min = 3;
+const int fakeKf2MutatorMaxPlayers = 64, fakeRtcwMaxSlots = 64;
 const int _valveDefaultPort = 27015, _q3DefaultPort = 27960, _ephemeralPortMin = 49152;
 const int fakeOverSlots = 4, fakePlayerClaim = 8, mirrorNotesMax = 50000, mirrorWindowMs = 180000;
 const String mirrorReason = 'answers as other servers (name and map change at every query)';
@@ -272,8 +295,102 @@ const String emptyResponseReason = 'empty server response (no name, map, or slot
 final RegExp _tv = RegExp(r'HLTV|\bAGTV\b|SourceTV|\bGOTV\b', caseSensitive: false);
 final RegExp _dummy = RegExp(r'^\s*this is a dummy\b.{0,40}\bserver\b', caseSensitive: false);
 
+final RegExp _syntheticPlayerNameRx = RegExp(r'^Player\d+$', caseSensitive: false);
+final RegExp _playTimeRx = RegExp(r'^(?:(\d+):)?(\d{1,2}):(\d{2})$');
+
 /// F9: a claim of 8 or more with a list of entries a quarter of it or less. An empty list proves nothing.
 bool playersNotBelievable(int claimed, int listed) => claimed >= fakePlayerClaim && listed >= 1 && listed * 4 <= claimed;
+
+/// Parses an A2S play-time string (`m:ss` or `h:mm:ss`) into total seconds, or null if invalid.
+int? parseA2sPlayTimeSeconds(String raw) {
+  final m = _playTimeRx.firstMatch(raw.trim());
+  if (m == null) return null;
+  final h = m.group(1) == null ? 0 : (int.tryParse(m.group(1)!) ?? -1);
+  final min = int.tryParse(m.group(2)!) ?? -1;
+  final sec = int.tryParse(m.group(3)!) ?? -1;
+  if (h < 0 || min < 0 || min >= 60 || sec < 0 || sec >= 60) return null;
+  return h * 3600 + min * 60 + sec;
+}
+
+/// I2-safe synthetic A2S_PLAYER roster detector over `(name, score, durationSeconds)` tuples.
+/// Flags when >= 10 non-blank players have >= 80% sharing the same non-zero duration (>= 60s, within <= 2s)
+/// AND (>= 80% match `^Player\d+$` OR scores form strictly monotonic sequential steps such as 99, 98, 97...).
+bool hasSyntheticPlayerRows(Iterable<(String, int, int?)> players) {
+  final named = <(String, int, int?)>[];
+  for (final p in players) {
+    final nm = p.$1.trim();
+    if (nm.isNotEmpty) named.add((nm, p.$2, p.$3));
+  }
+  final n = named.length;
+  if (n < 10) return false;
+
+  final durations = <int>[];
+  var numberedNames = 0;
+  for (final (nm, _, secs) in named) {
+    if (secs != null && secs >= 60) durations.add(secs);
+    if (_syntheticPlayerNameRx.hasMatch(nm)) numberedNames++;
+  }
+  if (durations.length * 5 < n * 4) return false;
+
+  durations.sort();
+  var maxCluster = 0;
+  var left = 0;
+  for (var right = 0; right < durations.length; right++) {
+    while (durations[right] - durations[left] > 2) {
+      left++;
+    }
+    final span = right - left + 1;
+    if (span > maxCluster) maxCluster = span;
+  }
+  if (maxCluster * 5 < n * 4) return false;
+
+  if (numberedNames * 5 >= n * 4) return true;
+
+  // Check for strictly monotonic sequential score steps (+1 or -1) across >= 80% of named players (min 10).
+  var bestRun = 1;
+  var curRun = 1;
+  var curStep = 0;
+  for (var i = 1; i < n; i++) {
+    final diff = named[i].$2 - named[i - 1].$2;
+    if (diff == 1 || diff == -1) {
+      if (diff == curStep) {
+        curRun++;
+      } else {
+        curStep = diff;
+        curRun = 2;
+      }
+      if (curRun > bestRun) bestRun = curRun;
+    } else {
+      curStep = 0;
+      curRun = 1;
+    }
+  }
+  return bestRun >= 10 && bestRun * 5 >= n * 4;
+}
+
+const String syntheticRosterReason = 'synthetic player roster (identical play times)';
+
+/// I2-safe synthetic A2S_PLAYER roster detector for [PlayerInfo] lists.
+bool hasSyntheticPlayerRoster(List<PlayerInfo> players) => hasSyntheticPlayerRows([
+      for (final p in players) (p.name, p.score, parseA2sPlayTimeSeconds(p.ping)),
+    ]);
+
+/// Returns a fake reason for a live A2S_PLAYER roster, or null when believable.
+/// Synthetic rosters are I2-safe across all A2S games; F9 count mismatch is checked only when [checkCountMismatch] is true.
+String? livePlayerRosterFakeReason(
+  int claimed,
+  List<PlayerInfo> players, {
+  bool playersReceived = true,
+  bool checkCountMismatch = false,
+}) {
+  if (hasSyntheticPlayerRoster(players)) {
+    return syntheticRosterReason;
+  }
+  if (checkCountMismatch && playersReceived && playersNotBelievable(claimed, players.length)) {
+    return 'claims $claimed players, player list has ${players.length}';
+  }
+  return null;
+}
 
 /// F11: light server lists skip the farm rules (one host runs 150 real servers).
 bool isDoomList(String game) => const {'Doom', 'Doom II', 'Odamex', 'Zandronum', 'Cube 2: Sauerbraten', 'Teeworlds'}.contains(game);
@@ -470,7 +587,10 @@ String? _countFake(FakeItem it) {
   final botFarm = it.dayz && it.bots > 0 && it.bots >= it.players;
   final dayzOver = it.dayz && it.players > fakeDayzMaxPlayers;
   final noSlots = it.max <= 0 && it.players > 0 && (it.goldSrc || it.sourceCs || it.dayz);
-  final overSlots = !it.softMax && it.max > 0 && it.players > it.max + fakeOverSlots;
+  final overSlots = !it.softMax &&
+      it.max > 0 &&
+      it.players > it.max + fakeOverSlots &&
+      !(it.kf2 && it.players <= fakeKf2MutatorMaxPlayers);
   if (!botFarm && !dayzOver && !noSlots && !overSlots) return null;
   if (_isTvExempt(it)) return null;
   if (botFarm) return 'fake DayZ bot farm (${it.bots} bots on ${it.max} slots)';
@@ -480,7 +600,7 @@ String? _countFake(FakeItem it) {
 }
 
 /// O(1) single-server fake rules (mirror, empty response, dummy name, GoldSrc > 32 slots, Source/CS2 impossible slots
-/// or spoofed 9.99.9.9 version, DayZ bot farm, players on zero slots, players > max + 4); null when not fake.
+/// or spoofed 9.99.9.9 version, RtCW > 64 slots/players, DayZ bot farm, players on zero slots, players > max + 4); null when not fake.
 String? judgeSingleFake(FakeItem it, {MirrorNotes? mirrors}) {
   if (mirrors != null && mirrors.hasAny && mirrors.mirrors(it.host, it.port)) {
     return mirrorReason;
@@ -505,6 +625,11 @@ String? judgeSingleFake(FakeItem it, {MirrorNotes? mirrors}) {
     return it.max >= fakeSourceCsImpossibleSlots
         ? '${it.max} slots (more than Source/CS2 can have)'
         : '$humanPlayers players (more than Source/CS2 can have)';
+  }
+  if (it.rtcw && (it.max > fakeRtcwMaxSlots || it.players > fakeRtcwMaxSlots) && !_isTvExempt(it)) {
+    return it.max > fakeRtcwMaxSlots
+        ? '${it.max} slots (more than RtCW can have)'
+        : '${it.players} players (more than RtCW can have)';
   }
   if (_isSpoofedSourceCsVersion(it)) {
     return 'spoofed server version (${it.version})';
@@ -623,9 +748,16 @@ List<String?> judgeFakes(
           final looks = [
             for (final i in at[h]!)
               if (items[i].answered)
-                FarmLook(answered: true, name: items[i].name, players: items[i].players, max: items[i].max, bots: items[i].bots)
+                FarmLook(
+                  answered: true,
+                  name: items[i].name,
+                  players: items[i].players,
+                  max: items[i].max,
+                  bots: items[i].bots,
+                  version: items[i].version,
+                )
           ];
-          if (looks.length >= farmSampleAnswers) v = farmVerdict(looks, elsewhere);
+          if (looks.length >= farmSampleAnswers) v = farmVerdict(looks, elsewhere, gameId: gameKey);
           if (v != null && persistFarms) notes?.set(h, v, gameKey: gameKey);
         }
         verdict[h] = v != null && v.isNotEmpty;
@@ -672,6 +804,10 @@ List<String?> judgeFakes(
       res[i] = it.max >= fakeSourceCsImpossibleSlots
           ? '${it.max} slots (more than Source/CS2 can have)'
           : '${it.players - it.bots} players (more than Source/CS2 can have)';
+    } else if (it.rtcw && (it.max > fakeRtcwMaxSlots || it.players > fakeRtcwMaxSlots) && !_isTvExempt(it)) {
+      res[i] = it.max > fakeRtcwMaxSlots
+          ? '${it.max} slots (more than RtCW can have)'
+          : '${it.players} players (more than RtCW can have)';
     } else if (_isSpoofedSourceCsVersion(it)) {
       res[i] = 'spoofed server version (${it.version})';
     } else {
@@ -843,7 +979,7 @@ List<String?> judgeFakes(
       if (it.rosterHash.isEmpty) continue;
       final mp = _normMap(it.map);
       if (mp.isEmpty) continue;
-      final protoKey = cnt < fakeCloneFlood ? it.protocol : '';
+      final protoKey = !it.infoOnly ? it.protocol : '';
       if (it.players >= fakeCloneGroupMin) {
         (rosterGroups['$h\u00003\u0000$protoKey\u0000$mp\u0000${it.rosterHash}'] ??= <int>[]).add(i);
       } else if (it.players == 2) {

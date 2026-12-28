@@ -522,9 +522,12 @@ void main() {
       }
       expect(m.view.map((r) => r.rec.name).toList(), <String>['Alpha', 'Bravo', 'Charlie']);
 
-      // In-place update makes Alpha slower than Charlie without moving it while selected.
+      // In-place updates make Alpha slower than Charlie across the 3-sample smoothed latency window without moving it while selected.
       final alpha = m.view.first;
-      alpha.answer(alpha.rec.copyWith(pingMs: 120), at: m.now(), mono: m.mono());
+      for (var i = 0; i < 3; i++) {
+        alpha.answer(alpha.rec.copyWith(pingMs: 120), at: m.now(), mono: m.mono());
+      }
+      expect(alpha.shownPing, 120);
       m.rowTouched(alpha);
       expect(m.view.first.rec.name, 'Alpha');
 
@@ -682,6 +685,7 @@ class _ProgressTestNet extends FakeNet {
     RowSink? found,
     SourcesSink? sources,
     bool dropFakes = true,
+    bool Function(String host)? probeHost,
     bool Function()? cancelled,
   }) async {
     onStart(status, progress);

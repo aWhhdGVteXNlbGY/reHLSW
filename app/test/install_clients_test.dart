@@ -158,16 +158,26 @@ void main() {
     expect([for (final p in fs.fileData.keys) if (p.endsWith('.exe')) p], isEmpty);
   });
 
-  // G33b: .7z archives are refused at manifest parse time and before download
-  test('a 7z client is refused at manifest parse time and before download', () async {
+  // G33b: .rar archives are refused at manifest parse time and before download, and .7z is refused cleanly when no system extractor is found
+  test('a rar client is refused at manifest parse time and a 7z client is refused before download when no extractor exists', () async {
     expect(
       () => parseManifests(
-        'game: stalker\nname: OpenXRay\nexe: xrEngine.exe\nitems:\n  - name: OpenXRay\n    url: https://github.com/OpenXRay/xray-16/releases/download/v1.0/OpenXRay.Release.64-bit.7z\n    sha256: ${'a' * 64}\n    required: yes\n',
+        'game: stalker\nname: OpenXRay\nexe: xrEngine.exe\nitems:\n  - name: OpenXRay\n    url: https://github.com/OpenXRay/xray-16/releases/download/v1.0/OpenXRay.Release.64-bit.rar\n    sha256: ${'a' * 64}\n    required: yes\n',
         'stalker.yml',
         'windows',
       ),
       throwsA(isA<ManifestError>()),
     );
+    expect(
+      checkManifest(
+        'game: stalker\nname: OpenXRay\nexe: xrEngine.exe\nitems:\n  - name: OpenXRay\n    url: https://github.com/OpenXRay/xray-16/releases/download/v1.0/OpenXRay.Release.64-bit.7z\n    sha256: ${'a' * 64}\n    required: yes\n',
+        'stalker.yml',
+      ),
+      isNull,
+    );
+    final prevFinder = debugFindSevenZipTool;
+    debugFindSevenZipTool = () => null;
+    addTearDown(() => debugFindSevenZipTool = prevFinder);
     final m = ClientManifest()
       ..game = 'stalker'
       ..games = const ['stalker']
@@ -181,7 +191,7 @@ void main() {
           required: true,
         ),
       );
-    final plan = InstallPlan(catalog.byKey('stalker')!, [m])..ticked.clear();
+    final plan = InstallPlan(catalog.byKey('stalker')!, [m], hasSevenZip: () => true)..ticked.clear();
     final dl = FakeDl();
     final fs = MemLibFs();
     final env = InstallEnv(
@@ -195,7 +205,7 @@ void main() {
     );
     final job = JobState();
     expect(await runInstall(plan, '/games/STALKER', env, job), isNull);
-    expect(job.problem, 'OpenXRay.Release.64-bit.7z: this archive format cannot be unpacked. Nothing was downloaded.');
+    expect(job.problem, 'OpenXRay.Release.64-bit.7z: 7-Zip is required to unpack .7z archives. Download from the release page instead.');
     expect(dl.asked, isEmpty);
   });
 

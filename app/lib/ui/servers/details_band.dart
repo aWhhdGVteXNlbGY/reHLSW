@@ -29,16 +29,57 @@ import '../widgets/menus.dart';
 import '../widgets/paint.dart';
 import '../widgets/scroll_lane.dart';
 import 'bands.dart';
+import 'country_flag.dart';
 import 'lists_parts.dart' show showSkinDialog;
 import 'map_preview_panel.dart';
 import 'server_list.dart';
+
+/// True when [r] has a direct host:port endpoint (false for invite-only or hub URI rows like WARDOGS or SS14).
+bool hasDirectEndpoint(ListRow r) => r.rec.host.isNotEmpty && r.rec.port > 0;
+
+class _CachedDetail {
+  const _CachedDetail(this.live, this.at, this.times, [this.livePings = const <int>[]]);
+  final LiveResult live;
+  final Duration at;
+  final PlayerTimes? times;
+  final List<int> livePings;
+}
 
 /// The server of the details band (area 06 S13): follows the selection and tracks it while the band is open and the window
 /// shown: a tick 1 s after each answer (the core's [ServerTracker], through the gate), slower when silent, the rules every 30 s.
 /// Nothing while [paused] says so (Auto-retry on the same server, a game started from here runs on it).
 class DetailsController extends ChangeNotifier with WidgetsBindingObserver {
   DetailsController(this.model, {this.tick = const Duration(seconds: detailsTickSeconds), this.paused, this.queries = hostHasQueries}) {
+    _active.add(this);
     WidgetsBinding.instance.addObserver(this);
+  }
+
+  static final Set<DetailsController> _active = <DetailsController>{};
+  static final Expando<LinkedHashMap<String, _CachedDetail>> _modelCaches = Expando<LinkedHashMap<String, _CachedDetail>>();
+
+  static LinkedHashMap<String, _CachedDetail> _cacheFor(ServersModel m) =>
+      _modelCaches[m] ??= LinkedHashMap<String, _CachedDetail>();
+
+  /// Delivers an external live result (e.g. Auto-retry) to the shared cache and every active controller for [r.key].
+  static void deliverExternal(ServersModel model, ListRow r, LiveResult res) {
+    if (res.info != null) {
+      final cache = _cacheFor(model);
+      final prev = cache[r.key];
+      final nextPings = <int>[...?prev?.livePings, if (res.info!.pingMs > 0) res.info!.pingMs];
+      if (nextPings.length > 200) {
+        nextPings.removeRange(0, nextPings.length - 200);
+      }
+      cache.remove(r.key);
+      cache[r.key] = _CachedDetail(res, model.mono(), prev?.times, nextPings);
+      while (cache.length > liveCacheCapacity) {
+        cache.remove(cache.keys.first);
+      }
+    }
+    for (final c in _active.toList()) {
+      if (!c._disposed && identical(c.model, model) && c.row?.key == r.key && c.row != null) {
+        c.took(c.row!, res);
+      }
+    }
   }
 
   final ServersModel model;
@@ -57,46 +98,83 @@ class DetailsController extends ChangeNotifier with WidgetsBindingObserver {
 
   /// The first query of the shown row has ended, answered or not (06 S9b); until then the tables say nothing.
   bool tried = false;
+
+  /// Number of live query misses recorded for the currently selected row (reset on answer or row change).
+  int misses = 0;
   bool asking = false;
   bool _polling = false;
   int _ticks = 0;
   Timer? _timer;
+  Timer? _pauseTimer;
+  Timer? _slowTimer;
+  bool _slowPending = false;
+  int _trackerSilentInRow = 0;
   bool _open = false;
   bool _shown = true;
   bool _disposed = false;
   ServerTracker? _tracker;
+  PlayerTimes? _cachedTimes;
+  final List<int> _livePings = <int>[];
 
   static const int liveCacheCapacity = 64;
   static const Duration liveCacheTtl = Duration(seconds: 60);
-  final LinkedHashMap<String, (LiveResult, Duration)> _cache = LinkedHashMap<String, (LiveResult, Duration)>();
+  LinkedHashMap<String, _CachedDetail> get _cache => _cacheFor(model);
   bool _tickSampled = false;
+
+  /// Live-measured ping samples for the currently selected row (excludes stale bulk-scan pings).
+  List<int> get livePings => _livePings;
+
+  /// True once at least one positive live ping has been measured for the selected row.
+  bool get hasLivePing => _livePings.any((p) => p > 0);
+
+  void _recordLivePing(int ms) {
+    _livePings.add(ms);
+    if (_livePings.length > 200) {
+      _livePings.removeRange(0, _livePings.length - 200);
+    }
+  }
+
+  /// True while the first live query is still genuinely in flight after a short grace period (~350 ms).
+  bool get queryingSlow => _slowPending && !tried && !answered && misses == 0 && queries && row != null && _wanted;
+
+  /// True when [r] supports live queries (direct UDP query on desktop, or WARDOGS HTTPS detail fetch).
+  bool canLiveQuery(ListRow r) => model.isWardogsRow(r) || (queries && !unpinged(r));
+
+  void _clearSlowTimer() {
+    _slowTimer?.cancel();
+    _slowTimer = null;
+    _slowPending = false;
+  }
 
   void clearCache() => _cache.clear();
   void evictCache(String key) => _cache.remove(key);
 
-  void _cachePut(String key, LiveResult res) {
+  void _cachePut(String key, LiveResult res, {PlayerTimes? times}) {
     if (res.info == null) {
       return;
     }
+    final keepTimes = times ?? _tracker?.times ?? _cachedTimes ?? _cache[key]?.times;
+    final keepPings = _livePings.isNotEmpty ? List<int>.of(_livePings) : (_cache[key]?.livePings ?? const <int>[]);
     _cache.remove(key);
-    _cache[key] = (res, model.mono());
+    _cache[key] = _CachedDetail(res, model.mono(), keepTimes, keepPings);
     while (_cache.length > liveCacheCapacity) {
       _cache.remove(_cache.keys.first);
     }
   }
 
-  LiveResult? _cacheGet(String key) {
+  _CachedDetail? _cacheGet(String key) {
     final hit = _cache[key];
     if (hit == null) {
       return null;
     }
-    if (model.mono() - hit.$2 > liveCacheTtl) {
+    final age = model.mono() - hit.at;
+    if (age < Duration.zero || age > liveCacheTtl) {
       _cache.remove(key);
       return null;
     }
     _cache.remove(key);
     _cache[key] = hit;
-    return hit.$1;
+    return hit;
   }
 
   GameDef? get game => row == null ? null : model.catalog.byName(row!.rec.game);
@@ -108,6 +186,9 @@ class DetailsController extends ChangeNotifier with WidgetsBindingObserver {
     }
     if (row != null && model.isWardogsRow(row!)) {
       return 'The server does not list its players.';
+    }
+    if (row != null && !hasDirectEndpoint(row!) && queries) {
+      return players == 0 ? 'Nobody is playing.' : 'The server does not list its players.';
     }
     if (!queries) {
       return needsDesktopQueriesNote;
@@ -122,11 +203,17 @@ class DetailsController extends ChangeNotifier with WidgetsBindingObserver {
       ? needsDesktopQueriesNote
       : (!answered ? cvarHintNoAnswer : bandNoCvars);
 
-  /// Nobody pings [r] here: a row of a page, or one of WARDOGS. Its Preview has no latency graph and no Ping line.
-  bool unpinged(ListRow r) => !queries || model.isWardogsRow(r);
+  /// Nobody pings [r] here: a row of a page, WARDOGS, a hub-URI/invite row without host:port, or a non-UDP/HTTPS game.
+  bool unpinged(ListRow r) {
+    if (!queries || model.isWardogsRow(r) || !hasDirectEndpoint(r)) {
+      return true;
+    }
+    final d = model.catalog.byName(r.rec.game);
+    return d != null && !model.hasUdpQuery(d);
+  }
 
-  /// The player times of the tracked server (S13); null without tracking.
-  PlayerTimes? get times => _tracker?.times;
+  /// The player times of the tracked server (S13); falls back to the seeded cache while paused.
+  PlayerTimes? get times => _tracker?.times ?? _cachedTimes;
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
@@ -167,31 +254,99 @@ class DetailsController extends ChangeNotifier with WidgetsBindingObserver {
     );
   }
 
+  static LiveResult _snapshotLiveResult(ServerRecord rec, {required bool includeRawRules}) {
+    final res = LiveResult()..info = rec;
+    if (!includeRawRules) {
+      return res;
+    }
+    final raw = rec.raw;
+    if (raw != null && raw.isNotEmpty) {
+      final seen = <String>{};
+      for (final kv in raw.entries) {
+        final k = kv.key.trim();
+        final v = kv.value.trim();
+        if (k.isNotEmpty && v.isNotEmpty && seen.add(k.toLowerCase())) {
+          res.rules.add((k, v));
+        }
+      }
+      if (rec.region.isNotEmpty && seen.add('region')) {
+        res.rules.add(('region', rec.region));
+      }
+      if (rec.queue > 0 && seen.add('queue')) {
+        res.rules.add(('queue', '${rec.queue}'));
+      }
+      res.clean();
+    }
+    return res;
+  }
+
+  bool _updateLiveRosterFake(ListRow r, GameDef d, LiveResult res) {
+    if (d.family != 'goldsrc' || r.rec.tv) {
+      return false;
+    }
+    final claimed = res.info?.players ?? r.rec.players;
+    final proto = res.protocol > 0 ? res.protocol : (res.info?.proto ?? r.rec.proto);
+    final appId = res.info?.appId ?? r.rec.appId;
+    final isGenuineGoldSrc = (proto >= 47 && proto <= 48) || goldSrcEngineApps.contains(appId);
+    final prev = r.liveRosterFake;
+    final next = livePlayerRosterFakeReason(
+      claimed,
+      res.players,
+      playersReceived: res.playersReceived,
+      checkCountMismatch: isGenuineGoldSrc,
+    );
+    r.liveRosterFake = next;
+    final before = r.fake;
+    final allowed = model.net.bans?.isAllowed(r.rec.host, r.rec.port) == true;
+    if (next != null && !allowed) {
+      r.fake ??= next;
+    } else if (next == null && prev != null && r.fake == prev) {
+      r.fake = null;
+    }
+    return r.fake != before;
+  }
+
   void _selectRow(ListRow? next) {
     _stopTracking();
+    _clearSlowTimer();
     _refreshGen++;
     asking = false;
+    misses = 0;
+    _livePings.clear();
     _tickSampled = false;
+    _trackerSilentInRow = 0;
     _lastDetailSig = '';
     row = next;
-    final inviteOnly = next != null && next.rec.host.isEmpty && next.rec.invite.isNotEmpty;
+    final noEndpoint = next != null && !hasDirectEndpoint(next);
     final wardogs = next != null && model.isWardogsRow(next);
     final cached = next == null ? null : _cacheGet(next.key);
-    if (inviteOnly) {
-      live = cached ?? (LiveResult()..info = next.rec);
+    if (noEndpoint) {
+      live = cached?.live ?? _snapshotLiveResult(next.rec, includeRawRules: !wardogs);
+      _cachedTimes = cached?.times;
       answered = true;
       tried = !wardogs || cached != null;
     } else if (cached != null) {
-      live = cached;
+      live = cached.live;
+      _cachedTimes = cached.times;
+      _livePings.addAll(cached.livePings);
       answered = true;
       tried = true;
     } else {
       live = null;
+      _cachedTimes = null;
       answered = false;
       tried = game == null;
     }
     _ticks = 0;
-    if (next != null && DebugLog.enabled) {
+    if (next != null && !tried && queries && hasDirectEndpoint(next)) {
+      _slowTimer = Timer(const Duration(milliseconds: 350), () {
+        if (!_disposed && !tried && !answered && misses == 0 && identical(row, next)) {
+          _slowPending = true;
+          _notify();
+        }
+      });
+    }
+    if (next != null && hasDirectEndpoint(next) && DebugLog.enabled) {
       DebugLog.log(
         'live',
         'select ${next.rec.host}:${next.rec.port} qport=${next.rec.queryPort} game=${game?.key ?? next.rec.game} cached=${cached != null}',
@@ -218,6 +373,7 @@ class DetailsController extends ChangeNotifier with WidgetsBindingObserver {
     } finally {
       if (!_disposed && gen == _refreshGen && identical(r, row)) {
         tried = true;
+        _clearSlowTimer();
         _notify();
       }
     }
@@ -249,7 +405,7 @@ class DetailsController extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   bool get _wanted =>
-      _open && _shown && row != null && !(row!.rec.host.isEmpty && row!.rec.invite.isNotEmpty) && paused?.call(row!) != true;
+      _open && _shown && row != null && hasDirectEndpoint(row!) && paused?.call(row!) != true;
 
   /// Starts or stops the tracking as the state asks; a check every second sees pauses begin and end.
   void _check() {
@@ -260,13 +416,15 @@ class DetailsController extends ChangeNotifier with WidgetsBindingObserver {
     if (!_wanted) {
       _stopTracking();
       if (r != null && _open) {
-        _timer ??= Timer.periodic(const Duration(seconds: 1), (_) => _check());
+        _pauseTimer ??= Timer.periodic(const Duration(seconds: 1), (_) => _check());
       } else {
-        _timer?.cancel();
-        _timer = null;
+        _pauseTimer?.cancel();
+        _pauseTimer = null;
       }
       return;
     }
+    _pauseTimer?.cancel();
+    _pauseTimer = null;
     if (_tracker != null) {
       return;
     }
@@ -284,7 +442,17 @@ class DetailsController extends ChangeNotifier with WidgetsBindingObserver {
       _tracker = t;
       t.onPartial ??= (partial) => _tookPartial(r!, partial);
       t.onAnswer = (res, ok) => _took(r!, res, ok);
-      unawaited(t.start());
+      unawaited(
+        t.start().catchError((Object _) {
+          if (!_disposed && identical(_tracker, t) && identical(row, r) && !tried) {
+            tried = true;
+            answered = false;
+            misses++;
+            _clearSlowTimer();
+            _notify();
+          }
+        }),
+      );
       _timer?.cancel();
       _timer = Timer.periodic(const Duration(seconds: 1), (_) => _check());
       return;
@@ -295,6 +463,7 @@ class DetailsController extends ChangeNotifier with WidgetsBindingObserver {
         unawaited(refresh());
       } else {
         tried = true;
+        _clearSlowTimer();
         _notify();
       }
       // without queries the row is looked up once, its feed changes every few minutes
@@ -307,6 +476,8 @@ class DetailsController extends ChangeNotifier with WidgetsBindingObserver {
     _tracker = null;
     _timer?.cancel();
     _timer = null;
+    _pauseTimer?.cancel();
+    _pauseTimer = null;
   }
 
   /// Zandronum answers one query per address in 10 s (06 S13a): a silent detail query within 10 s of the row's last
@@ -323,6 +494,7 @@ class DetailsController extends ChangeNotifier with WidgetsBindingObserver {
     live ??= LiveResult()..info = r.rec;
     answered = true;
     tried = true;
+    _clearSlowTimer();
     return true;
   }
 
@@ -343,20 +515,28 @@ class DetailsController extends ChangeNotifier with WidgetsBindingObserver {
         partial.rules = prev.rules;
       }
     }
+    _clearSlowTimer();
+    _trackerSilentInRow = 0;
+    misses = 0;
     live = partial;
     answered = true;
     final recordPing = !_tickSampled;
     _tickSampled = true;
+    if (recordPing && partial.info!.pingMs > 0) {
+      _recordLivePing(partial.info!.pingMs);
+    }
     r.answer(
       partial.info!.copyWith(game: d.name, rehldsWon: partial.info!.rehldsWon ?? partial.rehldsWon),
       at: model.now(),
       mono: model.mono(),
       recordPing: recordPing,
     );
+    var fakeChanged = false;
     if (partial.players.isNotEmpty) {
       r.setPlayers(partial.players, reportedCount: partial.info!.players);
+      fakeChanged = _updateLiveRosterFake(r, d, partial);
     }
-    model.rowTouched(r);
+    model.rowTouched(r, fakeChanged: fakeChanged);
     _notify();
   }
 
@@ -364,17 +544,25 @@ class DetailsController extends ChangeNotifier with WidgetsBindingObserver {
     if (_disposed || !identical(r, row)) {
       return;
     }
+    final wasTried = tried;
     final alreadySampled = _tickSampled;
     _tickSampled = false;
     tried = true;
+    _clearSlowTimer();
     final d = game;
     if (!ok && _reuse(r, d)) {
       _notify();
       return;
     }
+    var fakeChanged = false;
     if (ok && d != null && res.info != null) {
+      _trackerSilentInRow = 0;
+      misses = 0;
       live = res;
       answered = true;
+      if (!alreadySampled && res.info!.pingMs > 0) {
+        _recordLivePing(res.info!.pingMs);
+      }
       _cachePut(r.key, res);
       r.answer(
         res.info!.copyWith(game: d.name, rehldsWon: res.info!.rehldsWon ?? res.rehldsWon),
@@ -383,18 +571,30 @@ class DetailsController extends ChangeNotifier with WidgetsBindingObserver {
         recordPing: !alreadySampled,
       );
       r.setPlayers(res.players, reportedCount: res.info!.players);
+      fakeChanged = _updateLiveRosterFake(r, d, res);
       _logDetailUpdate(r, d, res);
     } else {
-      _cache.remove(r.key);
-      if (live == null) {
-        answered = false;
+      _trackerSilentInRow++;
+      // 1-tick transient miss guard: keep live data and online state intact on a single miss after a real answer.
+      if (wasTried && live != null && _trackerSilentInRow < 2) {
+        _notify();
+        return;
       }
+      misses++;
+      if (!wasTried) {
+        live = null;
+      }
+      _cache.remove(r.key);
+      answered = false;
       if (!alreadySampled) {
-        _logSilent(r, d, 'tracker');
+        _recordLivePing(0);
+        if (r.online) {
+          _logSilent(r, d, 'tracker');
+        }
         r.silent(at: model.now(), mono: model.mono());
       }
     }
-    model.rowTouched(r);
+    model.rowTouched(r, fakeChanged: fakeChanged);
     _notify();
   }
 
@@ -437,6 +637,9 @@ class DetailsController extends ChangeNotifier with WidgetsBindingObserver {
       }
       return;
     }
+    if (!hasDirectEndpoint(r)) {
+      return;
+    }
     final t = _tracker;
     if (t != null) {
       t.now();
@@ -455,31 +658,49 @@ class DetailsController extends ChangeNotifier with WidgetsBindingObserver {
         return;
       }
       tried = true;
+      _clearSlowTimer();
       live = res;
       answered = info != null;
+      var fakeChanged = false;
       if (info != null) {
+        _trackerSilentInRow = 0;
+        misses = 0;
+        if (info.pingMs > 0) {
+          _recordLivePing(info.pingMs);
+        }
         _cachePut(r.key, res);
         r.answer(info.copyWith(game: d.name, rehldsWon: info.rehldsWon ?? res.rehldsWon), at: model.now(), mono: model.mono());
         r.setPlayers(res.players, reportedCount: info.players);
+        fakeChanged = _updateLiveRosterFake(r, d, res);
         _logDetailUpdate(r, d, res);
       } else {
+        misses++;
         _cache.remove(r.key);
         if (queries) {
-          _logSilent(r, d, 'refresh');
+          _recordLivePing(0);
+          if (r.online) {
+            _logSilent(r, d, 'refresh');
+          }
           r.silent(at: model.now(), mono: model.mono());
         }
       }
       if (info != null || queries) {
-        model.rowTouched(r);
+        model.rowTouched(r, fakeChanged: fakeChanged);
       }
     } on Object {
       if (_disposed || gen != _refreshGen || !identical(r, row)) {
         return;
       }
       tried = true;
+      _clearSlowTimer();
       // without queries the feed failed, not the server: its row stays as it was
       if (!_reuse(r, d) && queries) {
-        _logSilent(r, d, 'refresh_err');
+        misses++;
+        answered = false;
+        _recordLivePing(0);
+        if (r.online) {
+          _logSilent(r, d, 'refresh_err');
+        }
         r.silent(at: model.now(), mono: model.mono());
       }
     } finally {
@@ -496,10 +717,20 @@ class DetailsController extends ChangeNotifier with WidgetsBindingObserver {
       return;
     }
     tried = true;
+    _clearSlowTimer();
+    _trackerSilentInRow = 0;
+    misses = 0;
     live = res;
     answered = true;
+    if (res.info!.pingMs > 0) {
+      _recordLivePing(res.info!.pingMs);
+    }
     _cachePut(r.key, res);
     r.setPlayers(res.players, reportedCount: res.info?.players ?? -1);
+    final d = game;
+    if (d != null && _updateLiveRosterFake(r, d, res)) {
+      model.rowTouched(r, fakeChanged: true);
+    }
     _notify();
   }
 
@@ -513,6 +744,9 @@ class DetailsController extends ChangeNotifier with WidgetsBindingObserver {
       _notify();
       return;
     }
+    if (!hasDirectEndpoint(r)) {
+      return;
+    }
     final d = model.catalog.byName(r.rec.game);
     try {
       final f = await model.net.probe(d, r.rec.host, r.rec.port, r.rec.queryPort);
@@ -522,7 +756,9 @@ class DetailsController extends ChangeNotifier with WidgetsBindingObserver {
       if (f != null) {
         r.answer(f.copyWith(game: d?.name ?? f.game), at: model.now(), mono: model.mono());
       } else if (queries) {
-        _logSilent(r, d, 'refresh');
+        if (r.online) {
+          _logSilent(r, d, 'refresh');
+        }
         r.silent(at: model.now(), mono: model.mono());
       }
     } on Object {
@@ -530,7 +766,9 @@ class DetailsController extends ChangeNotifier with WidgetsBindingObserver {
         return;
       }
       if (queries) {
-        _logSilent(r, d, 'refresh_err');
+        if (r.online) {
+          _logSilent(r, d, 'refresh_err');
+        }
         r.silent(at: model.now(), mono: model.mono());
       }
     }
@@ -547,6 +785,8 @@ class DetailsController extends ChangeNotifier with WidgetsBindingObserver {
   @override
   void dispose() {
     _disposed = true;
+    _active.remove(this);
+    _clearSlowTimer();
     WidgetsBinding.instance.removeObserver(this);
     _stopTracking();
     super.dispose();
@@ -662,7 +902,7 @@ class DetailsBand extends StatelessWidget {
         listenable: Listenable.merge(<Listenable>[controller, ui, if (rcon != null) rcon! else RconController.activeChanges]),
         builder: (context, _) {
           final r = controller.row;
-          final live = r != null && (controller.queries || controller.model.isWardogsRow(r));
+          final live = r != null && controller.canLiveQuery(r);
           Widget header({bool iconOnly = false}) => Row(
             mainAxisSize: MainAxisSize.min,
             children: <Widget>[
@@ -671,9 +911,20 @@ class DetailsBand extends StatelessWidget {
                 SizedBox(width: m.px(6)),
                 // rows out of a feed are minutes old
                 if (live) ...<Widget>[
-                  StatusDot(controller.answered ? c.pingGood : c.offline, key: const ValueKey<String>('details:live')),
+                  StatusDot(
+                    controller.answered ? c.pingGood : (controller.tried ? c.pingBad : c.offline),
+                    key: const ValueKey<String>('details:live'),
+                  ),
                   SizedBox(width: m.px(4)),
-                  Label('Live', style: t.secondary, color: c.textMuted),
+                  Label(
+                    controller.tried && !controller.answered ? 'No answer' : 'Live',
+                    style: t.secondary,
+                    color: c.textMuted,
+                  ),
+                  if (controller.queryingSlow) ...<Widget>[
+                    SizedBox(width: m.px(6)),
+                    Label('Querying...', key: const ValueKey<String>('details:querying'), style: t.secondary, color: c.textMuted),
+                  ],
                   SizedBox(width: m.px(10)),
                   // next to Live, not alone in the corner
                   SkinButton(
@@ -727,21 +978,31 @@ class DetailsBand extends StatelessWidget {
   }
 }
 
-/// The answers a ping graph [width] wide shows for [r]. Nobody pings a WARDOGS row or any row of a browser: the zeros
-/// such a row carries are no lost answers, its graph stays empty.
-List<int> shownPings(ServersModel model, ListRow r, double width, {bool queries = hostHasQueries}) =>
-    queries && !model.isWardogsRow(r) ? visiblePings(r.pings, width) : const <int>[];
+/// The answers a ping graph [width] wide shows for [r]. Nobody pings a WARDOGS row, a non-UDP/HTTPS game, or any row
+/// of a browser: the zeros such a row carries are no lost answers, its graph stays empty.
+List<int> shownPings(ServersModel model, ListRow r, double width, {bool queries = hostHasQueries}) {
+  if (!queries || model.isWardogsRow(r) || !hasDirectEndpoint(r)) {
+    return const <int>[];
+  }
+  final d = model.catalog.byName(r.rec.game);
+  if (d != null && !model.hasUdpQuery(d)) {
+    return const <int>[];
+  }
+  return visiblePings(r.pings, width);
+}
 
 /// The band content (06 S0): info column, Players and Cvars with their grips; the band and the Server info window.
 /// The Game row of the band (06 S0): "Game - mod" when the server runs a mod (the Mod line, else the Mode line, else the
 /// row's mode), named by the mod table; the game's own folder is no mod.
 String bandGameText(Catalog c, GameDef? d, String game, String mod, String mode, String rowMode) {
   if (d?.key == 'wardogs') return game;
-  final raw = mod.isNotEmpty ? mod : (mode.isNotEmpty ? mode : rowMode);
+  final rawPicked = mod.isNotEmpty ? mod : (mode.isNotEmpty ? mode : rowMode);
+  final raw = Q3Text.plain(rawPicked).trim();
   final jt = JoinTemplates(c);
   if (raw.isEmpty || jt.isBaseFolder(d, raw)) return game;
-  final sub = jt.modNameFor(d, raw);
-  return sub.isEmpty || game.toLowerCase().contains(sub.toLowerCase()) ? game : '$game - $sub';
+  final sub = Q3Text.plain(jt.modNameFor(d, raw)).trim();
+  final plainGame = Q3Text.plain(game).trim().toLowerCase();
+  return sub.isEmpty || plainGame.contains(sub.toLowerCase()) ? game : '$game - $sub';
 }
 
 class DetailsBody extends StatefulWidget {
@@ -768,7 +1029,7 @@ class DetailsBody extends StatefulWidget {
 
 class _BodyState extends State<DetailsBody> {
   // Raw widths while a grip is dragged.
-  double? _dragInfo, _dragPlayers;
+  double? _dragInfo, _dragPlayers, _dragCvars;
   String _lastRulesSig = '';
   int _compactTab = 0;
   ui.Image? _previewImage;
@@ -1026,6 +1287,10 @@ class _BodyState extends State<DetailsBody> {
   /// 06 S12: Connect, Copy IP address and Favorite at the foot of the info column; [starOnly] is the short form of 06 S12a.
   Widget quickActions(ListRow r, RehlswMetrics m, {required bool starOnly}) {
     final model = widget.controller.model;
+    final isWardogs = model.isWardogsRow(r);
+    final direct = hasDirectEndpoint(r);
+    final copyTarget = direct || r.rec.invite.isNotEmpty ? r.address : '';
+    final copyLabel = isWardogs ? 'Copy join code' : (direct ? 'Copy IP address' : 'Copy address');
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: <Widget>[
@@ -1040,16 +1305,17 @@ class _BodyState extends State<DetailsBody> {
         SizedBox(width: m.px(6)),
         SkinButton(
           key: const ValueKey<String>('details:copy'),
-          // the code is what the game asks for: the address of such a row is no IP address
-          label: model.isWardogsRow(r) ? 'Copy join code' : 'Copy IP address',
+          label: copyLabel,
           height: 22,
-          onTap: () async {
-            if (await copyText(r.address) && mounted) {
-              model
-                ..note = 'Copied ${r.address}'
-                ..noteOnly();
-            }
-          },
+          onTap: copyTarget.isEmpty
+              ? null
+              : () async {
+                  if (await copyText(copyTarget) && mounted) {
+                    model
+                      ..note = 'Copied $copyTarget'
+                      ..noteOnly();
+                  }
+                },
         ),
         SizedBox(width: m.px(6)),
         SkinButton(
@@ -1079,7 +1345,7 @@ class _BodyState extends State<DetailsBody> {
     final hasLiveRules = controller.queries || wardogs;
     final details = d != null && hasLiveRules && live != null && live.info != null
         ? detailLines(controller.model.catalog, d, live)
-        : (live?.info != null || (r.asked && r.online)
+        : (live?.info != null || r.asked || f.version.isNotEmpty || f.rehldsWon != null
             ? baselineDetailLines(controller.model.catalog, d, live?.info ?? f)
             : const <(String, String)>[]);
     String? detail(String k) => details.where((x) => x.$1 == k).map((x) => x.$2).firstOrNull;
@@ -1132,7 +1398,26 @@ class _BodyState extends State<DetailsBody> {
     for (final k in const ['Limits', 'Version', 'Clients', 'AddOns', 'Mutators', 'Anticheat']) {
       final v = detail(k) ?? (k == 'Version' ? detail('Server version') : null);
       if (v != null && v.isNotEmpty) {
-        rows.add((k, value(v)));
+        if (k == 'Version' || k == 'AddOns') {
+          final shown = trValue(v);
+          rows.add((
+            k,
+            HoverTip(
+              message: () => shown,
+              raw: true,
+              child: PText(
+                shown,
+                raw: true,
+                style: valueStyle.copyWith(color: c.text),
+                softWrap: true,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+          ));
+        } else {
+          rows.add((k, value(v)));
+        }
       }
     }
     if (d != null && hasLiveRules && live != null && live.info != null) {
@@ -1146,6 +1431,7 @@ class _BodyState extends State<DetailsBody> {
     final activeRcon = _activeRconFor(r);
     final useRconPlayers = players.isEmpty && activeRcon != null && activeRcon.players.isNotEmpty;
     final cells = playerCells(family, players, times: controller.times);
+    final withTime = ownPlayTime(family);
     final withPing = pingColumn(family, players);
     // 06 S8: Team and Deaths only when the server sends them, the team line over the table
     final withTeam = teamColumn(cells), withDeaths = deathsColumn(cells);
@@ -1155,7 +1441,7 @@ class _BodyState extends State<DetailsBody> {
     };
     final teams = teamLine(cells, trTeam: trTeam);
     // 06 S8a: an empty list (no answer, players not listed) is no sign of anyone connecting
-    final connecting = players.isEmpty ? '' : connectingText(f.players, f.bots, players.length);
+    final connecting = players.isEmpty ? '' : connectingText(f.players, f.bots, cells.length);
     final rawRules = live?.rules ?? const <(String, String)>[];
     if (activeRcon != null && rawRules.isNotEmpty) {
       final sig = '${r.key}:${rawRules.length}:${Object.hashAll(rawRules)}';
@@ -1176,19 +1462,87 @@ class _BodyState extends State<DetailsBody> {
     final metaNames = <String>{for (final mr in metaRows) mr.$1};
     // a page asked no server for its cvars: no count of them there
     final cvarsSub = totalCvarCount > 0
-        ? counted(totalCvarCount, 'cvar')
-        : (controller.tried && controller.answered && (controller.queries || wardogs) ? '0 cvars' : '');
+        ? '$totalCvarCount'
+        : (controller.tried && controller.answered && (controller.queries || wardogs) ? '0' : '');
     final withPingLine = !controller.unpinged(r);
+    final noPlayerProto = !useRconPlayers && players.isEmpty && (family.isEmpty || !hasDirectEndpoint(r));
+    final serverOffline = !r.online || (controller.tried && !controller.answered);
+    final waitingFirstQuery = !controller.tried && controller.queries && controller.misses == 0 && !r.online && withPingLine;
     final playersHead = useRconPlayers
-        ? tr('${counted(activeRcon.players.length, 'player')} (RCON)')
+        ? '${activeRcon.players.length} (RCON)'
+        : serverOffline
+        ? ''
         : <String>[
-            // design rules T6: "12 + 1 bot", "1 player"
             if (r.asked)
               f.bots > 0
                   ? tr('${r.humans} + ${counted(f.bots, 'bot')}')
-                  : (f.players == 1 ? tr('1 player') : '${r.humans}'),
+                  : '${r.humans}',
             if (connecting.isNotEmpty) tr(connecting.replaceAll(RegExp(r' (are|is) connecting'), ' connecting')),
           ].join(', ');
+    final gameKey = d?.key ?? '';
+    Widget? teamSubWidget(TextStyle st, Color col) {
+      final counts = <String, int>{};
+      for (final p in cells) {
+        if (p.team.isNotEmpty) {
+          counts[p.team] = (counts[p.team] ?? 0) + 1;
+        }
+      }
+      if (counts.isEmpty) {
+        return null;
+      }
+      final hasFlag = counts.keys.any((name) => bf2TeamFlagCode(gameKey, name).isNotEmpty);
+      if (!hasFlag) {
+        return null;
+      }
+      final sorted = counts.entries.toList()..sort((a, b) => a.value != b.value ? b.value.compareTo(a.value) : a.key.compareTo(b.key));
+      final spans = <InlineSpan>[];
+      if (playersHead.isNotEmpty) {
+        spans.add(TextSpan(text: '$playersHead   '));
+      }
+      void addFlag(String team, {bool before = true}) {
+        final code = bf2TeamFlagCode(gameKey, team);
+        if (code.isEmpty) {
+          return;
+        }
+        spans.add(
+          WidgetSpan(
+            alignment: PlaceholderAlignment.middle,
+            child: Padding(
+              padding: EdgeInsets.only(left: before ? 0 : 4, right: before ? 4 : 0),
+              child: CountryFlag(
+                key: ValueKey<String>('team-flag:$code'),
+                code: code,
+                width: 15,
+                height: 10,
+                collapseWhenMissing: true,
+              ),
+            ),
+          ),
+        );
+      }
+
+      if (sorted.length == 2) {
+        addFlag(sorted[0].key, before: true);
+        spans.add(TextSpan(text: '${trTeam(sorted[0].key)} ${sorted[0].value} : ${sorted[1].value} ${trTeam(sorted[1].key)}'));
+        addFlag(sorted[1].key, before: false);
+      } else {
+        var first = true;
+        for (final e in sorted.take(4)) {
+          if (!first) {
+            spans.add(const TextSpan(text: ', '));
+          }
+          first = false;
+          addFlag(e.key, before: true);
+          spans.add(TextSpan(text: '${trTeam(e.key)} ${e.value}'));
+        }
+      }
+      return Text.rich(
+        TextSpan(style: st.copyWith(color: col), children: spans),
+        maxLines: 1,
+        softWrap: false,
+        overflow: TextOverflow.ellipsis,
+      );
+    }
     return LayoutBuilder(
       builder: (context, box) {
         final showP = _ui.playersPanel, showC = _ui.cvarsPanel;
@@ -1197,9 +1551,11 @@ class _BodyState extends State<DetailsBody> {
           final hasRight = showP || showC;
           final infoW = hasRight ? math.min(250.0, math.max(180.0, box.maxWidth * 0.38)) : box.maxWidth;
           final compactKeyW = math.min(keyW, lx(76));
-          final pings = shownPings(controller.model, r, infoW - m.px(16), queries: controller.queries);
+          final compactGraphW = math.max(80.0, infoW - m.px(24));
+          final pings = shownPings(controller.model, r, compactGraphW, queries: controller.queries);
+          final displayPings = controller.hasLivePing ? visiblePings(controller.livePings, compactGraphW) : pings;
           final playersActive = showP && (_compactTab == 0 || !showC);
-          Widget tabBtn(String title, String sub, bool active, VoidCallback onTap, {required Key key, bool rawSub = false}) =>
+          Widget tabBtn(String title, String sub, bool active, VoidCallback onTap, {required Key key, bool rawSub = false, Widget? subWidget}) =>
               Expanded(
                 child: Interactive(
                   key: key,
@@ -1217,7 +1573,10 @@ class _BodyState extends State<DetailsBody> {
                     child: Row(
                       children: <Widget>[
                         Label(title, style: active ? t.bodyBold : t.body, color: active ? c.text : c.textSecondary, ellipsis: true),
-                        if (sub.isNotEmpty) ...<Widget>[
+                        if (subWidget != null) ...<Widget>[
+                          SizedBox(width: m.px(5)),
+                          Flexible(child: subWidget),
+                        ] else if (sub.isNotEmpty) ...<Widget>[
                           SizedBox(width: m.px(5)),
                           Flexible(
                             child: Label(sub, style: t.secondary, color: c.textMuted, ellipsis: true, raw: rawSub),
@@ -1238,12 +1597,14 @@ class _BodyState extends State<DetailsBody> {
                     BandColumn('ID', lx(120)),
                     BandColumn('Ping', lx(44), right: true),
                   ]
+                : noPlayerProto
+                ? <BandColumn>[BandColumn('Name', lx(140), fill: true)]
                 : <BandColumn>[
                     BandColumn('Name', lx(140), fitMax: lx(240)),
                     if (withTeam) BandColumn('Team', lx(54)),
                     BandColumn('Score', lx(52), right: true, sorted: true),
                     if (withDeaths) BandColumn('Deaths', lx(50), right: true),
-                    BandColumn('Time', lx(58), right: true, tip: timeTip),
+                    if (withTime) BandColumn('Time', lx(68), right: true, tip: timeTip),
                     if (withPing) BandColumn('Ping', lx(44), right: true),
                   ],
             rows: useRconPlayers
@@ -1254,11 +1615,11 @@ class _BodyState extends State<DetailsBody> {
                 : <List<(String, bool, bool)>>[
                     for (final p in cells)
                       <(String, bool, bool)>[
-                        (p.name, false, true),
+                        (p.name, p.unnamed, !p.unnamed),
                         if (withTeam) (p.team, false, false),
                         (p.score, false, false),
                         if (withDeaths) (p.deaths, false, false),
-                        (p.time, p.estimated, false),
+                        if (withTime) (p.time, p.estimated, false),
                         if (withPing) (p.ping, false, false),
                       ],
                   ],
@@ -1267,13 +1628,14 @@ class _BodyState extends State<DetailsBody> {
             rowMenu: const <(String, String Function(List<String>))>[('Copy name', playerName), ('Copy row', playerRowText)],
             onPanelMenu: _panelMenu,
           );
+          final compactCvarsW = math.max(0.0, box.maxWidth - infoW - m.px(14) - 2 * BandWell.insetOf(context));
           final cvarsWidget = BandTable(
             key: const ValueKey<String>('table:cvars'),
             id: 'cvars',
             ui: _ui,
             columns: <BandColumn>[
-              BandColumn('Name', lx(120)),
-              BandColumn('Value', lx(110), fitMax: lx(360), fill: true),
+              BandColumn('Name', math.max(lx(110), (compactCvarsW * 0.60).floorToDouble())),
+              BandColumn('Value', lx(60), fitMax: lx(360), fill: true),
             ],
             rows: <List<(String, bool, bool)>>[
               for (final cv in cvars) <(String, bool, bool)>[(cv[1], false, false), (cv[2], false, cv[1].toLowerCase().endsWith('hostname'))],
@@ -1331,7 +1693,7 @@ class _BodyState extends State<DetailsBody> {
                               child: BandTitle(name: r.row.name),
                             ),
                             if (withPingLine) ...<Widget>[
-                              BandGraph(pings: pings, width: math.max(80, infoW - m.px(24)), height: m.heightPingGraphBand),
+                              BandGraph(pings: displayPings, width: compactGraphW, height: m.heightPingGraphBand),
                               SizedBox(height: lx(4)),
                               Row(
                                 children: <Widget>[
@@ -1339,11 +1701,12 @@ class _BodyState extends State<DetailsBody> {
                                   SizedBox(width: lx(4)),
                                   Flexible(
                                     child: Label(
-                                      pingLine(pings),
+                                      waitingFirstQuery ? '' : (serverOffline ? 'no answer' : pingLine(displayPings)),
                                       key: const ValueKey<String>('details:ping'),
                                       style: t.list,
-                                      color: c.textSecondary,
+                                      color: serverOffline ? c.textMuted : c.textSecondary,
                                       ellipsis: true,
+                                      raw: waitingFirstQuery || !serverOffline,
                                     ),
                                   ),
                                 ],
@@ -1398,7 +1761,7 @@ class _BodyState extends State<DetailsBody> {
                   child: SizedBox(
                     height: m.px(22),
                     child: FitFirst(
-                      key: ValueKey<Object>((controller.model.isWardogsRow(r), Lang.changes.value)),
+                      key: ValueKey<Object>((controller.model.isWardogsRow(r), hasDirectEndpoint(r), Lang.changes.value)),
                       wide: quickActions(r, m, starOnly: false),
                       narrow: quickActions(r, m, starOnly: true),
                     ),
@@ -1427,6 +1790,7 @@ class _BodyState extends State<DetailsBody> {
                               () => setState(() => _compactTab = 0),
                               key: const ValueKey<String>('details:compact-tab-players'),
                               rawSub: true,
+                              subWidget: teamSubWidget(t.secondary, c.textMuted),
                             ),
                           if (showC)
                             tabBtn(
@@ -1435,6 +1799,7 @@ class _BodyState extends State<DetailsBody> {
                               !playersActive,
                               () => setState(() => _compactTab = 1),
                               key: const ValueKey<String>('details:compact-tab-cvars'),
+                              rawSub: true,
                             ),
                         ],
                       ),
@@ -1480,6 +1845,7 @@ class _BodyState extends State<DetailsBody> {
                 mapPreview: true,
                 info: _dragInfo ?? _ui.bandColumns['info'],
                 playersW: _dragPlayers ?? _ui.bandColumns['players'],
+                cvarsW: _dragCvars ?? _ui.bandColumns['cvars'],
                 gap: gap,
                 infoDesign: lx(316),
                 playersDesign: lx(300),
@@ -1498,6 +1864,7 @@ class _BodyState extends State<DetailsBody> {
           mapPreview: wantMapSlot,
           info: _dragInfo ?? _ui.bandColumns['info'],
           playersW: _dragPlayers ?? _ui.bandColumns['players'],
+          cvarsW: _dragCvars ?? _ui.bandColumns['cvars'],
           gap: gap,
           infoDesign: lx(316),
           playersDesign: lx(300),
@@ -1511,19 +1878,26 @@ class _BodyState extends State<DetailsBody> {
         );
         final canFitMap = mapSupported && (wantMapSlot ? cols.mapPreview > 2 : (probeCols?.mapPreview ?? 0) > 2);
         _scheduleMapPreviewSync(previewGame, f.map, canFit: canFitMap);
+        final activePlayersMin = cols.mapPreview > 0 ? math.min(playersMin, lx(200)) : playersMin;
         final activeCvarsMin = cols.mapPreview > 0 ? math.min(cvarsMin, lx(180)) : cvarsMin;
         final activeParts = 1 + (showP ? 1 : 0) + (showC ? 1 : 0) + (cols.mapPreview > 0 ? 1 : 0);
         final activeAvail = w - gap * (activeParts - 1);
         final activeMapMin = cols.mapPreview > 0 ? mapPreviewMin : 0.0;
         final maxDragInfo = math.max(
           infoMin,
-          activeAvail - (showP ? playersMin : 0.0) - (showC ? activeCvarsMin : 0.0) - activeMapMin,
+          activeAvail - (showP ? activePlayersMin : 0.0) - (showC ? activeCvarsMin : 0.0) - activeMapMin,
         );
         final maxDragPlayers = math.max(
-          playersMin,
+          activePlayersMin,
           activeAvail - infoMin - (showC ? activeCvarsMin : 0.0) - activeMapMin,
         );
+        final maxDragCvars = math.max(
+          activeCvarsMin,
+          activeAvail - infoMin - (showP ? activePlayersMin : 0.0) - activeMapMin,
+        );
+        final graphW = bandGraphWidth(cols.info);
         final pings = shownPings(controller.model, r, cols.info, queries: controller.queries);
+        final displayPings = controller.hasLivePing ? visiblePings(controller.livePings, graphW) : pings;
         final x0 = m.px(12);
         final px = x0 + cols.info + gap;
         final cx = (showP ? px + cols.players + gap : px);
@@ -1537,7 +1911,7 @@ class _BodyState extends State<DetailsBody> {
           bottom: 0,
           child: ColumnGrip(onDrag: drag, onEnd: end),
         );
-        Widget panelHead(String title, String sub, double left, double width, {bool rawSub = false}) => Positioned(
+        Widget panelHead(String title, String sub, double left, double width, {bool rawSub = false, Widget? subWidget}) => Positioned(
           left: left,
           top: m.px(7),
           width: width,
@@ -1557,7 +1931,7 @@ class _BodyState extends State<DetailsBody> {
                 Flexible(
                   child: Padding(
                     padding: EdgeInsets.only(top: m.px(1)),
-                    child: Label(sub, style: t.secondary, color: c.textMuted, ellipsis: true, raw: rawSub),
+                    child: subWidget ?? Label(sub, style: t.secondary, color: c.textMuted, ellipsis: true, raw: rawSub),
                   ),
                 ),
               ],
@@ -1569,13 +1943,6 @@ class _BodyState extends State<DetailsBody> {
         final mapWellH = wantMapSlot && cols.mapPreview > 2 ? tableH : 0.0;
         final infoBottom = widget.onJoin == null ? m.px(4) : m.px(4) + actionsH;
         final rawInfoH = math.max(0.0, box.maxHeight - m.px(34) - infoBottom);
-        // the name, then graph and Ping line where the row is pinged
-        final infoHeaderH = lx(26) + (withPingLine ? m.heightPingGraphBand + lx(4) + m.rowInfo + lx(9) : 0);
-        final extraInfoRows = rawInfoH - infoHeaderH;
-        // Snap the info scroll viewport to whole row heights so narrow windows never leave a 1 px clipped line sliver.
-        final snappedInfoH = extraInfoRows >= m.rowInfo
-            ? infoHeaderH + (extraInfoRows / m.rowInfo).floor() * m.rowInfo
-            : rawInfoH;
         return Stack(
           children: <Widget>[
             if (widget.header != null)
@@ -1585,7 +1952,7 @@ class _BodyState extends State<DetailsBody> {
               left: x0,
               top: m.px(34),
               width: cols.info,
-              height: snappedInfoH,
+              height: rawInfoH,
               child: InfoText(
                 key: const ValueKey<String>('details:info'),
                 resetToken: r.key,
@@ -1607,7 +1974,7 @@ class _BodyState extends State<DetailsBody> {
                         ),
                         if (withPingLine) ...<Widget>[
                           // S10: 3 px pitch, one bar a second, at most 360 px, left aligned under the name
-                          BandGraph(pings: pings, width: bandGraphWidth(cols.info), height: m.heightPingGraphBand),
+                          BandGraph(pings: displayPings, width: graphW, height: m.heightPingGraphBand),
                           SizedBox(height: lx(4)),
                           ConstrainedBox(
                             constraints: BoxConstraints(minHeight: m.rowInfo),
@@ -1617,11 +1984,12 @@ class _BodyState extends State<DetailsBody> {
                                 SizedBox(width: lx(5)),
                                 Flexible(
                                   child: Label(
-                                    pingLine(pings),
+                                    waitingFirstQuery ? '' : (serverOffline ? 'no answer' : pingLine(displayPings)),
                                     key: const ValueKey<String>('details:ping'),
                                     style: t.list,
-                                    color: c.textSecondary,
+                                    color: serverOffline ? c.textMuted : c.textSecondary,
                                     ellipsis: true,
+                                    raw: waitingFirstQuery || !serverOffline,
                                   ),
                                 ),
                               ],
@@ -1688,13 +2056,20 @@ class _BodyState extends State<DetailsBody> {
                 // 06 S12a: where the names do not fit, Favorite shows its star only (its name as the tip)
                 child: FitFirst(
                   // another name on the copy button measures again
-                  key: ValueKey<Object>((controller.model.isWardogsRow(r), Lang.changes.value)),
+                  key: ValueKey<Object>((controller.model.isWardogsRow(r), hasDirectEndpoint(r), Lang.changes.value)),
                   wide: quickActions(r, m, starOnly: false),
                   narrow: quickActions(r, m, starOnly: true),
                 ),
               ),
             if (showP && cols.players > 2 * BandWell.insetOf(context)) ...<Widget>[
-              panelHead('Players', <String>[playersHead, teams].where((x) => x.isNotEmpty).join('   '), px, cols.players, rawSub: true),
+              panelHead(
+                'Players',
+                <String>[playersHead, teams].where((x) => x.isNotEmpty).join('   '),
+                px,
+                cols.players,
+                rawSub: true,
+                subWidget: teamSubWidget(t.secondary, c.textMuted),
+              ),
               // the table sits in a sunken well with the list background
               Positioned(left: px, top: tableTop, width: cols.players, height: tableH, child: const BandWell()),
               Positioned(
@@ -1712,12 +2087,14 @@ class _BodyState extends State<DetailsBody> {
                           BandColumn('ID', lx(140)),
                           BandColumn('Ping', lx(44), right: true),
                         ]
+                      : noPlayerProto
+                      ? <BandColumn>[BandColumn('Name', lx(160), fill: true)]
                       : <BandColumn>[
                           BandColumn('Name', lx(160), fitMax: lx(260)),
                           if (withTeam) BandColumn('Team', lx(58)),
                           BandColumn('Score', lx(56), right: true, sorted: true),
                           if (withDeaths) BandColumn('Deaths', lx(54), right: true),
-                          BandColumn('Time', lx(62), right: true, tip: timeTip),
+                          if (withTime) BandColumn('Time', lx(74), right: true, tip: timeTip),
                           if (withPing) BandColumn('Ping', lx(46), right: true),
                         ],
                   rows: useRconPlayers
@@ -1732,11 +2109,11 @@ class _BodyState extends State<DetailsBody> {
                       : <List<(String, bool, bool)>>[
                           for (final p in cells)
                             <(String, bool, bool)>[
-                              (p.name, false, true),
+                              (p.name, p.unnamed, !p.unnamed),
                               if (withTeam) (p.team, false, false),
                               (p.score, false, false),
                               if (withDeaths) (p.deaths, false, false),
-                              (p.time, p.estimated, false),
+                              if (withTime) (p.time, p.estimated, false),
                               if (withPing) (p.ping, false, false),
                             ],
                         ],
@@ -1748,7 +2125,7 @@ class _BodyState extends State<DetailsBody> {
               ),
             ],
             if (showC && cols.cvars > 2 * BandWell.insetOf(context)) ...<Widget>[
-              panelHead('Cvars', cvarsSub, cx, cols.cvars),
+              panelHead('Cvars', cvarsSub, cx, cols.cvars, rawSub: true),
               // the table sits in a sunken well with the list background
               Positioned(left: cx, top: tableTop, width: cols.cvars, height: tableH, child: const BandWell()),
               Positioned(
@@ -1761,8 +2138,11 @@ class _BodyState extends State<DetailsBody> {
                   id: 'cvars',
                   ui: _ui,
                   columns: <BandColumn>[
-                    BandColumn('Name', cols.cvars < lx(270) ? lx(108) : lx(130)),
-                    BandColumn('Value', cols.cvars < lx(270) ? lx(96) : lx(120), fitMax: lx(420), fill: true),
+                    BandColumn(
+                      'Name',
+                      math.max(lx(96), ((cols.cvars - 2 * BandWell.insetOf(context)) * 0.62).floorToDouble()),
+                    ),
+                    BandColumn('Value', lx(60), fitMax: lx(420), fill: true),
                   ],
                   rows: <List<(String, bool, bool)>>[
                     // the server name keeps its colours (design: Q3 red)
@@ -1836,15 +2216,34 @@ class _BodyState extends State<DetailsBody> {
               grip(
                 cx,
                 showP
-                    ? (dx) => setState(() => _dragPlayers = ((_dragPlayers ?? cols.players) + dx).clamp(playersMin, maxDragPlayers))
+                    ? (dx) => setState(() => _dragPlayers = ((_dragPlayers ?? cols.players) + dx).clamp(activePlayersMin, maxDragPlayers))
                     : (dx) => setState(() => _dragInfo = ((_dragInfo ?? cols.info) + dx).clamp(infoMin, maxDragInfo)),
                 () {
                   if (showP) {
-                    _ui.setBandColumn('players', (_dragPlayers ?? cols.players).clamp(playersMin, maxDragPlayers));
+                    _ui.setBandColumn('players', (_dragPlayers ?? cols.players).clamp(activePlayersMin, maxDragPlayers));
                   } else {
                     _ui.setBandColumn('info', (_dragInfo ?? cols.info).clamp(infoMin, maxDragInfo));
                   }
                   setState(() => _dragPlayers = _dragInfo = null);
+                },
+              ),
+            if (wantMapSlot && cols.mapPreview > 2)
+              grip(
+                mx,
+                showC
+                    ? (dx) => setState(() => _dragCvars = ((_dragCvars ?? cols.cvars) + dx).clamp(activeCvarsMin, maxDragCvars))
+                    : showP
+                    ? (dx) => setState(() => _dragPlayers = ((_dragPlayers ?? cols.players) + dx).clamp(activePlayersMin, maxDragPlayers))
+                    : (dx) => setState(() => _dragInfo = ((_dragInfo ?? cols.info) + dx).clamp(infoMin, maxDragInfo)),
+                () {
+                  if (showC) {
+                    _ui.setBandColumn('cvars', (_dragCvars ?? cols.cvars).clamp(activeCvarsMin, maxDragCvars));
+                  } else if (showP) {
+                    _ui.setBandColumn('players', (_dragPlayers ?? cols.players).clamp(activePlayersMin, maxDragPlayers));
+                  } else {
+                    _ui.setBandColumn('info', (_dragInfo ?? cols.info).clamp(infoMin, maxDragInfo));
+                  }
+                  setState(() => _dragCvars = _dragPlayers = _dragInfo = null);
                 },
               ),
           ],
@@ -2226,7 +2625,8 @@ class BandTableState extends State<BandTable> {
     }
     final fit = shown.indexWhere((x) => x.$2.fitMax != null);
     if (used > aw && fit >= 0) {
-      final minFit = math.min(110.0, math.max(40.0, aw * 0.48));
+      final fixedSum = used - widths[fit];
+      final minFit = math.max(56.0, math.min(110.0, aw - fixedSum));
       widths[fit] = math.max(minFit, widths[fit] - (used - aw));
     }
     return [for (var i = 0; i < shown.length; i++) (shown[i].$1, shown[i].$2, widths[i])];
@@ -2315,7 +2715,7 @@ class BandTableState extends State<BandTable> {
           final style = head ? (headKit != null ? kitTextStyle(context, headKit, t.list) : (bold ? t.listBold : t.list)) : t.list;
           final color = head
               ? (headKit != null ? (style.color ?? rc.text) : (bold ? rc.text : rc.textSecondary))
-              : (first ? rc.text : (dim ? rc.textMuted : rc.textSecondary));
+              : (dim ? rc.textMuted : (first ? rc.text : rc.textSecondary));
           // a kit skin: the well's room moves into the first and last cells (BandWell.insetOf)
           final edge = kit != null ? BandWell.inset : 0.0;
           final lastPad = lane > 0 ? math.max(edge, m.spaceCellPad) : edge;
@@ -2323,7 +2723,7 @@ class BandTableState extends State<BandTable> {
           final pr = last ? (_isSorted(cols[k].$1) && head ? m.px(20) : lastPad) : (_isSorted(cols[k].$1) && head ? m.px(20) : m.spaceCellPad);
           Widget text = head || !codes
               ? Label(s, style: style, color: color, align: col.right ? TextAlign.right : TextAlign.left, raw: !head, ellipsis: true)
-              : ServerName(s, style: t.list, color: rc.text, red: rc.q3red, tidy: true, ellipsis: true);
+              : ServerName(s, style: t.list, color: color, red: rc.q3red, tidy: true, ellipsis: true);
           if (head && col.tip != null) {
             text = HoverTip(message: () => col.tip, child: text);
           }
@@ -2429,7 +2829,9 @@ class BandTableState extends State<BandTable> {
                           width: 10,
                           height: 10,
                           child: IgnorePointer(
-                            child: FittedBox(child: SkinIcon(_sortCol >= 0 && !_asc ? RehlswIcon.chevronDown : RehlswIcon.chevronUp, color: c.text)),
+                            child: FittedBox(
+                              child: SkinIcon((_sortCol >= 0 ? _asc : false) ? RehlswIcon.chevronUp : RehlswIcon.chevronDown, color: c.text),
+                            ),
                           ),
                         ),
                     // the underline runs to the well's edge, not only under the columns
@@ -2593,6 +2995,7 @@ class BandTableState extends State<BandTable> {
                         extent: total,
                         view: viewW,
                         offset: _x,
+                        alwaysVisible: true,
                         onTo: (v) => setState(() => _x = v.roundToDouble().clamp(0.0, maxX)),
                       ),
                     ),
@@ -2608,6 +3011,7 @@ class BandTableState extends State<BandTable> {
                         view: fit.toDouble(),
                         offset: _first.toDouble(),
                         minThumb: 16,
+                        alwaysVisible: true,
                         onTo: (v) => setState(() => _first = v.round().clamp(0, maxFirst)),
                       ),
                     ),

@@ -66,6 +66,7 @@ class RigNet extends CoreNet {
     ListSink? listed,
     RowSink? found,
     SourcesSink? sources,
+    bool Function(String host)? probeHost,
     bool Function()? cancelled,
   }) async {
     scans++;

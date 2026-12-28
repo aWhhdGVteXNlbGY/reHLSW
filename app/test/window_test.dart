@@ -69,9 +69,9 @@ void main() {
       await tester.pump();
       // the sidebar list rows
       expect(tester.getSize(find.byKey(const ValueKey<String>('game:$q3'))).height, side, reason: p);
-      // the Players column: the design width times the list text (so "12 (14) / 16" keeps fitting at Large)
+      // the Players column: the design width times the list text (so "106 (115) / 128" keeps fitting)
       final ctl = tester.widget<ServerList>(find.byType(ServerList)).controller;
-      expect(ctl.width('Players'), (128 * scale).roundToDouble(), reason: p);
+      expect(ctl.width('Players'), (154 * scale).roundToDouble(), reason: p);
       expect(RehlswTheme.textOf(tester.element(find.byType(ServerList))).list.fontSize, closeTo(11 * scale, 0.01), reason: p);
       // a width the user set stays as set
       ctl.resize('Players', 90);

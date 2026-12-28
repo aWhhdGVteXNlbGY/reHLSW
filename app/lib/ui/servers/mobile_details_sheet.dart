@@ -2,7 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/widgets.dart';
 import 'package:rehlsw_core/rehlsw_core.dart'
-    show GameDef, LiveResult, PlayerInfo, cvarRows, detailLines, detailMapName, rankingOf;
+    show GameDef, LiveResult, PlayerInfo, connectingText, cvarRows, detailLines, detailMapName, rankingOf;
 
 import '../../core/band_data.dart';
 import '../../core/geo_service.dart';
@@ -149,10 +149,13 @@ class _MobileDetailsSheetState extends State<MobileDetailsSheet> {
     final note = model.note;
     final family = d?.family ?? '';
     final wardogs = model.isWardogsRow(r);
+    final directEndpoint = f.host.isNotEmpty && f.port > 0;
+    final copyTarget = directEndpoint || f.invite.isNotEmpty ? r.address : '';
+    final canLive = ctl.canLiveQuery(r);
     final hasLiveRules = ctl.queries || wardogs;
     final details = d != null && hasLiveRules && live != null && live.info != null
         ? detailLines(model.catalog, d, live)
-        : (live?.info != null || (r.asked && r.online)
+        : (live?.info != null || r.asked || f.version.isNotEmpty || f.rehldsWon != null
             ? baselineDetailLines(model.catalog, d, live?.info ?? f)
             : const <(String, String)>[]);
     String? detail(String k) => details.where((x) => x.$1 == k).map((x) => x.$2).firstOrNull;
@@ -175,10 +178,13 @@ class _MobileDetailsSheetState extends State<MobileDetailsSheet> {
 
     final players = live?.players ?? const <PlayerInfo>[];
     final cells = playerCells(family, players, times: ctl.times);
+    final connecting = players.isEmpty ? '' : connectingText(f.players, f.bots, cells.length);
     final cvars = cvarRows(family, live?.rules ?? const <(String, String)>[]);
-    final playersTabLabel = players.isNotEmpty
-        ? '${tr('Players')} (${players.length})'
-        : (r.asked && r.online ? '${tr('Players')} (${r.total})' : (ctl.tried && ctl.queries ? '${tr('Players')} (0)' : tr('Players')));
+    final playersTabLabel = cells.isNotEmpty
+        ? '${tr('Players')} (${cells.length})'
+        : (r.asked && (r.online || !ctl.queries)
+            ? '${tr('Players')} (${r.total})'
+            : (ctl.tried && ctl.queries ? '${tr('Players')} (0)' : tr('Players')));
     final cvarsTabLabel = cvars.isNotEmpty
         ? '${tr('Cvars')} (${cvars.length})'
         : (ctl.tried && (ctl.queries || wardogs) ? '${tr('Cvars')} (0)' : tr('Cvars'));
@@ -228,7 +234,7 @@ class _MobileDetailsSheetState extends State<MobileDetailsSheet> {
                               GameIcon(model.iconOfRow(r)),
                               Label(gameText, style: t.secondary, color: c.textSecondary, raw: true),
                               if (showFlag) CountryFlag(code: countryCode, width: 18, height: 12, listen: false),
-                              Label(r.address, style: t.secondary, color: muted, raw: true),
+                              if (copyTarget.isNotEmpty) Label(copyTarget, style: t.secondary, color: muted, raw: true),
                             ],
                           ),
                         ],
@@ -261,9 +267,9 @@ class _MobileDetailsSheetState extends State<MobileDetailsSheet> {
               const SizedBox(width: 8),
               SkinButton(
                 key: const ValueKey<String>('mobile-details:copy'),
-                label: wardogs ? 'Copy join code' : 'Copy IP address',
+                label: wardogs ? 'Copy join code' : (directEndpoint ? 'Copy IP address' : 'Copy address'),
                 heightPx: 40,
-                onTap: () => widget.onCopyAddress(r),
+                onTap: copyTarget.isEmpty ? null : () => widget.onCopyAddress(r),
               ),
               const SizedBox(width: 8),
               SkinButton(
@@ -301,7 +307,7 @@ class _MobileDetailsSheetState extends State<MobileDetailsSheet> {
                 heightPx: 40,
                 onTap: () => widget.onCopyLink(r),
               ),
-              if (ctl.queries || wardogs) ...<Widget>[
+              if (canLive) ...<Widget>[
                 const SizedBox(width: 8),
                 SkinButton(
                   key: const ValueKey<String>('mobile-details:refresh'),
@@ -378,7 +384,7 @@ class _MobileDetailsSheetState extends State<MobileDetailsSheet> {
             color: c.list,
             child: switch (_tab) {
               0 => _buildInfoTab(c, t, r, gameText, detail, d, live, ctl.queries, wardogs),
-              1 => _buildPlayersTab(c, t, family, players, cells, ctl.playersHint(f.players), ctl.queries, wardogs),
+              1 => _buildPlayersTab(c, t, family, players, cells, connecting, ctl.playersHint(f.players), ctl.queries, wardogs),
               _ => _buildCvarsTab(c, t, cvars, ctl.cvarsHint(), ctl.queries, wardogs),
             },
           ),
@@ -400,11 +406,13 @@ class _MobileDetailsSheetState extends State<MobileDetailsSheet> {
   ) {
     final f = r.rec;
     final hasLiveRules = queries || wardogs;
+    final directEndpoint = f.host.isNotEmpty && f.port > 0;
+    final addrText = directEndpoint || f.invite.isNotEmpty ? r.address : '';
     final infoRows = <(String, String)>[
       ('Game', gameText),
       ('Players', r.row.playersWithQueue),
       if (f.map.isNotEmpty) ('Map', detailMapName(f.game, f.map)),
-      (wardogs ? 'Join Code' : 'IP address', r.address),
+      if (addrText.isNotEmpty) (wardogs ? 'Join Code' : (directEndpoint ? 'IP address' : 'Address'), addrText),
       for (final k in const <String>['Limits', 'Version', 'Clients', 'AddOns', 'Mutators', 'Anticheat'])
         if (detail(k) ?? (k == 'Version' ? detail('Server version') : null) case final String v)
           if (v.isNotEmpty) (k, trValue(v)),
@@ -465,16 +473,18 @@ class _MobileDetailsSheetState extends State<MobileDetailsSheet> {
     String family,
     List<PlayerInfo> players,
     List<PlayerCells> cells,
+    String connecting,
     String? hint,
     bool queries,
     bool wardogs,
   ) {
-    if (players.isEmpty) {
+    if (cells.isEmpty) {
       if (!queries && !wardogs || hint == needsDesktopQueriesNote) {
         return _buildEmptyHint(const DesktopQueryHint());
       }
+      final msg = connecting.isNotEmpty ? connecting : (hint ?? 'Nobody is playing.');
       return _buildEmptyHint(
-        PText(hint ?? 'Nobody is playing.', textAlign: TextAlign.center, style: t.body.copyWith(color: compactMutedInk(c))),
+        PText(msg, textAlign: TextAlign.center, style: t.body.copyWith(color: compactMutedInk(c))),
       );
     }
     final withPing = pingColumn(family, players);
@@ -482,14 +492,20 @@ class _MobileDetailsSheetState extends State<MobileDetailsSheet> {
     final withDeaths = deathsColumn(cells);
     return ListView.builder(
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-      itemCount: cells.length,
+      itemCount: cells.length + (connecting.isNotEmpty ? 1 : 0),
       itemBuilder: (context, i) {
+        if (i >= cells.length) {
+          return Container(
+            padding: const EdgeInsets.symmetric(vertical: 8),
+            child: Label(connecting, style: t.secondary, color: compactMutedInk(c)),
+          );
+        }
         final p = cells[i];
         final meta = <String>[
           if (withTeam && p.team.isNotEmpty) p.team,
           if (p.score.isNotEmpty) p.score,
           if (withDeaths && p.deaths.isNotEmpty) p.deaths,
-          if (p.time.isNotEmpty) p.time,
+          if (ownPlayTime(family) && p.time.isNotEmpty) p.time,
           if (withPing && p.ping.isNotEmpty) '${p.ping} ms',
         ].join('  ');
         return Container(
@@ -498,7 +514,9 @@ class _MobileDetailsSheetState extends State<MobileDetailsSheet> {
           child: Row(
             children: <Widget>[
               Expanded(
-                child: ServerName(p.name, style: t.body, color: c.text, red: c.q3red, tidy: true, ellipsis: true),
+                child: p.unnamed
+                    ? Label(p.name, style: t.body, color: compactMutedInk(c), raw: true, ellipsis: true)
+                    : ServerName(p.name, style: t.body, color: c.text, red: c.q3red, tidy: true, ellipsis: true),
               ),
               if (meta.isNotEmpty) ...<Widget>[
                 const SizedBox(width: 8),

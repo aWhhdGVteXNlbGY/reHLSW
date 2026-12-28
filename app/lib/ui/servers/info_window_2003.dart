@@ -8,7 +8,7 @@ import '../../core/lang.dart' show Lang, tr, trValue;
 import '../../theme/theme.dart';
 import '../classic/old_parts.dart';
 import '../classic/px2003.dart';
-import '../widgets/controls.dart' show CheckLabel;
+import '../widgets/controls.dart' show CheckLabel, Label;
 import '../widgets/menus.dart';
 import '../widgets/two_lines.dart';
 import 'details_band.dart' show naturalCompare;
@@ -83,11 +83,13 @@ class InfoBody2003 extends StatelessWidget {
     required this.pings,
     required this.lines,
     required this.playerRows,
+    this.playerLastHeader = 'Ping',
     required this.playersHint,
     required this.cvarsOpen,
     required this.cvars,
     required this.cvarsHint,
     required this.autoRetry,
+    this.retrying = false,
     required this.onAutoRetry,
     required this.onCvars,
     required this.onJoin,
@@ -109,11 +111,13 @@ class InfoBody2003 extends StatelessWidget {
   final List<int> pings;
   final List<(String, String)> lines;
   final List<(String, String, String)> playerRows;
+  final String playerLastHeader;
   final String playersHint;
   final bool cvarsOpen;
   final List<List<String>> cvars;
   final String cvarsHint;
   final bool autoRetry;
+  final bool retrying;
   final ValueChanged<bool>? onAutoRetry;
   final VoidCallback onCvars;
   final VoidCallback? onJoin;
@@ -339,7 +343,7 @@ class InfoBody2003 extends StatelessWidget {
                     width: math.max(0.0, mainW - 40),
                     child: PxList(
                       key: const ValueKey<String>('table:info-players'),
-                      headers: const <String>['#', 'Player', 'Score', 'Ping'],
+                      headers: <String>['#', 'Player', 'Score', playerLastHeader],
                       colX: <double>[0, nameX - 8, -150, -80],
                       rows: <PxRow>[
                         for (var i = 0; i < playerRows.length; i++)
@@ -368,13 +372,30 @@ class InfoBody2003 extends StatelessWidget {
                 ),
                 const SizedBox(height: 12),
                 if (showAutoRetry)
-                  SizedBox(
-                    height: 30,
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(minHeight: 30),
                     child: Align(
                       alignment: Alignment.topLeft,
-                      child: KeyedSubtree(
-                        key: const ValueKey<String>('info:auto-retry'),
-                        child: CheckLabel('Auto-retry when the server is full', checked: autoRetry, onChanged: onAutoRetry),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisSize: MainAxisSize.min,
+                        children: <Widget>[
+                          KeyedSubtree(
+                            key: const ValueKey<String>('info:auto-retry'),
+                            child: CheckLabel('Auto-retry when the server is full', checked: autoRetry, onChanged: onAutoRetry),
+                          ),
+                          if (retrying)
+                            Padding(
+                              padding: const EdgeInsets.only(top: 2, bottom: 2),
+                              child: Label(
+                                'Server is full - joining when a slot is free',
+                                key: const ValueKey<String>('info:retrying'),
+                                style: RehlswTheme.textOf(context).secondary,
+                                color: s.dim,
+                                ellipsis: true,
+                              ),
+                            ),
+                        ],
                       ),
                     ),
                   ),

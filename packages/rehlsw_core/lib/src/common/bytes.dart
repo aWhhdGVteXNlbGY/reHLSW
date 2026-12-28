@@ -38,6 +38,8 @@ String utf8Of(List<int> b, [int start = 0, int? end, String? field, String? game
   try {
     return utf8.decode(part);
   } on FormatException {
+    final salvaged = _salvageTruncatedUtf8(part);
+    if (salvaged != null) return salvaged;
     if (DebugLog.enabled) {
       final f = field ?? 'raw';
       final g = game ?? '';
@@ -48,6 +50,58 @@ String utf8Of(List<int> b, [int start = 0, int? end, String? field, String? game
       DebugLog.logOnce(dedupe, 'text', 'decode_fallback field=$f$gPart$tPart len=${part.length}');
     }
     return legacyText(part);
+  }
+}
+
+/// Salvages a UTF-8 string whose trailing 1..3 bytes were cut mid-codepoint (for example a fixed-length server name).
+/// Guarded so single-byte Latin-1 words like `"Caf\xE9"` still fall through to [legacyText].
+String? _salvageTruncatedUtf8(List<int> part) {
+  final len = part.length;
+  if (len < 2) return null;
+  var cut = len - 1;
+  var conts = 0;
+  while (cut > 0 && conts < 2 && (part[cut] & 0xC0) == 0x80) {
+    cut--;
+    conts++;
+  }
+  final lead = part[cut];
+  if (lead < 0xC2 || lead > 0xF4) return null;
+  final expected = lead <= 0xDF ? 2 : (lead <= 0xEF ? 3 : 4);
+  final tailLen = len - cut;
+  if (tailLen >= expected) return null;
+  if (tailLen >= 2) {
+    final c1 = part[cut + 1];
+    if ((c1 & 0xC0) != 0x80) return null;
+    if (lead == 0xE0 && c1 < 0xA0) return null;
+    if (lead == 0xED && c1 > 0x9F) return null;
+    if (lead == 0xF0 && c1 < 0x90) return null;
+    if (lead == 0xF4 && c1 > 0x8F) return null;
+  }
+  if (cut == 0) return null;
+  var hasHigh = false;
+  var multiByteCount = 0;
+  var hasMultiByte34 = false;
+  for (var i = 0; i < cut; i++) {
+    final b = part[i];
+    if (b >= 0x80) {
+      hasHigh = true;
+      if (b >= 0xC2 && b <= 0xF4) {
+        multiByteCount++;
+        if (b >= 0xE0) hasMultiByte34 = true;
+      }
+    }
+  }
+  final likelyMultiByteTail = tailLen >= 2 &&
+      ((lead == 0xE2 && part[cut + 1] >= 0x80 && part[cut + 1] <= 0x9F) ||
+          (lead == 0xE3 && part[cut + 1] >= 0x80 && part[cut + 1] <= 0x83) ||
+          (lead == 0xF0 && part[cut + 1] == 0x9F));
+  if (!hasHigh && !likelyMultiByteTail) return null;
+  if (hasHigh && tailLen == 1 && !hasMultiByte34 && multiByteCount < 2) return null;
+  final prefix = part is Uint8List ? Uint8List.sublistView(part, 0, cut) : part.sublist(0, cut);
+  try {
+    return utf8.decode(prefix);
+  } on FormatException {
+    return null;
   }
 }
 

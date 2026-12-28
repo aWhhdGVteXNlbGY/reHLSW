@@ -56,7 +56,7 @@ void main() {
       expect(bandMax(400, [150, 147, 104], 0), 150);
     });
 
-    test('band columns: design widths, minimums info 240, Players 200, Cvars 220; a hidden panel gives its width away', () {
+    test('band columns: design widths, minimums info 240, Players 240, Cvars 220; a hidden panel gives its width away', () {
       final d = bandColumns(990, players: true, cvars: true);
       expect((d.info, d.players, d.cvars), (316, 300, 338));
       final small = bandColumns(990, players: true, cvars: true, info: 100, playersW: 2000);
@@ -66,18 +66,23 @@ void main() {
       final noPlayers = bandColumns(990, players: false, cvars: true);
       expect((noPlayers.info, noPlayers.players, noPlayers.cvars), (316, 0, 990 - 18 - 316));
       final wide = bandColumns(990, players: true, cvars: false, info: 900);
-      expect(wide.players, 200);
+      expect(wide.players, 240);
+      // 3rd grip between Cvars and Map respects dragged cvarsW and keeps Map at or above minimum.
+      final fourBase = bandColumns(1400, players: true, cvars: true, mapPreview: true);
+      final fourDrag = bandColumns(1400, players: true, cvars: true, mapPreview: true, cvarsW: fourBase.cvars + 80);
+      expect(fourDrag.cvars, closeTo(fourBase.cvars + 80, 1));
+      expect(fourDrag.mapPreview, greaterThanOrEqualTo(200));
     });
 
-    test('Players rows: sorted by score; Time of the protocol (A2S) or "~" since reHLSW saw the player; Ping only when given', () {
+    test('Players rows: sorted by score; Time only when the protocol gives it (A2S); Ping only when given', () {
       const pl = [PlayerInfo('Ben', 12, '28'), PlayerInfo('Dana', 27, '35'), PlayerInfo('Ben', 3, '40')];
       final clock = FakeClock();
       final times = PlayerTimes(clock)..see(pl);
       clock.advance(const Duration(minutes: 12, seconds: 4));
       final q = playerCells('q3', pl, times: times);
       expect([for (final p in q) p.name], ['Dana', 'Ben', 'Ben']);
-      expect(q.first.time, '~12:04');
-      expect(q.first.estimated, isTrue);
+      expect(q.first.time, '');
+      expect(q.first.estimated, isFalse);
       expect(q.first.ping, '35');
       expect(pingColumn('q3', pl), isTrue);
       const a2s = [PlayerInfo('Hex', 5, '2:51:55')];
@@ -258,7 +263,7 @@ void main() {
     expect(t.getSize(find.byType(ServerList)).height, closeTo(18 + 5 * 17, 0.5));
   });
 
-  testWidgets('Preview band: info rows of the design, Players Name Score Time Ping, Live mark (06 S0, S8)', (t) async {
+  testWidgets('Preview band: info rows of the design, Q3 Players hides Time and shows Name Score Ping, Live mark (06 S0, S8)', (t) async {
     await open(t, info: true);
     await t.pump();
     final band = find.byType(DetailsBand);
@@ -272,23 +277,15 @@ void main() {
     expect(key('details:live'), findsOneWidget);
     expect(find.text('Live'), findsOneWidget);
     final players = key('table:players');
-    for (final h in ['Name', 'Score', 'Time', 'Ping']) {
+    for (final h in ['Name', 'Score', 'Ping']) {
       expect(find.descendant(of: players, matching: find.text(h)), findsWidgets, reason: h);
     }
+    expect(find.descendant(of: players, matching: find.text('Time')), findsNothing);
     // the panel is 300 wide: the well takes it, the table sits inside it
     expect(t.getSize(key('band-well').first).width, 300);
     expect(t.getSize(key('table:players')).width, 300 - 2 * BandWell.inset);
     // whole rows only and no scroll bar for two players
     expect(key('scroll:players'), findsNothing);
-    // the header tooltip of Time
-    final mouse = await t.createGesture(kind: PointerDeviceKind.mouse);
-    await mouse.addPointer(location: Offset.zero);
-    addTearDown(mouse.removePointer);
-    await mouse.moveTo(t.getCenter(find.descendant(of: players, matching: find.text('Time'))));
-    await t.pump(const Duration(milliseconds: 600));
-    expect(find.text(timeTip), findsOneWidget);
-    await mouse.moveTo(Offset.zero);
-    await t.pump();
   });
 
   testWidgets('panel menu: Players and Cvars with checks; a hidden panel gives its width away; one always stays', (t) async {
@@ -399,4 +396,59 @@ void main() {
     expect(score - table.left, lessThan(280));
     expect(score - table.left, greaterThan(150));
   });
+
+  testWidgets('Preview band: GoldSrc Players keeps Time column with timeTip and hides Ping', (t) async {
+    final hl = catalog.byKey('halflife_steam')!.name;
+    final srv = ServerRecord(
+      name: 'GoldSrc Box',
+      game: hl,
+      players: 1,
+      max: 16,
+      map: 'de_dust2',
+      pingMs: 25,
+      host: '198.51.100.55',
+      port: 27015,
+    );
+    final net = _LivePlayersNet(
+      internet: <String, List<ServerRecord>>{hl: <ServerRecord>[srv]},
+      livePlayers: const <PlayerInfo>[PlayerInfo('Gordon', 12, '14:22')],
+    );
+    final m = model(net: net);
+    m.chooseGame(hl);
+    await t.runAsync(() => Future<void>.delayed(Duration.zero));
+    m.select(m.view.first);
+    final ui = UiSettings(m.settings)..setInfo(true);
+    await pumpApp(t, m, ui: ui);
+    t.view.physicalSize = const Size(1200, 744);
+    await t.pump();
+    await t.pump();
+
+    final players = key('table:players');
+    expect(find.descendant(of: players, matching: find.text('Name')), findsWidgets);
+    expect(find.descendant(of: players, matching: find.text('Score')), findsWidgets);
+    expect(find.descendant(of: players, matching: find.text('Time')), findsWidgets);
+    expect(find.descendant(of: players, matching: find.text('Ping')), findsNothing);
+    expect(find.descendant(of: players, matching: find.text('14:22')), findsOneWidget);
+
+    final mouse = await t.createGesture(kind: PointerDeviceKind.mouse);
+    await mouse.addPointer(location: Offset.zero);
+    addTearDown(mouse.removePointer);
+    await mouse.moveTo(t.getCenter(find.descendant(of: players, matching: find.text('Time'))));
+    await t.pump(const Duration(milliseconds: 600));
+    expect(find.text(timeTip), findsOneWidget);
+    await mouse.moveTo(Offset.zero);
+    await t.pump();
+  });
+}
+
+class _LivePlayersNet extends FakeNet {
+  _LivePlayersNet({super.internet, required this.livePlayers});
+  final List<PlayerInfo> livePlayers;
+
+  @override
+  Future<LiveResult> live(GameDef d, String host, int port, [int queryPort = 0]) async {
+    final res = await super.live(d, host, port, queryPort);
+    res.players = livePlayers;
+    return res;
+  }
 }

@@ -26,7 +26,7 @@ int serversWidth(int total, {bool ip = true, int numberWidth = 30}) {
 
 /// L26: refresh numbers.
 const int refreshDefaultSeconds = 180, refreshCheckSeconds = 10, refreshEntriesMax = 400, quickRefreshMax = 5000;
-const int quickRefreshParallel = 128, autoQuickRowsMax = 50, autoQuickGapSeconds = 300, lanRepingParallel = 16, joinFirstQueryMs = 1500;
+const int quickRefreshParallel = 128, autoQuickRowsMax = 50, autoQuickNonViewportRowsMax = 150, autoQuickGapSeconds = 300, lanRepingParallel = 16, joinFirstQueryMs = 1500;
 
 /// `servers.refreshSeconds`: 30 to 3600, default 180.
 int refreshSeconds(String? setting) {
@@ -34,8 +34,10 @@ int refreshSeconds(String? setting) {
   return n == null ? refreshDefaultSeconds : n.clamp(30, 3600);
 }
 
-/// L26: an Internet list from the cache is asked again in the background (50 rows or fewer, not within 300 s).
-bool autoQuickRefresh(int rows, int secondsSinceLast) => rows > 0 && rows <= autoQuickRowsMax && secondsSinceLast >= autoQuickGapSeconds;
+/// L26: an Internet list from the cache is asked again in the background (50 rows or fewer, or up to [maxRows] for
+/// non-viewport families, not within 300 s).
+bool autoQuickRefresh(int rows, int secondsSinceLast, {int maxRows = autoQuickRowsMax}) =>
+    rows > 0 && rows <= maxRows && secondsSinceLast >= autoQuickGapSeconds;
 
 /// L27: what is kept.
 const List<String> persistedFiles = ['favorites.json', 'history.json', 'servers.cache.json'];

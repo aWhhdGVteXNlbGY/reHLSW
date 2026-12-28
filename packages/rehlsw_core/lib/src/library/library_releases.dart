@@ -14,6 +14,13 @@ import 'library_manifests.dart';
 const int maxReleaseJson = 4000000;
 const int releaseMemoryMs = 5 * 60 * 1000, releaseFreshMs = 60 * 60 * 1000, releaseStaleMs = 30 * 24 * 60 * 60 * 1000;
 
+/// Allowed HTTPS hosts for GitHub release asset download URLs.
+const Set<String> githubAssetHosts = {
+  'github.com',
+  'objects.githubusercontent.com',
+  'release-assets.githubusercontent.com',
+};
+
 /// True when [spec] resolves via direct HTTP HEAD/Range without calling `api.github.com`:
 /// direct `url:` / `own:` specs, or pinned `github:owner/repo/file@tag#checksum` specs without wildcards.
 bool isDirectPinnedSpec(String spec) {
@@ -93,13 +100,16 @@ class ReleaseResolver {
     final a = hits.first;
     final url = a['browser_download_url'] is String ? a['browser_download_url'] as String : '';
     final h = httpsHost(url);
-    if (h == null || (h != 'github.com' && !h.endsWith('.githubusercontent.com'))) throw const DownloadRefused('The release names an address outside GitHub.');
+    if (h == null || !githubAssetHosts.contains(h)) throw const DownloadRefused('The release names an address outside GitHub.');
     final dg = a['digest'] is String ? a['digest'] as String : '';
     var sha = RegExp(r'^sha256:[0-9a-fA-F]{64}$').hasMatch(dg) ? dg.substring(7).toLowerCase() : '';
     if (sha.isNotEmpty && pinSha.length == 64 && sha != pinSha) {
       throw const DownloadRefused('The checksum of the release differs from the one in the manifest.', kind: DownloadFailureKind.checksumMismatch);
     }
     if (sha.isEmpty && pinSha.length == 64) sha = pinSha;
+    if (isRollingGithubSpec(spec) && sha.isEmpty) {
+      throw const DownloadRefused('The rolling release provides no valid SHA-256 digest.');
+    }
     final size = a['size'] is int ? a['size'] as int : -1;
     if (size < 0) throw const DownloadRefused('The release names no size.');
     return ReleaseAsset(url: url, size: size, sha256: sha, release: tag, name: a['name'] as String, published: pub, page: page);
@@ -276,6 +286,7 @@ class ReleaseResolver {
         : 'https://api.github.com/repos/$owner/$repo/releases/latest';
     final hdrs = {
       'accept': 'application/vnd.github+json',
+      'x-github-api-version': '2022-11-28',
       if (anyStale != null && etag != null && etag.length < 200 && !RegExp(r'[\x00-\x1f]').hasMatch(etag)) 'if-none-match': etag,
     };
     var unreachable = false;
@@ -403,7 +414,7 @@ class ClientOffer {
 /// Is a newer client offered (G38, G39)? [resolve] asks the release facts (40 s each, the caller's bound).
 Future<ClientOffer?> clientOfferFor(String installed, String release, String installedSha, List<String> shipped, Future<ReleaseAsset> Function(String spec) resolve) async {
   if (installed.isEmpty) return null;
-  final pinned = installed.startsWith('url:') || installed.contains('@');
+  final pinned = (installed.startsWith('url:') || installed.contains('@')) && !isRollingGithubSpec(installed);
   if (!pinned) {
     final a = await resolve(installed);
     final sha = a.sha256;

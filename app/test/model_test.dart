@@ -3,10 +3,11 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:rehlsw/core/rows.dart' show recordFromJson;
+import 'package:rehlsw/core/band_data.dart';
+import 'package:rehlsw/core/rows.dart' show ListRow, recordFromJson;
 import 'package:rehlsw/core/servers_model.dart';
 import 'package:rehlsw/core/ui_settings.dart';
-import 'package:rehlsw_core/rehlsw_core.dart' show maxListFile;
+import 'package:rehlsw_core/rehlsw_core.dart' show ClientObserveResult, Endpoint, GameDef, InternetResult, ListSink, ObsInfo, PlayerEntry, PlayerInfo, ProbeProgress, RowSink, Seen, ServerRecord, SourcesSink, maxListFile, pendingRows;
 import 'package:rehlsw_platform/rehlsw_platform.dart' as plat;
 
 import 'support.dart';
@@ -288,4 +289,415 @@ void main() {
     m.chooseGame('');
     expect(m.view.length, 1);
   });
+
+  test('ListRow handles bots > players, shownPing sync, HTTPS 0-ping skip, and bare P-version degrade guard', () {
+    // Space Engineers: 0 humans + 39 bots / 0 slots, and 12 humans + 39 bots / 0 slots.
+    final seZero = ListRow(
+      rec('SE Bots', '198.51.100.1', 27016, game: 'Space Engineers', players: 0, max: 0, ping: 40).copyWith(bots: 39, botsByServer: true),
+      query: const Endpoint('198.51.100.1', 27016),
+    );
+    expect(seZero.row.slots, (39, 0));
+    expect(seZero.row.humans, 0);
+
+    final seMix = ListRow(
+      rec('SE Mix', '198.51.100.2', 27016, game: 'Space Engineers', players: 12, max: 0, ping: 40).copyWith(bots: 39, botsByServer: true),
+      query: const Endpoint('198.51.100.2', 27016),
+    );
+    expect(seMix.row.slots, (51, 0));
+    expect(seMix.row.humans, 12);
+
+    // Mixed humans/bots where bots < players uses human count for sorting.
+    final mixRow = ListRow(
+      rec('Mix', '198.51.100.3', 27960, players: 12, max: 16, ping: 50).copyWith(bots: 2),
+      query: const Endpoint('198.51.100.3', 27960),
+    );
+    expect(mixRow.row.slots, (12, 16));
+    expect(mixRow.row.humans, 10);
+
+    // shownPing sync: 2nd sample changes smoothed shownPing and invalidates row latency/ping.
+    final pRow = ListRow(rec('Ping', '198.51.100.4', 27960, ping: 80), query: const Endpoint('198.51.100.4', 27960));
+    pRow.answer(rec('Ping', '198.51.100.4', 27960, ping: 80));
+    expect(pRow.row.ping, 80);
+    pRow.answer(rec('Ping', '198.51.100.4', 27960, ping: 35));
+    expect(pRow.shownPing, 35);
+    expect(pRow.row.ping, 35);
+    expect(pRow.row.latency, '35');
+
+    // Successful HTTPS row with pingMs == 0 must NOT push a 0 red packet-loss bar.
+    final httpsRow = ListRow(
+      rec('Luanti', '198.51.100.5', 30000, game: 'Luanti', ping: 0),
+      query: const Endpoint('198.51.100.5', 30000),
+    );
+    httpsRow.answer(rec('Luanti', '198.51.100.5', 30000, game: 'Luanti', ping: 0));
+    expect(httpsRow.pings, isEmpty);
+
+    // Version degrade guard: real version '1.36' must not be overwritten by bare 'P71'.
+    final oaRow = ListRow(
+      rec('OA', '198.51.100.6', 27960, game: 'OpenArena', ping: 20).copyWith(version: '1.36', proto: 71),
+      query: const Endpoint('198.51.100.6', 27960),
+    );
+    oaRow.answer(rec('OA', '198.51.100.6', 27960, game: 'OpenArena', ping: 22).copyWith(version: 'P71', proto: 71));
+    expect(oaRow.rec.version, '1.36');
+  });
+
+  test('chooseGame cancels previous running Internet scan, resets scroll, and bumps scrollResetGen on game/filter change', () async {
+    final hold = Completer<void>();
+    final net = FakeNet(
+      internet: {
+        q3: [for (var i = 0; i < 6; i++) rec('Q3 $i', '198.51.100.${i + 1}', 27960)],
+        'Unreal Tournament': [rec('UT 1', '203.0.113.1', 7778, game: 'Unreal Tournament')],
+      },
+    )..hold = hold;
+    final m = model(net: net);
+    addTearDown(m.dispose);
+    m.chooseGame(q3);
+    await pumpEventQueue();
+    expect(m.scanning, isTrue);
+    final q3Cancelled = net.lastScanCancelled;
+    m.setScroll(42);
+    final genBeforeSwitch = m.scrollResetGen;
+
+    // Switching to another Internet game immediately cancels the previous scan and resets scroll.
+    net.hold = null;
+    m.chooseGame('Unreal Tournament');
+    expect(q3Cancelled?.call(), isTrue);
+    expect(m.scroll[ServersTab.internet], 0);
+    expect(m.scrollResetGen, genBeforeSwitch + 1);
+    hold.complete();
+    await pumpEventQueue();
+    expect(m.game, 'Unreal Tournament');
+    expect(m.view.single.rec.name, 'UT 1');
+
+    // setFilters increments scrollResetGen only when a filter value actually changes.
+    final genBeforeFilter = m.scrollResetGen;
+    m.setFilters(name: '');
+    expect(m.scrollResetGen, genBeforeFilter);
+    m.setFilters(name: 'UT');
+    expect(m.scrollResetGen, genBeforeFilter + 1);
+    m.setFilters(name: 'UT');
+    expect(m.scrollResetGen, genBeforeFilter + 1);
+  });
+
+  test('hasUdpQuery, statusLine answered progress, and sidebar base-mod / standalone stray-folder cleanup', () async {
+    const csgo = 'Counter-Strike: Global Offensive';
+    const gmod = "Garry's Mod";
+    final net = FakeNet(
+      internet: {
+        q3: [
+          rec('Base 1', '198.51.100.1', 27960).copyWith(folder: 'baseq3'),
+          rec('Base 2', '198.51.100.2', 27960).copyWith(folder: 'baseq3'),
+          rec('OSP 1', '198.51.100.3', 27960).copyWith(folder: 'osp'),
+        ],
+        csgo: [
+          for (var i = 0; i < 200; i++)
+            rec('CSGO $i', '198.51.101.${(i % 250) + 1}', 27015 + i, game: csgo).copyWith(folder: 'csgo'),
+          // 2 stray cstrike servers (< 1% of 202 = 3): must be suppressed on standalone CS:GO.
+          rec('Stray 1', '198.51.102.1', 27015, game: csgo).copyWith(folder: 'cstrike'),
+          rec('Stray 2', '198.51.102.2', 27015, game: csgo).copyWith(folder: 'cstrike'),
+        ],
+        gmod: [
+          for (var i = 0; i < 50; i++)
+            rec('GMod $i', '198.51.103.${i + 1}', 27015, game: gmod).copyWith(folder: 'garrysmod'),
+          rec('Stray Arma', '198.51.103.99', 27015, game: gmod).copyWith(folder: 'arma3'),
+        ],
+      },
+    );
+    final m = model(net: net);
+    addTearDown(m.dispose);
+
+    expect(m.hasUdpQuery(catalog.byKey('quake3')), isTrue);
+    expect(m.hasUdpQuery(catalog.byKey('doom')), isTrue);
+    expect(m.hasUdpQuery(catalog.byKey('luanti')), isFalse);
+    expect(m.hasUdpQuery(catalog.byKey('wardogs')), isFalse);
+    expect(m.hasUdpQuery(catalog.byKey('openrct2')), isFalse);
+
+    // GameList.statusLine reports answered of listed when listed > 0 (L0/L23).
+    final gl = GameList(q3)
+      ..listed = 100
+      ..asked = 60
+      ..answered = 12;
+    expect(gl.statusLine, 'Scanning: 12 of 100 servers');
+
+    // Q3 baseq3 excluded, single genuine mod osp shown because base rows also exist.
+    m.chooseGame(q3);
+    await pumpEventQueue();
+    expect(m.modsOf(q3), <String>['$q3${ServersModel.modSep}osp']);
+
+    // CS:GO base csgo excluded and stray cstrike (< 1%) suppressed -> no mod subtree.
+    m.chooseGame(csgo);
+    await pumpEventQueue();
+    expect(m.modsOf(csgo), isEmpty);
+
+    // Garry's Mod base garrysmod excluded and single stray arma3 suppressed -> no mod subtree.
+    m.chooseGame(gmod);
+    await pumpEventQueue();
+    expect(m.modsOf(gmod), isEmpty);
+  });
+
+  test('refreshAll marks probed unanswered UDP rows silent, keeps w3d rows on renegade, and drops shared-carrier pending rows', () async {
+    final renegade = catalog.byKey('renegade')!.name;
+    final doom = catalog.byKey('doom')!.name;
+    final probedSilent = rec('Steam Silent', '198.51.100.10', 27960, ping: 0);
+    final probedLive = rec('Steam Live', '198.51.100.11', 27960, ping: 24);
+    final w3dRow = rec('W3D Renegade', '198.51.100.20', 4848, game: renegade, ping: 0);
+    final doomLive = rec('Doom Live', '198.51.100.30', 10666, game: doom, ping: 18);
+    const doomPending = Endpoint('198.51.100.31', 10666);
+
+    final net = _SettleTestNet(
+      onScan: (d, listed, found, progress) async {
+        if (d.name == q3) {
+          listed?.call(<ServerRecord>[probedSilent, probedLive]);
+          progress?.call(2, 1);
+          found?.call(probedLive);
+          return InternetResult(<ServerRecord>[probedLive, probedSilent]);
+        }
+        if (d.name == renegade) {
+          progress?.call(1, 0);
+          return InternetResult(<ServerRecord>[w3dRow]);
+        }
+        if (d.name == doom) {
+          listed?.call(pendingRows(d, <Endpoint>[const Endpoint('198.51.100.30', 10666), doomPending]));
+          progress?.call(2, 1);
+          found?.call(doomLive);
+          return InternetResult(<ServerRecord>[doomLive]);
+        }
+        return InternetResult(const <ServerRecord>[]);
+      },
+    );
+    final m = model(net: net);
+    addTearDown(m.dispose);
+
+    // Probed unanswered UDP row becomes silent (online == false) instead of online.
+    m.chooseGame(q3);
+    await pumpEventQueue();
+    final q3ByHost = {for (final r in m.internetList!.rows) r.rec.host: r};
+    expect(q3ByHost['198.51.100.11']!.online, isTrue);
+    expect(q3ByHost['198.51.100.10']!.online, isFalse);
+
+    // W3D Hub HTTPS row on C&C Renegade stays online without a 0-ping bar even when gs1 probed.
+    m.chooseGame(renegade);
+    await pumpEventQueue();
+    final renRow = m.internetList!.rows.single;
+    expect(renRow.online, isTrue);
+    expect(renRow.pings, isEmpty);
+
+    // Shared-carrier game (Doom): unanswered pending row is dropped instead of kept as no-answer.
+    m.chooseGame(doom);
+    await pumpEventQueue();
+    expect(m.internetList!.rows.map((r) => r.rec.host).toList(), <String>['198.51.100.30']);
+  });
+
+  test('_followUpsOf skips bump/notify when unchanged and feedUsed runs selective cancellable observer', () async {
+    const hl = 'Half-Life (Steam)';
+    final srv1 = rec('CS 1', '198.51.100.40', 27015, game: hl, players: 12, max: 32, ping: 20).copyWith(proto: 48);
+    final srv2 = rec('CS 2', '198.51.100.41', 27015, game: hl, players: 12, max: 32, ping: 25).copyWith(proto: 48);
+    final snap = Seen(
+      '198.51.100.40',
+      27015,
+      const ObsInfo('CS 1', 'de_dust2', 12, 32, 0, 'd', 48),
+      DateTime.utc(2026, 12, 27, 12, 0, 0),
+      const <PlayerEntry>[PlayerEntry('Alice', 5, 100)],
+    );
+    final followUpDone = Completer<List<ServerRecord>>();
+    final observeStarted = Completer<void>();
+    List<ServerRecord>? observedRows;
+    bool Function()? observedCancelled;
+
+    final net = _SettleTestNet(
+      onScan: (d, listed, found, progress) async => InternetResult(
+        <ServerRecord>[srv1, srv2],
+        later: followUpDone.future,
+        playerSnaps: <Seen>[snap],
+        feedUsed: true,
+      ),
+      onObserve: (rows, cancelled) async {
+        observedRows = rows;
+        observedCancelled = cancelled;
+        if (!observeStarted.isCompleted) observeStarted.complete();
+        return const ClientObserveResult();
+      },
+    );
+    final m = model(net: net);
+    addTearDown(m.dispose);
+    m.chooseGame(hl);
+    await pumpEventQueue();
+
+    final g = m.internetList!;
+    final verBefore = g.version;
+    var notifies = 0;
+    m.addListener(() => notifies++);
+
+    // Follow-up returns identical metadata: must NOT bump version or trigger extra notifyListeners.
+    followUpDone.complete(<ServerRecord>[srv1]);
+    await observeStarted.future;
+    await pumpEventQueue();
+    expect(g.version, verBefore);
+    expect(notifies, 0);
+
+    // Selective feedUsed observer ran with only the snapped server neutralized for Pass B/C (Pass A/D only).
+    expect(observedRows, isNotNull);
+    expect(observedRows!.length, 1);
+    expect(observedRows!.single.host, '198.51.100.40');
+    expect(observedRows!.single.pingMs, 0);
+    expect(observedRows!.single.max, 0);
+    expect(observedCancelled?.call(), isFalse);
+
+    // Switching games immediately flips observer cancelled to true.
+    m.chooseGame(q3);
+    expect(observedCancelled?.call(), isTrue);
+  });
+
+  test('band_data: gs1 none team, connecting ghosts, hidden/unnamed, Q3 Spec, and bf2TeamFlagCode', () {
+    expect(teamName('gs1', 'None'), '');
+    expect(teamName('gs1', 'none'), '');
+    expect(teamName('gs1', '0'), 'Red');
+
+    // Connecting ghosts filtered out on GoldSrc; real blank players kept as (hidden) or (unnamed).
+    expect(isConnectingGhost('goldsrc', const PlayerInfo('', 0, '0:00')), isTrue);
+    expect(isConnectingGhost('goldsrc', const PlayerInfo('\u00A0 ', 0, '')), isTrue);
+    expect(isConnectingGhost('goldsrc', const PlayerInfo('', 0, '5:12')), isFalse);
+    expect(isConnectingGhost('goldsrc', const PlayerInfo('', 3, '0:00')), isFalse);
+
+    final gsCells = playerCells('goldsrc', const <PlayerInfo>[
+      PlayerInfo('', 0, '0:00'),
+      PlayerInfo('\u00A0', 0, ''),
+      PlayerInfo('\u00A0 ', 4, '3:10'),
+      PlayerInfo('PlayerOne', 10, '8:00'),
+    ]);
+    expect(gsCells.length, 2);
+    expect(gsCells[0].name, 'PlayerOne');
+    expect(gsCells[0].unnamed, isFalse);
+    expect(gsCells[1].name, '(hidden)');
+    expect(gsCells[1].unnamed, isTrue);
+
+    final q3Cells = playerCells('q3', const <PlayerInfo>[
+      PlayerInfo('SpecGuy', -9999, '42'),
+      PlayerInfo('\u00A0', 5, '30'),
+      PlayerInfo('TopFrag', 25, '20'),
+    ]);
+    expect([for (final c in q3Cells) (c.name, c.score, c.unnamed)], <(String, String, bool)>[
+      ('TopFrag', '25', false),
+      ('SpecGuy', 'Spec', false),
+      ('(unnamed)', '5', true),
+    ]);
+
+    // Hell Let Loose: blank (hidden) placeholder rows with score 0 and server uptime sort after named players.
+    final hllCells = playerCells('goldsrc', const <PlayerInfo>[
+      PlayerInfo('', 0, '324:32:28'),
+      PlayerInfo('   ', 0, '324:32:28'),
+      PlayerInfo('Alpha', 0, '12:05'),
+      PlayerInfo('Bravo', 0, '8:40'),
+    ]);
+    expect([for (final c in hllCells) (c.name, c.unnamed)], <(String, bool)>[
+      ('Alpha', false),
+      ('Bravo', false),
+      ('(hidden)', true),
+      ('(hidden)', true),
+    ]);
+
+    expect(bf2TeamFlagCode('battlefield2', 'US'), 'US');
+    expect(bf2TeamFlagCode('battlefield2', 'USMC'), 'US');
+    expect(bf2TeamFlagCode('battlefield2', 'CH'), 'CN');
+    expect(bf2TeamFlagCode('battlefield2', 'PLA'), 'CN');
+    expect(bf2TeamFlagCode('battlefield2', 'EU'), 'EU');
+    expect(bf2TeamFlagCode('battlefield2', 'MEC'), '');
+    expect(bf2TeamFlagCode('battlefield2142', 'EU'), 'EU');
+    expect(bf2TeamFlagCode('battlefield2142', 'PAC'), '');
+    expect(bf2TeamFlagCode('quake3', 'US'), '');
+  });
+
+  test('cancelled full scan marks incomplete, skips cache, and restarts on return; cancelled quickRefresh stays complete', () async {
+    final hold = Completer<void>();
+    final net = _SettleTestNet(
+      onScan: (d, listed, found, progress) async {
+        if (d.name == q3) {
+          final r0 = rec('Q3 Partial', '198.51.100.1', 27960);
+          listed?.call(pendingRows(d, const [Endpoint('198.51.100.1', 27960), Endpoint('198.51.100.2', 27960)]));
+          found?.call(r0);
+          await hold.future;
+          return InternetResult(<ServerRecord>[r0, rec('Q3 Full', '198.51.100.2', 27960)]);
+        }
+        return InternetResult(<ServerRecord>[rec('UT 1', '203.0.113.1', 7778, game: 'Unreal Tournament')]);
+      },
+    );
+    final fs = plat.MemFs();
+    final m = model(net: net, fs: fs);
+    addTearDown(m.dispose);
+    m.chooseGame(q3);
+    await Future<void>.delayed(const Duration(milliseconds: 300));
+    expect(m.scanning, isTrue);
+
+    // Switch away mid-scan: partial Q3 list is marked incomplete and excluded from cache.
+    m.chooseGame('Unreal Tournament');
+    await pumpEventQueue();
+    m.saveCache();
+    m.flushCache();
+    final cacheRaw = utf8.decode(fs.read('/user/servers.cache.json') ?? const <int>[]);
+    expect(cacheRaw, contains('Unreal Tournament'));
+    expect(cacheRaw, isNot(contains(q3)));
+
+    // Returning to incomplete Q3 automatically starts a fresh scan.
+    final scansBefore = net.scans;
+    hold.complete();
+    m.chooseGame(q3);
+    await pumpEventQueue();
+    expect(net.scans, scansBefore + 1);
+    expect(m.internetList?.incomplete, isFalse);
+    expect(m.internetList?.rows.length, 2);
+  });
+
+  test('manual quickRefresh re-evaluates active filters when row state changes', () async {
+    final rows = <ServerRecord>[
+      rec('EmptyNow', '198.51.100.1', 27960, players: 0, max: 16, ping: 20),
+      rec('Busy', '198.51.100.2', 27960, players: 6, max: 16, ping: 30),
+    ];
+    final answers = <String, ServerRecord>{};
+    final net = FakeNet(internet: <String, List<ServerRecord>>{q3: rows}, answers: answers);
+    final m = model(net: net);
+    addTearDown(m.dispose);
+    m.chooseGame(q3);
+    await pumpEventQueue();
+    m.sortBy('servers');
+    m.setFilters(hasPlayers: true);
+    expect(m.view.map((r) => r.rec.name).toList(), <String>['Busy']);
+
+    // Server gains players without changing server name (active sort key).
+    answers['198.51.100.1:27960'] = rec('EmptyNow', '198.51.100.1', 27960, players: 4, max: 16, ping: 20);
+    answers['198.51.100.2:27960'] = rec('Busy', '198.51.100.2', 27960, players: 6, max: 16, ping: 30);
+    await m.quickRefresh();
+    expect(m.view.map((r) => r.rec.name).toList(), <String>['Busy', 'EmptyNow']);
+  });
+}
+
+class _SettleTestNet extends FakeNet {
+  _SettleTestNet({required this.onScan, this.onObserve});
+  final Future<InternetResult> Function(GameDef d, ListSink? listed, RowSink? found, ProbeProgress? progress) onScan;
+  final Future<ClientObserveResult?> Function(List<ServerRecord> rows, bool Function()? cancelled)? onObserve;
+
+  @override
+  Future<ClientObserveResult?> observe(
+    List<ServerRecord> rows, {
+    String game = '',
+    List<Seen> playerSnaps = const [],
+    Map<String, int> steamPlayers = const {},
+    bool Function()? cancelled,
+    void Function()? onUpdated,
+  }) => onObserve == null ? super.observe(rows, game: game, playerSnaps: playerSnaps, steamPlayers: steamPlayers, cancelled: cancelled, onUpdated: onUpdated) : onObserve!(rows, cancelled);
+
+  @override
+  Future<InternetResult> scan(
+    GameDef d, {
+    void Function(String)? status,
+    ProbeProgress? progress,
+    Set<String> off = const {},
+    bool dropFakes = true,
+    ListSink? listed,
+    RowSink? found,
+    SourcesSink? sources,
+    bool Function(String host)? probeHost,
+    bool Function()? cancelled,
+  }) {
+    scans++;
+    return onScan(d, listed, found, progress);
+  }
 }

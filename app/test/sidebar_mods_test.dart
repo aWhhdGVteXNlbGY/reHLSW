@@ -126,20 +126,20 @@ void main() {
     await t.pump();
 
     expect(m.isOpen(hlWon), isFalse);
-    expect(key('game:$hlWon${sep}valve'), findsNothing);
+    expect(key('game:$hlWon${sep}dmc'), findsNothing);
 
     await t.tap(key('game:$hlWon'));
     await t.pump();
     // Marked open immediately, though mods have not arrived yet.
     expect(m.isOpen(hlWon), isTrue);
-    expect(key('game:$hlWon${sep}valve'), findsNothing);
+    expect(key('game:$hlWon${sep}dmc'), findsNothing);
 
     hold.complete();
     await t.runAsync(() => Future<void>.delayed(Duration.zero));
     await t.runAsync(() => Future<void>.delayed(Duration.zero));
     await t.pump();
 
-    expect(key('game:$hlWon${sep}valve'), findsOneWidget);
+    expect(key('game:$hlWon${sep}valve'), findsNothing);
     expect(key('game:$hlWon${sep}dmc'), findsOneWidget);
   });
 
@@ -163,21 +163,21 @@ void main() {
 
     expect(m.game, hlXash);
     expect(m.isOpen(hlXash), isTrue);
-    expect(key('game:$hlXash${sep}valve'), findsNothing);
+    expect(key('game:$hlXash${sep}cstrike'), findsNothing);
 
     hold.complete();
     await t.runAsync(() => Future<void>.delayed(Duration.zero));
     await t.runAsync(() => Future<void>.delayed(Duration.zero));
     await t.pump();
 
-    expect(key('game:$hlXash${sep}valve'), findsOneWidget);
+    expect(key('game:$hlXash${sep}valve'), findsNothing);
     expect(key('game:$hlXash${sep}cstrike'), findsOneWidget);
 
     // Chevron still collapses manually after picker auto-expand.
     await t.tap(key('fold:$hlXash'));
     await t.pump();
     expect(m.isOpen(hlXash), isFalse);
-    expect(key('game:$hlXash${sep}valve'), findsNothing);
+    expect(key('game:$hlXash${sep}cstrike'), findsNothing);
   });
 
   testWidgets('accordion: selecting another game collapses previously open games; clicking a child mod keeps its parent open', (t) async {
@@ -203,18 +203,18 @@ void main() {
     t.view.physicalSize = const Size(1200, 744);
     await t.pump();
 
-    // 1. Click Half-Life (Xash3D): expands its mods.
+    // 1. Click Half-Life (Xash3D): expands its real mods (base folder valve stays hidden).
     await t.tap(key('game:$hlXash'));
     await t.pump();
     expect(m.isOpen(hlXash), isTrue);
-    expect(key('game:$hlXash${sep}valve'), findsOneWidget);
+    expect(key('game:$hlXash${sep}valve'), findsNothing);
+    expect(key('game:$hlXash${sep}cstrike'), findsOneWidget);
 
     // 2. Click a child mod row under Half-Life (Xash3D): parent stays expanded.
-    await t.tap(key('game:$hlXash${sep}valve'));
+    await t.tap(key('game:$hlXash${sep}cstrike'));
     await t.pump();
-    expect(m.game, '$hlXash${sep}valve');
+    expect(m.game, '$hlXash${sep}cstrike');
     expect(m.isOpen(hlXash), isTrue);
-    expect(key('game:$hlXash${sep}valve'), findsOneWidget);
     expect(key('game:$hlXash${sep}cstrike'), findsOneWidget);
 
     // 3. Click Half-Life (WON): expands WON mods and collapses Xash3D.
@@ -222,8 +222,9 @@ void main() {
     await t.pump();
     expect(m.isOpen(hlWon), isTrue);
     expect(m.isOpen(hlXash), isFalse);
-    expect(key('game:$hlWon${sep}valve'), findsOneWidget);
-    expect(key('game:$hlXash${sep}valve'), findsNothing);
+    expect(key('game:$hlWon${sep}valve'), findsNothing);
+    expect(key('game:$hlWon${sep}dmc'), findsOneWidget);
+    expect(key('game:$hlXash${sep}cstrike'), findsNothing);
 
     // 4. Pick Quake 3 Arena from the Choose game dropdown: expands Q3 and collapses WON.
     await t.tap(key('game-picker'));
@@ -235,14 +236,14 @@ void main() {
     expect(m.isOpen(q3), isTrue);
     expect(m.isOpen(hlWon), isFalse);
     expect(key('game:$q3${sep}osp'), findsOneWidget);
-    expect(key('game:$hlWon${sep}valve'), findsNothing);
+    expect(key('game:$hlWon${sep}dmc'), findsNothing);
 
     // 5. Clicking a chevron directly still toggles that game manually without collapsing Q3.
     await t.tap(key('fold:$hlXash'));
     await t.pump();
     expect(m.isOpen(hlXash), isTrue);
     expect(m.isOpen(q3), isTrue);
-    expect(key('game:$hlXash${sep}valve'), findsOneWidget);
+    expect(key('game:$hlXash${sep}cstrike'), findsOneWidget);
     expect(key('game:$q3${sep}osp'), findsOneWidget);
 
     // 6. Clicking a child mod row under Half-Life (Xash3D) keeps Xash3D open and collapses Q3.
@@ -320,7 +321,7 @@ void main() {
     expect(cells['OSP Arena'], 'Quake 3 Arena - Orange Smoothie Productions');
     expect(cells['Stock Q3'], 'Quake 3 Arena');
 
-    // Sidebar gets a collapsible mod list with display names.
+    // Sidebar gets a collapsible mod list with display names (base folder baseq3 stays hidden).
     expect(key('fold:$q3'), findsOneWidget);
     await t.tap(key('fold:$q3'));
     await t.pump();
@@ -329,10 +330,9 @@ void main() {
     final baseRow = key('game:$q3${sep}baseq3');
     expect(cpmaRow, findsOneWidget);
     expect(ospRow, findsOneWidget);
-    expect(baseRow, findsOneWidget);
+    expect(baseRow, findsNothing);
     expect(find.descendant(of: cpmaRow, matching: find.text('Challenge Pro Mode Arena')), findsOneWidget);
     expect(find.descendant(of: ospRow, matching: find.text('Orange Smoothie Productions')), findsOneWidget);
-    expect(find.descendant(of: baseRow, matching: find.text('Base Q3')), findsOneWidget);
   });
 
   testWidgets('Half-Life (WON) sidebar shows friendly Counter-Strike mod labels for cstrk folders', (t) async {

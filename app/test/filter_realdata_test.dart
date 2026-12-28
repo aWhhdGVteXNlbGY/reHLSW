@@ -136,21 +136,28 @@ void main() {
               };
           for (var i = 1; i < v.length; i++) {
             if (col == 'game') continue;
+            if (col == 'players') {
+              final a = v[i - 1], b = v[i];
+              final oa = serverOccupancy(a.rec), ob = serverOccupancy(b.rec);
+              final hc = oa.humans.compareTo(ob.humans);
+              final tc = oa.total.compareTo(ob.total);
+              final c = hc != 0 ? hc : tc;
+              expect(asc ? c <= 0 : c >= 0, isTrue, reason: '$col asc=$asc at $i: (${oa.humans},${oa.total}) / (${ob.humans},${ob.total})');
+              if (c == 0) {
+                final ra = a.row.ping >= 0 ? 0 : (a.row.online ? 2 : 1);
+                final rb = b.row.ping >= 0 ? 0 : (b.row.online ? 2 : 1);
+                final pc = ra != rb ? ra - rb : (ra == 0 ? a.row.ping - b.row.ping : 0);
+                expect(pc <= 0, isTrue, reason: 'tie latency players asc=$asc at $i');
+                if (pc == 0) expect(a.no < b.no, isTrue, reason: 'tie order players asc=$asc at $i');
+              }
+              continue;
+            }
             final c = col == 'servers' || col == 'map'
                 ? compareNatural(key(v[i - 1]) as String, key(v[i]) as String)
                 : Comparable.compare(key(v[i - 1]), key(v[i]));
             expect(asc ? c <= 0 : c >= 0, isTrue, reason: '$col asc=$asc at $i: ${key(v[i - 1])} / ${key(v[i])}');
             if (c == 0) {
-              if (col == 'players') {
-                final a = v[i - 1].row, b = v[i].row;
-                final ra = a.ping >= 0 ? 0 : (a.online ? 2 : 1);
-                final rb = b.ping >= 0 ? 0 : (b.online ? 2 : 1);
-                final pc = ra != rb ? ra - rb : (ra == 0 ? a.ping - b.ping : 0);
-                expect(pc <= 0, isTrue, reason: 'tie latency players asc=$asc at $i');
-                if (pc == 0) expect(v[i - 1].no < v[i].no, isTrue, reason: 'tie order players asc=$asc at $i');
-              } else {
-                expect(v[i - 1].no < v[i].no, isTrue, reason: 'tie order $col asc=$asc at $i');
-              }
+              expect(v[i - 1].no < v[i].no, isTrue, reason: 'tie order $col asc=$asc at $i');
             }
           }
         }

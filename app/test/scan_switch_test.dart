@@ -23,6 +23,7 @@ class _HandNet extends FakeNet {
       ListSink? listed,
       RowSink? found,
       SourcesSink? sources,
+      bool Function(String host)? probeHost,
       bool Function()? cancelled}) async {
     scans++;
     final done = Completer<void>();
@@ -118,7 +119,12 @@ void main() {
     expect(m.scanning, isFalse);
     expect(m.view.every((r) => r.rec.name.startsWith('UT')), isTrue);
     m.chooseGame(q3);
-    await Future<void>.delayed(const Duration(milliseconds: 5));
+    await Future<void>.delayed(Duration.zero);
+    // Returning to an interrupted first scan restarts cleanly and populates the full list.
+    expect(m.scanning, isTrue);
+    net.open[q3]!.$4.complete();
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    expect(m.scanning, isFalse);
     expect(m.view.length, 30);
   });
 }

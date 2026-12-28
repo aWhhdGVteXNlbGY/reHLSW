@@ -714,6 +714,7 @@ class _ClassicFilterBar extends StatelessWidget {
                     value: curGame,
                     choices: gameChoices,
                     width: 156,
+                    above: true,
                     gameIcon: model.game.isEmpty ? null : model.iconOf(curGame),
               iconOf: model.boxIconOf,
               labelOf: model.gameChoiceLabel,
@@ -781,6 +782,7 @@ class _ClassicFilterBar extends StatelessWidget {
                       choices: <String>[for (final l in latencyChoices) l.$1],
                       width: 140,
                       enabled: hostHasQueries && !model.isWardogsGame,
+                      above: true,
                       onChanged: model.isWardogsGame
                           ? (_) {}
                           : (v) => model.setFilters(latency: latencyChoices.firstWhere((x) => x.$1 == v).$2),
@@ -815,6 +817,7 @@ class _ClassicFilterBar extends StatelessWidget {
                     value: model.fVersion.isEmpty ? 'All' : model.fVersion,
                     choices: model.versions,
                     width: 140,
+                    above: true,
                     onChanged: (v) => model.setFilters(version: v == 'All' ? '' : v),
                   ),
                 ),
@@ -827,6 +830,7 @@ class _ClassicFilterBar extends StatelessWidget {
                     value: model.fMode.isEmpty ? 'All' : model.fMode,
                     choices: model.modes,
                     width: 140,
+                    above: true,
                     rawOf: model.isWardogsGame ? (c) => c != 'All' : null,
                     onChanged: (v) => model.setFilters(mode: v == 'All' ? '' : v),
                   ),
@@ -842,6 +846,7 @@ class _ClassicFilterBar extends StatelessWidget {
                       choices: byCountry ? model.geoCountries : model.geoRegions,
                       width: 140,
                       maxMenuHeight: byCountry ? 320 : null,
+                      above: true,
                       rawOf: (model.isWardogsGame || byCountry) ? (c) => c != 'All' : null,
                       onChanged: byCountry
                           ? (v) => model.setFilters(geoCountry: v == 'All' ? '' : v)

@@ -611,19 +611,23 @@ class IoNetwork implements Network, PinnedHttp, UdpHealthMetrics {
   }
 }
 
-class _IoUdp implements UdpLink, LocalPortUdp {
-  _IoUdp(this._s, this._ip, this._port, Clock clock, this._net)
-      : _q = PacketQueue(clock, max: 2000),
+class _IoUdp implements UdpLink, LocalPortUdp, TimedUdpLink, ReusableUdpLink {
+  _IoUdp(this._s, this._ip, this._port, this._clock, this._net)
+      : _q = ItemQueue<(Uint8List, int)>(_clock, max: 2000),
         _tx = DatagramSender(_s) {
     _sub = _s.listen((ev) {
       if (ev != RawSocketEvent.read) return;
+      final rxAt = _clock.nowMs();
       for (var n = 0; n < 64; n++) {
         final d = safeReceive(_s);
         if (d == null) break;
         if (d.address.address != _ip.address || d.port != _port) continue;   // strangers are dropped
-        _q.add(d.data);
+        _q.add((d.data, rxAt));
       }
-    }, onError: (Object _) {}, onDone: () { // a socket error is no answer (02 rule 93b)
+    }, onError: (Object _) { // a socket error is no answer (02 rule 93b)
+      _dead = true;
+      _q.close();
+    }, onDone: () {
       // the system closed the socket (the address is unreachable): no wait for an answer, no send loop on a dead socket
       _dead = true;
       _q.close();
@@ -633,13 +637,20 @@ class _IoUdp implements UdpLink, LocalPortUdp {
   final RawDatagramSocket _s;
   final InternetAddress _ip;
   final int _port;
+  final Clock _clock;
   final IoNetwork _net;
   final DatagramSender _tx;
-  final PacketQueue _q;
+  final ItemQueue<(Uint8List, int)> _q;
   late final StreamSubscription<RawSocketEvent> _sub;
 
   @override
   int get localPort => _s.port;
+
+  @override
+  bool get isAlive => !_dead && !_tx.stuck && !_tx.failed;
+
+  @override
+  void drain() => _q.clear();
 
   @override
   Future<void> send(List<int> b) async {
@@ -647,7 +658,13 @@ class _IoUdp implements UdpLink, LocalPortUdp {
   }
 
   @override
-  Future<Uint8List?> receive(int timeoutMs) => _q.take(timeoutMs);
+  Future<Uint8List?> receive(int timeoutMs) async {
+    final m = await _q.take(timeoutMs);
+    return m?.$1;
+  }
+
+  @override
+  Future<(Uint8List, int)?> receiveTimed(int timeoutMs) => _q.take(timeoutMs);
 
   @override
   void close() {

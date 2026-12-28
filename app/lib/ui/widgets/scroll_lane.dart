@@ -90,7 +90,16 @@ double scrollLaneOf(BuildContext context) =>
 /// track pages. Units are the caller's (rows or pixels): [extent] in all, [view] shown, [offset] the first shown.
 /// [axis] horizontal: a lane at the bottom (wide tables, 05 L25).
 class LaneBar extends StatefulWidget {
-  const LaneBar({super.key, required this.extent, required this.view, required this.offset, required this.onTo, this.minThumb = 24, this.axis = Axis.vertical});
+  const LaneBar({
+    super.key,
+    required this.extent,
+    required this.view,
+    required this.offset,
+    required this.onTo,
+    this.minThumb = 24,
+    this.axis = Axis.vertical,
+    this.alwaysVisible = false,
+  });
 
   final Axis axis;
 
@@ -99,6 +108,9 @@ class LaneBar extends StatefulWidget {
   final double offset;
   final ValueChanged<double> onTo;
   final double minThumb;
+
+  /// When true, renders a subtle resting track and a clearly visible neutral thumb even before hover.
+  final bool alwaysVisible;
 
   @override
   State<LaneBar> createState() => _LaneBarState();
@@ -243,6 +255,14 @@ class _LaneBarState extends State<LaneBar> {
           return const SizedBox();
         }
         final wide = _hover || _drag;
+        final showTrack = wide || widget.alwaysVisible;
+        final lowContrastThumb = (c.thumb.computeLuminance() - c.list.computeLuminance()).abs() < 0.08;
+        final restThumbColor = widget.alwaysVisible && lowContrastThumb
+            ? (Color.lerp(c.separator, c.thumbHover, 0.5) ?? c.thumbHover)
+            : c.thumb;
+        final restThick = widget.alwaysVisible ? math.max(RehlswSize.sizeScrollThin, 5.0) : RehlswSize.sizeScrollThin;
+        final thumbThick = wide ? math.max(1.0, thick - 2) : restThick;
+        final thumbInset = wide ? 1.0 : (widget.alwaysVisible ? ((thick - thumbThick) / 2).floorToDouble().clamp(1.0, thick) : 1.0);
         return MouseRegion(
           onEnter: (_) => setState(() => _hover = true),
           onExit: (_) => setState(() => _hover = false),
@@ -268,15 +288,21 @@ class _LaneBarState extends State<LaneBar> {
             },
             child: Stack(
               children: <Widget>[
-                if (wide) Positioned.fill(child: ColoredBox(color: c.scrollTrack)),
+                if (showTrack)
+                  Positioned.fill(
+                    child: ColoredBox(color: wide ? c.scrollTrack : c.scrollTrack.withValues(alpha: 0.45)),
+                  ),
                 // the 4 px thumb 1 px from the lane start; wider while hovered or dragged
                 Positioned(
-                  left: across ? t.top : 1,
-                  width: across ? t.size : (wide ? thick - 2 : RehlswSize.sizeScrollThin),
-                  top: across ? 1 : t.top,
-                  height: across ? (wide ? thick - 2 : RehlswSize.sizeScrollThin) : t.size,
+                  left: across ? t.top : thumbInset,
+                  width: across ? t.size : thumbThick,
+                  top: across ? thumbInset : t.top,
+                  height: across ? thumbThick : t.size,
                   child: DecoratedBox(
-                    decoration: BoxDecoration(color: _drag ? c.thumbPressed : (wide ? c.thumbHover : c.thumb), borderRadius: BorderRadius.circular(4)),
+                    decoration: BoxDecoration(
+                      color: _drag ? c.thumbPressed : (wide ? c.thumbHover : restThumbColor),
+                      borderRadius: BorderRadius.circular(4),
+                    ),
                   ),
                 ),
               ],

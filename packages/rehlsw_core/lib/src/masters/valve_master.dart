@@ -12,6 +12,7 @@ import '../filter/ban_list.dart';
 import '../filter/fake_rules.dart';
 import '../query/bulk.dart' show ProbeProgress, bulkProbe;
 import '../query/family.dart';
+import '../query/hll.dart' show isHllServer;
 import '../query/list_filter.dart';
 import '../query/queries.dart';
 import '../query/record.dart';
@@ -40,6 +41,7 @@ class MasterContext {
       this.onFakes,
       this.onFakeRows,
       this.onDiscardTargets,
+      this.probeHost,
       FarmNotes? farms,
       Random? random})
       : cache = cache ?? MasterCache(env.clock),
@@ -53,6 +55,9 @@ class MasterContext {
   final StaticFeed? feed;
   final String feedUrl;
   final Blacklists blacklists;
+
+  /// Optional host filter for region-filtered UDP probing; null probes all hosts.
+  final bool Function(String host)? probeHost;
 
   /// Local observer ban/allow list (04-fake-filter F17/F18); null = disabled.
   final BanList? bans;
@@ -306,6 +311,11 @@ Future<List<ServerRecord>> altPortsProbe(MasterContext c, GameDef d, List<Endpoi
 
 const int steamSampleSize = 40;
 
+/// Mega Steam feeds (> 10,000 rows) probe all populated rows plus up to [megaFeedEmptyProbeCap] empty rows;
+/// remaining empty feed rows stay unprobed and are refreshed live on demand via viewport refresh.
+const int megaFeedRowThreshold = 10000;
+const int megaFeedEmptyProbeCap = 2000;
+
 /// F1a: each farm-size address of the rows not judged yet (at most 600) gets 8 of its ports asked once (A2S, spread over its
 /// ports); the answers give its verdict. The packets: 8 per such address. Returns the ports asked.
 /// [askedEarly] (keys host:query port) and [early] (their answers, 03 rule 10a): those ports count first, asked or silent,
@@ -336,7 +346,7 @@ Future<int> sampleFarms(MasterContext c, GameDef d, Iterable<ServerRecord> rows,
 
   final todo = [
     for (final h in by.keys)
-      if (c.farms.of(h, gameKey: d.key) == null && !wholeIpBanned(h, by[h]!)) h
+      if (_shouldProbeHost(c, h) && c.farms.of(h, gameKey: d.key) == null && !wholeIpBanned(h, by[h]!)) h
   ].take(farmSampleHosts).toList();
   if (todo.isEmpty) return 0;
   final sampleStartMs = c.env.clock.nowMs();
@@ -389,18 +399,32 @@ Future<int> sampleFarms(MasterContext c, GameDef d, Iterable<ServerRecord> rows,
   ];
   final again = renamed.isEmpty ? const <Endpoint, ServerRecord>{} : await ask(renamed, maxRounds: 1);
   pick.forEach((h, l) {
-    final looks = [
-      for (final (e, f) in l)
-        if (got[e] case final a?)
-          FarmLook(listName: f.name, answered: true, name: a.name, players: a.players, max: a.max, bots: a.bots, again: again[e]?.name ?? '')
-        else
-          FarmLook(listName: f.name)
-    ];
+    final looks = <FarmLook>[];
+    for (final (e, f) in l) {
+      final fVer = (f.raw?['version'] ?? '').isNotEmpty ? f.raw!['version']! : f.version;
+      if (got[e] case final a?) {
+        final aVer = (a.raw?['version'] ?? '').isNotEmpty ? a.raw!['version']! : a.version;
+        looks.add(FarmLook(
+          listName: f.name,
+          answered: true,
+          name: a.name,
+          players: a.players,
+          max: a.max,
+          bots: a.bots,
+          again: again[e]?.name ?? '',
+          listPlayers: f.players,
+          listVersion: fVer,
+          version: aVer,
+        ));
+      } else {
+        looks.add(FarmLook(listName: f.name, listPlayers: f.players, listVersion: fVer));
+      }
+    }
     if (!looks.any((x) => x.answered) && d.family == 'goldsrc' && (by[h]?.length ?? 0) > fakeFarmSize) {
       silentMegaIps?.add(h);
       return;
     }
-    final verdict = farmVerdict(looks, elsewhere);
+    final verdict = farmVerdict(looks, elsewhere, gameId: d.key);
     if (verdict != null) {
       c.farms.set(h, verdict, gameKey: d.key);
     }
@@ -421,19 +445,32 @@ bool _appOf(Catalog c, GameDef d, int app, ServerRecord f) =>
     isLegacyCsgo730(c, d, f) ||
     (sdkBaseApps.contains(f.appId) && (d.folders ?? const <String>[]).any((x) => folderMatches(f.folder, x)));
 
+/// Formats "No servers listed for <gameName>." without adding a double period when [gameName] already ends with `.` (e.g. `F.E.A.R.`).
+String noServersListedNote(String gameName) =>
+    gameName.endsWith('.') ? 'No servers listed for $gameName' : 'No servers listed for $gameName.';
+
 /// Up to 40 random servers of a list asked with the query of any game: answered, of the app, the answers.
+/// Isolated from [run.found] / [run.listed] so unrelated servers from a community general list never pollute the live UI.
 Future<(int, int, List<ServerRecord>)> steamSample(MasterContext c, GameDef d, int appId, List<Endpoint> all, MasterRun run) async {
+  if (run.cancelled?.call() ?? false) return (0, 0, const <ServerRecord>[]);
   final sample = List.of(all)..shuffle(c.random);
   // always A2S: a Steam list is judged by the Steam query, whatever the game's own family (AI12, 03 rule 10b: Warfork, q3)
   final a2s = d.family == 'goldsrc' ? d : d.copyWith(family: 'goldsrc', probe: null);
   final any = a2s.copyWith(onlineSource: '', folders: null, strict: false, minProto: 0, maxProto: 255);
-  final got = await probeListed(c.env, any, sample.take(steamSampleSize), run);
+  final sampleRun = MasterRun(
+    collect: run.collect,
+    limit: steamSampleSize,
+    cancelled: run.cancelled,
+  );
+  final got = await probeListed(c.env, any, sample.take(steamSampleSize), sampleRun);
   return (got.length, got.where((f) => _appOf(c.env.catalog, d, appId, f)).length, got);
 }
 
 String _key(ServerRecord f) => '${f.host}:${f.queryPort > 0 ? f.queryPort : f.port}';
 
 Endpoint _ep(ServerRecord f) => Endpoint(f.host, f.queryPort > 0 ? f.queryPort : f.port);
+
+bool _shouldProbeHost(MasterContext c, String host) => c.probeHost == null || c.probeHost!(host);
 
 /// True when [f] is covered by a confirmed ban (local/remote banlist or curated blacklist) and not locally allowlisted.
 bool _isConfirmedBan(MasterContext c, GameDef d, ServerRecord f) {
@@ -482,6 +519,7 @@ Future<MasterResult?> _webApi(MasterContext c, GameDef d, String source, List<St
     final picked = <ServerRecord>[];
     for (var i = 0; i < fresh.length; i++) {
       final f = fresh[i];
+      if (!_shouldProbeHost(c, f.host)) continue;
       if ((perIp[f.host.toLowerCase()] ?? 0) > 2 || askedEarly.length >= run.limit) continue;
       if (_isConfirmedBan(c, d, f)) continue;
       if (c.dropFakes && alone[i] != null) continue;
@@ -536,6 +574,24 @@ Future<MasterResult?> _webApi(MasterContext c, GameDef d, String source, List<St
   return _finishSteamRows(c, d, filters, rows, early, askedEarly, commBg, run, pass, fakeSource: 'Steam');
 }
 
+int _wantAppOf(GameDef d) {
+  final appMatch = RegExp(r'valve:appid=(\d+)').firstMatch(d.onlineSource);
+  return appMatch == null ? 0 : (int.tryParse(appMatch.group(1)!) ?? 0);
+}
+
+bool _skipCommunityForFeed(MasterContext c, GameDef d) {
+  if (!c.feedUsed) return false;
+  if (c.slotEntries != null) return false;
+  if (cleanMasterEntries(c.env.catalog.userMasters['valve'] ?? const []).isNotEmpty) return false;
+  final parts = _valveParts(d.onlineSource);
+  if (parts.isEmpty) return false;
+  if (parts.every((p) => sourceArg(p).startsWith('mod='))) return true;
+  final wantApp = _wantAppOf(d);
+  if (wantApp <= 0 || wantApp == 225840 || goldSrcEngineApps.contains(wantApp)) return false;
+  if (parts.any((p) => !sourceArg(p).startsWith('appid='))) return false;
+  return true;
+}
+
 /// Shared post-fetch pipeline for Steam Web API rows (Tier 1) and static CDN feed rows (Tier 2):
 /// immediate banlist/sync-fake filtering + `run.listed` emission, prioritized probing in parallel with
 /// non-blocking `sampleFarms` and `commBg`, followed by merging community extras.
@@ -553,7 +609,10 @@ Future<MasterResult> _finishSteamRows(
   Future<void>? earlyWork,
   Map<String, int>? perIp,
 }) async {
-  commBg ??= _CommBg(c, filters, run.cancelled);
+  final skipComm = _skipCommunityForFeed(c, d);
+  if (!skipComm) {
+    commBg ??= _CommBg(c, filters, run.cancelled);
+  }
   try {
     if (run.cancelled?.call() ?? false) return MasterResult(early);
     final any = d.copyWith(folders: null, strict: false, minProto: 0, maxProto: 255);
@@ -621,6 +680,7 @@ Future<MasterResult> _finishSteamRows(
       }
       for (final entry in bySuspect.entries) {
         final h = entry.key;
+        if (!_shouldProbeHost(c, h)) continue;
         if (c.farms.of(h, gameKey: d.key) != null) continue;
         final bans = c.bans;
         final wholeBanned = bans != null &&
@@ -631,10 +691,15 @@ Future<MasterResult> _finishSteamRows(
       }
     }
 
+    final unprobedKeys = <String>{};
     final nonSuspectRows = <ServerRecord>[];
     final suspectRows = <ServerRecord>[];
     for (final kv in rows.entries) {
       if (askedEarly.contains(kv.key) || confirmedBanKeys.contains(kv.key)) continue;
+      if (!_shouldProbeHost(c, kv.value.host)) {
+        unprobedKeys.add('${kv.value.host.toLowerCase()}:${kv.value.port}');
+        continue;
+      }
       if (unsampledSuspects.contains(kv.value.host.toLowerCase())) {
         suspectRows.add(kv.value);
       } else {
@@ -642,6 +707,25 @@ Future<MasterResult> _finishSteamRows(
       }
     }
     prioritizeScanRows(nonSuspectRows, ipCounts);
+    final megaFeed = c.feedUsed && rows.length > megaFeedRowThreshold;
+    var emptyProbeBudget = megaFeed ? megaFeedEmptyProbeCap : -1;
+    List<ServerRecord> takeForProbe(List<ServerRecord> list) {
+      if (!megaFeed) return list;
+      final out = <ServerRecord>[];
+      for (final f in list) {
+        if (f.players > 0) {
+          out.add(f);
+        } else if (emptyProbeBudget > 0) {
+          emptyProbeBudget--;
+          out.add(f);
+        } else {
+          unprobedKeys.add('${f.host.toLowerCase()}:${f.port}');
+        }
+      }
+      return out;
+    }
+
+    final probeNonSuspectRows = takeForProbe(nonSuspectRows);
 
     // Run prioritized non-suspect probing and sampleFarms concurrently so neither blocks the other.
     final sampled = <Endpoint>{}, heard = <ServerRecord>[], silentMegaIps = <String>{};
@@ -649,14 +733,14 @@ Future<MasterResult> _finishSteamRows(
         ? Future<int>.value(0)
         : sampleFarms(c, d, rows.values, run,
             early: early, askedEarly: askedEarly, asked: sampled, answers: heard, silentMegaIps: silentMegaIps);
-    final nonSuspectFuture = nonSuspectRows.isEmpty
+    final nonSuspectFuture = probeNonSuspectRows.isEmpty
         ? Future<List<ServerRecord>>.value(const <ServerRecord>[])
         : probeListed(
             c.env,
             any,
-            [for (final f in nonSuspectRows) _ep(f)],
+            [for (final f in probeNonSuspectRows) _ep(f)],
             pass(),
-            emptyEps: {for (final f in nonSuspectRows) if (f.players <= 0) _ep(f)},
+            emptyEps: {for (final f in probeNonSuspectRows) if (f.players <= 0) _ep(f)},
           );
 
     final remainingNonSuspect = await nonSuspectFuture;
@@ -706,14 +790,15 @@ Future<MasterResult> _finishSteamRows(
           f,
     ];
     prioritizeScanRows(remainingSuspectRows, ipCounts);
-    final remainingSuspect = remainingSuspectRows.isEmpty
+    final probeSuspectRows = takeForProbe(remainingSuspectRows);
+    final remainingSuspect = probeSuspectRows.isEmpty
         ? const <ServerRecord>[]
         : await probeListed(
             c.env,
             any,
-            [for (final f in remainingSuspectRows) _ep(f)],
+            [for (final f in probeSuspectRows) _ep(f)],
             pass(),
-            emptyEps: {for (final f in remainingSuspectRows) if (f.players <= 0) _ep(f)},
+            emptyEps: {for (final f in probeSuspectRows) if (f.players <= 0) _ep(f)},
           );
 
     // a row asked early and judged fake on the whole list stays out when dropFakes is on
@@ -726,46 +811,59 @@ Future<MasterResult> _finishSteamRows(
     if (run.cancelled?.call() ?? false) return MasterResult(probed);
 
     // Collect community master results without blocking 50-55 s on multi-filter MasterGate schedules.
-    if (!commBg.done) {
-      if (run.collect) {
-        await commBg.future;
-      } else {
-        final tailWaitMs = filters.length <= 2 ? 3000 : 1000;
-        final deadline = c.env.clock.nowMs() + tailWaitMs;
-        while (!commBg.done && !(run.cancelled?.call() ?? false)) {
-          final left = deadline - c.env.clock.nowMs();
-          if (left <= 0) break;
-          await c.env.clock.delay(left < 50 ? left : 50);
+    final Set<Endpoint> comm;
+    if (commBg == null) {
+      comm = const <Endpoint>{};
+    } else {
+      if (!commBg.done) {
+        if (run.collect) {
+          await commBg.future;
+        } else {
+          final tailWaitMs = filters.length <= 2 ? 3000 : 1000;
+          final deadline = c.env.clock.nowMs() + tailWaitMs;
+          while (!commBg.done && !(run.cancelled?.call() ?? false)) {
+            final left = deadline - c.env.clock.nowMs();
+            if (left <= 0) break;
+            await c.env.clock.delay(left < 50 ? left : 50);
+          }
+          commBg.stopped = true;
         }
-        commBg.stopped = true;
       }
-    }
-    if (run.cancelled?.call() ?? false) return MasterResult(probed);
-    final comm = commBg.done ? (await commBg.future).toSet() : Set<Endpoint>.of(commBg.collected);
-    if (DebugLog.enabled) {
-      DebugLog.log(
-        'master',
-        'query game=${d.key} source=valve_community_bg done=${commBg.done} listed=${comm.length} rows=${probed.length} fakes=${fakes.length}',
-      );
+      if (run.cancelled?.call() ?? false) return MasterResult(probed);
+      comm = commBg.done ? (await commBg.future).toSet() : Set<Endpoint>.of(commBg.collected);
+      if (DebugLog.enabled) {
+        DebugLog.log(
+          'master',
+          'query game=${d.key} source=valve_community_bg done=${commBg.done} listed=${comm.length} rows=${probed.length} fakes=${fakes.length}',
+        );
+      }
     }
 
     final have = {...rows.keys, ...droppedKeys, for (final f in rows.values) '${f.host}:${f.port}'};
-    var more = [for (final e in comm) if (!have.contains(e.toString())) e];
-    final appMatch = RegExp(r'valve:appid=(\d+)').firstMatch(d.onlineSource);
-    final wantApp = appMatch == null ? 0 : (int.tryParse(appMatch.group(1)!) ?? 0);
+    var more = [
+      for (final e in comm)
+        if (!have.contains(e.toString()) && _shouldProbeHost(c, e.host)) e,
+    ];
+    final wantApp = _wantAppOf(d);
     final hasNonApp = _valveParts(d.onlineSource).any((p) => !sourceArg(p).startsWith('appid='));
-    if (more.length > steamSampleSize && wantApp > 0) {
+    if (more.length > steamSampleSize && wantApp > 0 && !(run.cancelled?.call() ?? false)) {
       final (answered, match, _) = await steamSample(c, d, wantApp, more, pass());
-      if (answered >= 5 && match == 0) {
+      if (run.cancelled?.call() ?? false) return MasterResult(probed);
+      if ((answered >= 3 && match == 0) ||
+          (d.family == 'goldsrc' && (d.queryPorts?.isEmpty ?? true) && answered <= 2 && match == 0 && probed.isNotEmpty)) {
         c.onDiscardTargets?.call(more);
         more = [];
       }
     }
-    if (more.isNotEmpty) {
+    if (more.isNotEmpty && !(run.cancelled?.call() ?? false)) {
       final found = await probeListed(c.env, d, more, pass());
+      if (run.cancelled?.call() ?? false) return MasterResult(probed);
       final answeredAt = {for (final f in found) _key(f)};
-      found.addAll(await altPortsProbe(
-          c, d, [for (final e in more) if (!answeredAt.contains(e.toString()) && !have.contains(e.toString())) e], pass()));
+      final skipAlt = d.family == 'goldsrc' && (d.queryPorts?.isEmpty ?? true) && more.length >= 20 && found.isEmpty;
+      if (!skipAlt) {
+        found.addAll(await altPortsProbe(
+            c, d, [for (final e in more) if (!answeredAt.contains(e.toString()) && !have.contains(e.toString())) e], pass()));
+      }
       for (final f in found) {
         if (wantApp != 0 && !_appOf(c.env.catalog, d, wantApp, f) && !(hasNonApp && f.appId == 0 && listKeeps(c.env.catalog, d, f))) continue;
         if (c.dropFakes && c.bans?.isAllowed(f.host, f.port) != true) {
@@ -791,22 +889,30 @@ Future<MasterResult> _finishSteamRows(
     for (final kv in rows.entries) {
       final f = kv.value;
       final p = byAddr[kv.key];
+      final hllMapChanged = p != null &&
+          isHllServer(d.key, gamedir: p.folder, appId: p.appId) &&
+          p.map.isNotEmpty &&
+          f.map.isNotEmpty &&
+          p.map.toLowerCase() != f.map.toLowerCase();
       final r = p == null
           ? f
           : p.copyWith(
               port: f.port,
               queryPort: f.queryPort,
               name: p.name.isNotEmpty ? p.name : f.name,
-              mode: p.mode.isNotEmpty ? p.mode : f.mode,
+              mode: p.mode.isNotEmpty ? p.mode : (hllMapChanged ? '' : f.mode),
               game: d.name,
             );
       final g = '${r.host}:${r.port}';
+      if (p != null && unprobedKeys.isNotEmpty) {
+        unprobedKeys.remove('${r.host.toLowerCase()}:${r.port}');
+      }
       final o = res[g];
       if (o == null || (o.pingMs <= 0 && r.pingMs > 0)) res[g] = r;
     }
-    return MasterResult(res.values.toList());
+    return MasterResult(res.values.toList(), '', unprobedKeys);
   } finally {
-    commBg.stopped = true;
+    commBg?.stopped = true;
     if (earlyWork != null) await earlyWork;
   }
 }
@@ -839,8 +945,8 @@ Future<MasterResult?> _staticFeed(MasterContext c, GameDef d, List<String> filte
     return null;
   }
   c.feedUsed = true;
-  // Start community master query in the background only after feed fetch succeeded so offline fallback queries once.
-  final commBg = !run.collect ? _CommBg(c, filters, run.cancelled) : null;
+  // Start community master query in the background only when needed (skip for feed-backed non-GoldSrc Steam apps without user overrides).
+  final commBg = (!run.collect && !_skipCommunityForFeed(c, d)) ? _CommBg(c, filters, run.cancelled) : null;
   final p = run.progress;
   final asked = <int>[], answered = <int>[];
   ProbeProgress? slot() {
@@ -866,10 +972,12 @@ Future<MasterResult?> _staticFeed(MasterContext c, GameDef d, List<String> filte
 }
 
 /// Rule 11a: each master list goes to the queries as it arrives (05 L0); one pass at a time, each takes every new address that
-/// came in meanwhile, an address listed twice is asked once. The joined list and the answers.
-Future<(List<Endpoint>, List<ServerRecord>)> _streamed(MasterContext c, GameDef d, List<String> filters, MasterRun run) async {
+/// came in meanwhile, an address listed twice is asked once. The joined list, the answers, and any region-skipped endpoints.
+Future<(List<Endpoint>, List<ServerRecord>, List<Endpoint>)> _streamed(
+    MasterContext c, GameDef d, List<String> filters, MasterRun run) async {
   final set = TargetSet();
   final pending = <Endpoint>[];
+  final skipped = <Endpoint>[];
   final rows = <ServerRecord>[];
   var done = false, taken = 0;
   Completer<void>? wake;
@@ -889,8 +997,20 @@ Future<(List<Endpoint>, List<ServerRecord>)> _streamed(MasterContext c, GameDef 
       if (fresh.isEmpty) return;
       taken += fresh.length;
       run.listed?.call(pendingRows(d, fresh));
-      pending.addAll(fresh);
-      poke();
+      if (c.probeHost == null) {
+        pending.addAll(fresh);
+      } else {
+        for (final e in fresh) {
+          if (_shouldProbeHost(c, e.host)) {
+            pending.add(e);
+          } else {
+            skipped.add(e);
+          }
+        }
+      }
+      if (pending.isNotEmpty) {
+        poke();
+      }
     },
   );
   unawaited(listing.then((_) {}, onError: (Object _) {}).whenComplete(() {
@@ -914,8 +1034,8 @@ Future<(List<Endpoint>, List<ServerRecord>)> _streamed(MasterContext c, GameDef 
     answered += got.length;
     rows.addAll(got);
   }
-  if (run.cancelled?.call() ?? false) return (const <Endpoint>[], rows);
-  return (await listing, rows);
+  if (run.cancelled?.call() ?? false) return (const <Endpoint>[], rows, const <Endpoint>[]);
+  return (await listing, rows, skipped);
 }
 
 /// Rules 10 and 11: the Steam list of a valve source.
@@ -959,7 +1079,7 @@ Future<MasterResult> valveMaster(MasterContext c, GameDef d, String source, [Mas
   var incomplete = false;
   String emptyNote() => c.steamKey.isEmpty && appid != null
       ? 'No servers listed for ${d.name} without a Steam Web API key. Add a free key in Settings > Master Servers > Steam (all games).'
-      : 'No servers listed for ${d.name}.';
+      : noServersListedNote(d.name);
   if (appid != null && list.isNotEmpty) {
     final (answered, match, got) = await steamSample(c, d, appid, list, run);
     if (run.cancelled?.call() ?? false) return MasterResult(whole ?? const []);
@@ -968,7 +1088,7 @@ Future<MasterResult> valveMaster(MasterContext c, GameDef d, String source, [Mas
       whole = [for (final f in got) if (listKeeps(c.env.catalog, d, f) && asked.contains(Endpoint(f.host, f.queryPort > 0 ? f.queryPort : f.port))) f];
     }
     // 03 rule 10c: with a folder list, an app list of mostly other apps is the master's general list, so the folder list stands alone
-    if (answered >= 5 && (match == 0 || (dirs.isNotEmpty && match * 5 < answered))) {
+    if ((answered >= 3 && match == 0) || (answered >= 5 && dirs.isNotEmpty && match * 5 < answered)) {
       final keepDirs = {for (final e in dirs) '${e.host.toLowerCase()}:${e.port}'};
       final discarded = [for (final e in list) if (!keepDirs.contains('${e.host.toLowerCase()}:${e.port}')) e];
       if (discarded.isNotEmpty) c.onDiscardTargets?.call(discarded);
@@ -981,10 +1101,34 @@ Future<MasterResult> valveMaster(MasterContext c, GameDef d, String source, [Mas
   }
   if (dirs.isNotEmpty) list = {...list, ...dirs}.toList();
   if (list.isEmpty) return MasterResult([], c.heard ? emptyNote() : 'The Valve master server did not answer. Try again.');
-  if (whole == null) run.listed?.call(pendingRows(d, targets(list).take(run.limit)));
-  var rows = whole ?? await probeListed(c.env, d, list, run);
+  final allTargets = targets(list).take(run.limit).toList();
+  final List<Endpoint> toProbe;
+  final List<Endpoint> skippedEps;
+  if (c.probeHost == null) {
+    toProbe = allTargets;
+    skippedEps = const <Endpoint>[];
+  } else if (whole != null && streamed != null) {
+    toProbe = [for (final e in allTargets) if (_shouldProbeHost(c, e.host)) e];
+    skippedEps = streamed.$3;
+  } else {
+    toProbe = <Endpoint>[];
+    skippedEps = <Endpoint>[];
+    for (final e in allTargets) {
+      if (_shouldProbeHost(c, e.host)) {
+        toProbe.add(e);
+      } else {
+        skippedEps.add(e);
+      }
+    }
+  }
+  if (whole == null) run.listed?.call(pendingRows(d, allTargets));
+  var rows = whole ?? (toProbe.isEmpty ? <ServerRecord>[] : await probeListed(c.env, d, toProbe, run));
+  if (run.cancelled?.call() ?? false) return MasterResult(rows);
   final answeredAt = {for (final f in rows) _key(f)};
-  rows.addAll(await altPortsProbe(c, d, [for (final e in list) if (!answeredAt.contains(e.toString())) e], run));
+  final skipAlt = d.family == 'goldsrc' && (d.queryPorts?.isEmpty ?? true) && toProbe.length >= 20 && rows.isEmpty;
+  if (!skipAlt && toProbe.isNotEmpty) {
+    rows.addAll(await altPortsProbe(c, d, [for (final e in toProbe) if (!answeredAt.contains(e.toString())) e], run));
+  }
   final one = <String, ServerRecord>{};
   for (final f in rows) {
     one.putIfAbsent('${f.host}:${f.port}', () => f);
@@ -1007,8 +1151,19 @@ Future<MasterResult> valveMaster(MasterContext c, GameDef d, String source, [Mas
       rows = [for (final f in rows) if (blocked(f) == null) f];
     }
   }
+  final unprobedKeys = <String>{};
+  if (skippedEps.isNotEmpty && !incomplete) {
+    final haveKeys = {for (final f in rows) '${f.host.toLowerCase()}:${f.port}'};
+    for (final e in skippedEps) {
+      final k = '${e.host.toLowerCase()}:${e.port}';
+      if (haveKeys.add(k)) {
+        rows.add(ServerRecord(name: '', game: d.name, players: 0, max: 0, map: '', pingMs: 0, host: e.host, port: e.port, queryPort: e.port));
+        unprobedKeys.add(k);
+      }
+    }
+  }
   if (rows.isEmpty) {
     return MasterResult(rows, incomplete ? emptyNote() : 'The master server listed servers but none answered.');
   }
-  return MasterResult(rows, incomplete ? 'Only ${rows.length} servers listed for ${d.name}.' : '');
+  return MasterResult(rows, incomplete ? 'Only ${rows.length} servers listed for ${d.name}.' : '', unprobedKeys);
 }

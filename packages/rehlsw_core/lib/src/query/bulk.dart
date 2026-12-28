@@ -16,10 +16,10 @@ import 'transport.dart' show TimedBulkUdp, UdpHealthMetrics, isBulkClosed;
 const int _maxProbeErrorLogs = 10;
 
 /// Per address (all ports) 12 servers at once, then paced at 65 ms (~15.4/s, matching WireGate 16/s);
-/// globally 400 servers per 100 ms (4,000/s) in 80-server 20 ms sub-ticks so OS UDP buffers stay healthy.
-const int bulkMinList = 64, bulkFirstAtOnce = 12, bulkStepMs = 65, bulkBatch = 400, bulkRoundWaitMs = 1000;
-const int bulkSubBatch = 80, bulkSubTickMs = 20;
-const int bulkMaxChallenges = 2, bulkGapAfterMs = 800, singleParallel = 128, singlePerAddress = 4;
+/// router/CGNAT-safe sub-batching: 25 packets / 20 ms (~1,000-1,250 pps) for normal and massive lists.
+const int bulkMinList = 64, bulkQuickMinList = 16, bulkFirstAtOnce = 12, bulkStepMs = 65, bulkBatch = 400, bulkRoundWaitMs = 1000;
+const int bulkSubBatch = 25, bulkSubTickMs = 20, bulkMassiveSubBatch = 25, bulkMassiveSubTickMs = 20;
+const int bulkMaxChallenges = 2, bulkGapAfterMs = 800, singleParallel = 32, singlePerAddress = 4;
 const int restBudgetMs = 6000;
 
 /// Single probes to one address start at least this far apart (rule 89); the silent rest pass is capped at 10 s
@@ -32,12 +32,13 @@ const int singleStepMs = 200,
     restSilentIpCap = 10;
 const int bulkMassiveListThreshold = 1000,
     bulkMassiveRetryPerIpCap = 6,
-    bulkMassiveSilentAbortPorts = 20,
+    bulkMassiveSilentAbortPorts = 16,
     bulkMassiveSilentAbortWaitMs = 500,
     bulkMassiveLowAnswerMinPorts = 60,
     bulkMassiveLowAnswerSamplePorts = 25,
     bulkMassiveLowAnswerMaxReplies = 2,
-    bulkMassiveLowAnswerSlack = 8;
+    bulkMassiveLowAnswerSlack = 8,
+    bulkEmptyHostCap = 64;
 
 /// Later rounds ask at most [bulkDeadHostRetryCap] silent ports of an address with [bulkDeadHostMinPorts] ports or
 /// more where less than a quarter answered, as long as a tenth of all asked servers answered.
@@ -132,6 +133,9 @@ Future<BulkResult> bulkProbe(
   for (final e in eps) {
     totalPerIp[e.host] = (totalPerIp[e.host] ?? 0) + 1;
   }
+  final subBatch = massive ? bulkMassiveSubBatch : bulkSubBatch;
+  final subTickMs = massive ? bulkMassiveSubTickMs : bulkSubTickMs;
+  final cappedEmpty = <Endpoint>{};
   final abortedIps = <String>{};
   final sentCount = <String, int>{};
   final burstDoneAt = <String, int>{};
@@ -300,12 +304,13 @@ Future<BulkResult> bulkProbe(
       // not after a round nearly nobody answered (the own line was down)
       final capDeadHosts = round > 0 && alive.length * 10 >= asked.length;
       final retried = <String, int>{};
+      final emptyRound0PerIp = <String, int>{};
       // round 2: the silent ones, and any challenged server whose answer to our
       // reply was lost, while it has a challenge reply left
       for (final e in round == 0
           ? eps
           : eps.where((e) {
-              if (abortedIps.contains(e.host)) return false;
+              if (abortedIps.contains(e.host) || cappedEmpty.contains(e)) return false;
               final hasChallengeLeft =
                   quick && !found.containsKey(e) && (challenged[e] ?? 0) > 0 && challenged[e]! < bulkMaxChallenges;
               if (round == 2 && fallback.containsKey(e)) return true;
@@ -320,6 +325,14 @@ Future<BulkResult> bulkProbe(
               }
               return true;
             })) {
+        if (round == 0 && emptyEps != null && (totalPerIp[e.host] ?? 0) > bulkEmptyHostCap && emptyEps.contains(e)) {
+          final ec = emptyRound0PerIp[e.host] ?? 0;
+          if (ec >= bulkEmptyHostCap) {
+            cappedEmpty.add(e);
+            continue;
+          }
+          emptyRound0PerIp[e.host] = ec + 1;
+        }
         if (capDeadHosts && !alive.contains(e)) {
           final total = totalPerIp[e.host] ?? 0;
           if (total >= bulkDeadHostMinPorts && (aliveCountPerIp[e.host] ?? 0) * 4 < total) {
@@ -366,7 +379,7 @@ Future<BulkResult> bulkProbe(
         }
         if (isAborted()) return;
         final hostTotal = totalPerIp[ep.host] ?? 0;
-        if (round == 0 && (hostTotal >= bulkMassiveLowAnswerMinPorts || (massive && hostTotal >= bulkMassiveSilentAbortPorts))) {
+        if (round == 0 && (hostTotal >= bulkMassiveLowAnswerMinPorts || hostTotal >= bulkMassiveSilentAbortPorts)) {
           final c = (sentCount[ep.host] ?? 0) + 1;
           sentCount[ep.host] = c;
           if (c == round0First) burstDoneAt[ep.host] = clock.nowMs();
@@ -376,8 +389,8 @@ Future<BulkResult> bulkProbe(
         if (asked.add(ep)) progress?.call(asked.length, found.length);
         final prev = pktCount;
         pktCount += probes.isEmpty ? 1 : probes.length;
-        if (pktCount ~/ bulkSubBatch > prev ~/ bulkSubBatch) {
-          var left = bulkSubTickMs;
+        if (pktCount ~/ subBatch > prev ~/ subBatch) {
+          var left = subTickMs;
           while (left > 0 && !isAborted()) {
             final step = left < 50 ? left : 50;
             await clock.delay(step);
@@ -393,7 +406,10 @@ Future<BulkResult> bulkProbe(
       int? hostWaitDeadline(String host) {
         final hostTotal = totalPerIp[host] ?? 0;
         final sent = sentCount[host] ?? 0;
-        if (massive && hostTotal >= bulkMassiveSilentAbortPorts && sent >= round0First && !aliveIp.contains(host)) {
+        if (hostTotal >= bulkMassiveSilentAbortPorts &&
+            sent >= round0First &&
+            !aliveIp.contains(host) &&
+            (alive.isNotEmpty || totalPerIp.length == 1)) {
           return (burstDoneAt[host] ?? t0) + abortWaitMs();
         }
         if (hostTotal >= bulkMassiveLowAnswerMinPorts && lowAnswer(host, sent)) {
@@ -571,6 +587,7 @@ Future<BulkResult> bulkProbe(
         .where((e) =>
             !found.containsKey(e) &&
             !abortedIps.contains(e.host) &&
+            !cappedEmpty.contains(e) &&
             (challengedUnfound.contains(e) || (!alive.contains(e) && activeIp.contains(e.host))))
         .toList();
     final silentPerIp = <String, int>{};
@@ -593,8 +610,8 @@ Future<BulkResult> bulkProbe(
   return BulkResult(found.values.toList(), rest);
 }
 
-/// Probes many addresses: 64 or more of a UDP family over one socket (then the single probe for the rest, 10 s at most), else one by one,
-/// 128 at a time and 4 per address.
+/// Probes many addresses: 16 or more of a quick UDP family (64 or more for non-quick UDP families) over one socket
+/// (then the single probe for the rest, 10 s at most), else one by one, 32 at a time and 4 per address.
 /// [progress] hears the servers asked and answered while it runs (the second pass adds its own).
 /// [found] hears each kept answer as it comes (05 L0 streaming).
 Future<List<ServerRecord>> probeList(
@@ -606,7 +623,8 @@ Future<List<ServerRecord>> probeList(
   bool Function()? cancelled,
   Set<Endpoint>? emptyEps,
 }) async {
-  if (cancelled?.call() ?? false) return [];
+  bool isCancelled() => cancelled?.call() ?? false;
+  if (isCancelled()) return [];
   final family = q.families.of(d);
   if (family == null) return [];
   final res = <ServerRecord>[];
@@ -614,6 +632,7 @@ Future<List<ServerRecord>> probeList(
   if (eps.any((e) => q.env.gate.tracked(e.host, e.port))) {
     final rest = <Endpoint>[];
     for (final e in eps) {
+      if (isCancelled()) return res;
       final t = q.env.gate.trackedAnswer(e.host, e.port);
       if (t is LiveResult && t.info != null) {
         res.add(t.info!.copyWith(queryPort: e.port));
@@ -624,8 +643,9 @@ Future<List<ServerRecord>> probeList(
     }
     eps = rest;
   }
-  if (cancelled?.call() ?? false) return res;
-  if (eps.length >= bulkMinList && family.usesUdp && family.probes(d).isNotEmpty) {
+  if (isCancelled() || eps.isEmpty) return res;
+  final minBulk = quickFamily(family.name) ? bulkQuickMinList : bulkMinList;
+  if (eps.length >= minBulk && family.usesUdp && family.probes(d).isNotEmpty) {
     var askedBulk = 0;
     final b = await bulkProbe(
       q.env,
@@ -643,7 +663,7 @@ Future<List<ServerRecord>> probeList(
             },
     );
     res.addAll(b.found);
-    if (cancelled?.call() ?? false) return res;
+    if (isCancelled()) return res;
     if (b.rest.isEmpty) return res;
     final perIp = <String, int>{};
     for (final e in b.rest) {
@@ -771,7 +791,10 @@ Future<List<ServerRecord>> _single(Queries q, QueryFamily family, GameDef d, Lis
       nextAt[host] = at + singleStepMs;
       Future<ServerRecord?> one() async {
         if (isCancelled()) return null;
-        if (at > now) await q.env.clock.delay(at - now);
+        while (at > q.env.clock.nowMs() && !isCancelled()) {
+          final left = at - q.env.clock.nowMs();
+          await q.env.clock.delay(left < 50 ? left : 50);
+        }
         if (isCancelled()) return null;
         await q.env.gate.enter(ep.host, ep.port);
         if (isCancelled()) return null;

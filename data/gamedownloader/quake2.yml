@@ -43,11 +43,12 @@ clients:
     servers: yes
     connect: +connect <ADDRPORT>
     about: Maintained Quake 2 engine (works with demo or full Quake 2 data)
-    info: Manual download from GitHub releases (rolling build)
+    info: Rolling nightly build from GitHub releases
     items:
-      - name: Q2PRO (GitHub releases)
-        manual: yes
-        page: https://github.com/q2pro/q2pro/releases
+      - name: Q2PRO
+        url: https://github.com/q2pro/q2pro/releases/download/nightly/q2pro-client_win64_x64.zip
+        rolling: yes
+        page: https://github.com/q2pro/q2pro/releases/tag/nightly
         required: yes
       - name: Quake 2 demo data (pak0.pak)
         url: https://deponie.yamagi.org/quake2/idstuff/q2-314-demo-x86.exe
@@ -65,14 +66,15 @@ clients:
     servers: yes
     connect: +connect <ADDRPORT>
     about: Q2PRO fork for the Quake II Rerelease, needs the Rerelease data (Steam, GOG)
-    info: Manual download from GitHub releases (rolling build)
+    info: Rolling nightly build from GitHub releases
     game-data:
       label: Quake II Rerelease
       subdirs: [rerelease]
     items:
-      - name: Q2REPRO (GitHub releases)
-        manual: yes
-        page: https://github.com/res2k/q2repro/releases
+      - name: Q2REPRO
+        url: https://github.com/res2k/q2repro/releases/download/nightly/q2repro-rerelease-client_win64_x64.zip
+        rolling: yes
+        page: https://github.com/res2k/q2repro/releases/tag/nightly
         required: yes
   - name: Yamagi Quake II Remaster
     order: 3

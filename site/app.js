@@ -67,8 +67,8 @@
         img: "assets/shots/feat-web-lite.png",
         w: 1440,
         h: 900,
-        shortTitle: "Web Lite",
-        title: "Web Lite",
+        shortTitle: "reHLSW Web",
+        title: "reHLSW Web",
         desc: "Browse Steam and community server lists in your browser at lite.rehlsw.workers.dev. No installation or Steam API key required.",
         descParts: [
           "Browse Steam and community server lists in your browser at ",

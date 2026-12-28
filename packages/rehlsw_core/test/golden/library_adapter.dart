@@ -480,9 +480,25 @@ class LibraryAdapter extends AreaAdapter {
     _check(checkManifest(_ok.replaceAll('    sha256: $_shaB\n', ''), 'x.yml') != null, 'missing sha256 rejected');
     _check(checkManifest(_ok.replaceAll('/releases/download/v1.0/', '/releases/latest/download/'), 'x.yml') != null, 'latest url rejected');
     for (final tag in const ['continuous', 'nightly', 'latest', 'latest-build']) {
-      _check(checkManifest(_ok.replaceAll('/releases/download/v1.0/', '/releases/download/$tag/'), 'x.yml') != null, 'rolling tag $tag rejected');
+      _check(checkManifest(_ok.replaceAll('/releases/download/v1.0/', '/releases/download/$tag/'), 'x.yml') != null, 'rolling tag $tag without rolling: yes rejected');
+      _check(
+        checkManifest(
+          _ok.replaceAll('/releases/download/v1.0/', '/releases/download/$tag/').replaceAll('    sha256: $_shaB\n', '    rolling: yes\n'),
+          'x.yml',
+        ) == null,
+        'rolling tag $tag with rolling: yes accepted',
+      );
+      _check(
+        checkManifest(
+          _ok.replaceAll('/releases/download/v1.0/', '/releases/download/$tag/').replaceAll('    sha256: $_shaB\n', '    sha256: $_shaB\n    rolling: yes\n'),
+          'x.yml',
+        ) != null,
+        'rolling tag $tag with static sha256 rejected',
+      );
     }
-    _check(checkManifest(_ok.replaceAll('client.zip', 'client.7z'), 'x.yml') != null, '.7z rejected');
+    _check(checkManifest(_ok.replaceAll('client.zip', 'client.7z'), 'x.yml') == null, '.7z accepted');
+    _check(checkManifest(_ok.replaceAll('client.zip', 'client.rar'), 'x.yml') != null, '.rar rejected');
+    _check(checkManifest(_ok.replaceAll('client.zip', 'client.tar.zst'), 'x.yml') != null, '.tar.zst rejected');
     _check(checkManifest('${_ok}    installer: yes\n', 'x.yml') != null, 'installer: yes rejected');
     // a client field wins over the file level; at most 12 clients
     final two = parseManifests(

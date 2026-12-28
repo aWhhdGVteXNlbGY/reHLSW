@@ -75,9 +75,9 @@ void main() {
       sys.names = <String>{};
       await clock.delay(6000);
       expect(m.playing, '');
-      // never seen: given up after 3 minutes
+      // never seen: given up after 90 s appearance timeout
       jc.followLaunch('Counter-Strike: Source', r'D:\Steam\hl2.exe', bySteam: true);
-      await clock.delay(170000);
+      await clock.delay(80000);
       expect(m.playing, 'Counter-Strike: Source');
       await clock.delay(15000);
       expect(m.playing, '');

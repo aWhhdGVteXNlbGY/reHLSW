@@ -16,3 +16,16 @@ games:
       match:
         - com_gamename: Q3Rally
         - gamename: baseq3r
+    modes:
+      0: Racing
+      1: Racing Deathmatch
+      2: Sprint
+      3: Demolition Derby
+      4: Deathmatch
+      5: Last Car Standing
+      6: Team Deathmatch
+      7: Team Racing
+      8: Team Racing Deathmatch
+      9: Capture the Flag
+      10: Domination
+      11: CTF4

@@ -106,16 +106,17 @@ class Queries {
   /// the game port. Medal of Honor: Allied Assault without a query port (or with the game port) asks its status on
   /// the game port, as the detail does (rule 46a).
   Future<ServerRecord?> probeServer(GameDef d, String host, int port, {int queryPort = 0}) async {
-    final ip = await env.net.resolve(host, 4000);
-    if (ip == null) return null;
     final family = families.of(d);
     if (family == null) {
       if (hasHttpsLiveFallback(d)) {
+        final ip = await env.net.resolve(host, 4000) ?? '';
         final fb = await httpsLiveFallback(env, d, host, ip, port);
         return fb?.info;
       }
       return null;
     }
+    final ip = await env.net.resolve(host, 4000);
+    if (ip == null) return null;
     final moh = families.byName('moh');
     if (moh != null && mohOnGamePort(d, port, queryPort)) {
       final t = env.gate.trackedAnswer(ip, port);
@@ -134,8 +135,12 @@ class Queries {
       return hit;
     }
     if (queryPort == 0 && (d.queryPorts?.isNotEmpty ?? false)) {
+      if (primary != port) {
+        final direct = await probe(d, Endpoint(ip, port));
+        if (direct != null) return direct;
+      }
       for (final altPort in altPorts(d, port)) {
-        if (altPort == primary) continue;
+        if (altPort == primary || altPort == port) continue;
         final alt = await probe(d, Endpoint(ip, altPort));
         if (alt != null) return alt.copyWith(port: port, queryPort: altPort);
       }
@@ -154,26 +159,30 @@ class Queries {
     String host,
     int port, {
     int queryPort = 0,
+    String? resolvedIp,
     void Function(LiveResult partial)? onPartial,
     CancelToken? cancel,
   }) async {
     if (cancel?.isCancelled ?? false) return LiveResult();
-    final ip = await env.net.resolve(host, 4000);
-    if (ip == null || (cancel?.isCancelled ?? false)) return LiveResult();
     final family = families.of(d);
     if (family == null) {
       if (!hasHttpsLiveFallback(d)) return LiveResult();
+      final ip = (resolvedIp != null && resolvedIp.isNotEmpty) ? resolvedIp : (await env.net.resolve(host, 4000) ?? '');
+      if (cancel?.isCancelled ?? false) return LiveResult();
+      final keyHost = ip.isNotEmpty ? ip : host.toLowerCase();
       final qport = queryPort > 0 ? queryPort : port;
-      final t = env.gate.trackedAnswer(ip, qport);
+      final t = env.gate.trackedAnswer(keyHost, qport);
       if (t is LiveResult && t.info != null) return t;
       return env.gate.share(
         'live',
-        ip,
+        keyHost,
         qport,
         () async => (await httpsLiveFallback(env, d, host, ip, port)) ?? LiveResult(),
         cancel: cancel,
       );
     }
+    final ip = (resolvedIp != null && resolvedIp.isNotEmpty) ? resolvedIp : await env.net.resolve(host, 4000);
+    if (ip == null || (cancel?.isCancelled ?? false)) return LiveResult();
     final qport = queryPort > 0 ? queryPort : family.queryPort(d, port);
     final t = env.gate.trackedAnswer(ip, qport);
     if (t is LiveResult && t.info != null) return t;
@@ -194,34 +203,52 @@ class Queries {
     int port, {
     int queryPort = 0,
     bool rules = false,
+    UdpLink? udp,
+    String? resolvedIp,
     void Function(LiveResult partial)? onPartial,
     CancelToken? cancel,
   }) async {
     if (cancel?.isCancelled ?? false) return LiveResult();
-    final ip = await env.net.resolve(host, 4000);
-    if (ip == null || (cancel?.isCancelled ?? false)) return LiveResult();
     final family = families.of(d);
     if (family == null) {
       if (!hasHttpsLiveFallback(d)) return LiveResult();
+      final ip = (resolvedIp != null && resolvedIp.isNotEmpty) ? resolvedIp : (await env.net.resolve(host, 4000) ?? '');
+      if (cancel?.isCancelled ?? false) return LiveResult();
+      final keyHost = ip.isNotEmpty ? ip : host.toLowerCase();
       final qport = queryPort > 0 ? queryPort : port;
       final res = await env.gate.share(
         'track',
-        ip,
+        keyHost,
         qport,
         () async => (await httpsLiveFallback(env, d, host, ip, port)) ?? LiveResult(),
         cancel: cancel,
       );
       if (!(cancel?.isCancelled ?? false)) {
-        env.gate.tracking(ip, qport, env.clock.nowMs(), res);
+        env.gate.tracking(keyHost, qport, env.clock.nowMs(), res);
       }
       return res;
     }
+    final ip = (resolvedIp != null && resolvedIp.isNotEmpty) ? resolvedIp : await env.net.resolve(host, 4000);
+    if (ip == null || (cancel?.isCancelled ?? false)) return LiveResult();
     final qport = queryPort > 0 ? queryPort : family.queryPort(d, port);
     final res = await env.gate.share(
       'track',
       ip,
       qport,
-      () => _live(family, d, host, ip, port, qport, queryPort, gated: false, rules: rules, onPartial: onPartial, cancel: cancel),
+      () => _live(
+        family,
+        d,
+        host,
+        ip,
+        port,
+        qport,
+        queryPort,
+        gated: false,
+        rules: rules,
+        udp: udp,
+        onPartial: onPartial,
+        cancel: cancel,
+      ),
       cancel: cancel,
     );
     if (!(cancel?.isCancelled ?? false)) {
@@ -232,12 +259,13 @@ class Queries {
 
   /// The query address of a server (tracking registers it).
   Future<Endpoint?> queryAddress(GameDef d, String host, int port, {int queryPort = 0}) async {
-    final ip = await env.net.resolve(host, 4000);
-    if (ip == null) return null;
     final family = families.of(d);
+    final ip = await env.net.resolve(host, 4000);
     if (family == null) {
-      return hasHttpsLiveFallback(d) ? Endpoint(ip, queryPort > 0 ? queryPort : port) : null;
+      if (!hasHttpsLiveFallback(d)) return null;
+      return Endpoint(ip ?? host.toLowerCase(), queryPort > 0 ? queryPort : port);
     }
+    if (ip == null) return null;
     return Endpoint(ip, queryPort > 0 ? queryPort : family.queryPort(d, port));
   }
 
@@ -251,6 +279,7 @@ class Queries {
     int queryPort, {
     bool gated = true,
     bool rules = true,
+    UdpLink? udp,
     void Function(LiveResult partial)? onPartial,
     CancelToken? cancel,
   }) async {
@@ -260,17 +289,19 @@ class Queries {
     c.sw = Watch(env.clock);
     try {
       if (family.usesUdp) {
-        final udp = await env.net.udp(ip, qport);
-        if (udp != null) {
-          c.udp = udp;
-          final unreg = cancel?.onCancel(udp.close);
+        final owned = udp == null;
+        final link = udp ?? await env.net.udp(ip, qport);
+        if (link != null) {
+          c.udp = link;
+          c.sw.restart();
+          final unreg = cancel?.onCancel(link.close);
           try {
             if (!c.isCancelled) {
               await family.live(c);
             }
           } finally {
             unreg?.call();
-            udp.close();
+            if (owned) link.close();
           }
         }
       } else {

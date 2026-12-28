@@ -7,8 +7,10 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:rehlsw/core/ui_settings.dart';
 import 'package:rehlsw/theme/classic_skins.g.dart';
 import 'package:rehlsw/ui/servers/info_window.dart';
+import 'package:rehlsw/ui/servers/info_window_2003.dart';
 import 'package:rehlsw/ui/servers/server_list.dart';
 import 'package:rehlsw/ui/window/window_views.dart';
+import 'package:rehlsw_core/rehlsw_core.dart';
 import 'package:rehlsw_platform/rehlsw_platform.dart' as plat;
 
 import 'model_test.dart' show q3, q3Net;
@@ -18,7 +20,7 @@ import 'support.dart';
 Finder key(String k) => find.byKey(ValueKey<String>(k));
 
 void main() {
-  testWidgets('Server info... opens Server info in the 2003 arrangement: fields, lines, players table, Auto-retry, Cvars » widens', (t) async {
+  testWidgets('Server info... opens Server info in the 2003 arrangement: fields, lines, players table, Auto-retry, Cvars >> widens', (t) async {
     // the real faces: the buttons' widths as on Windows (the test face is wider: the footer would take two rows, 13 S34a)
     await t.runAsync(loadRealFonts);
     final net = q3Net();
@@ -75,13 +77,13 @@ void main() {
     final win = t.getRect(w), close = t.getRect(key('info:close')), server = t.getRect(key('info-field:Server'));
     expect(win.bottom - close.bottom, closeTo(12, 1));
     expect(close.right, closeTo(server.right, 1));
-    // Cvars » widens the window to 912 with # / Key / Value; the choice is kept
+    // Cvars >> widens the window to 912 with # / Key / Value; the choice is kept
     expect(key('table:info-cvars'), findsNothing);
     await t.tap(key('info:cvars'));
     await t.pump();
     expect(t.getSize(w).width, closeTo(912, 2));
     expect(find.descendant(of: key('table:info-cvars'), matching: find.text('timelimit')), findsOneWidget);
-    expect(find.text('Cvars «'), findsOneWidget);
+    expect(find.text('Cvars \u00AB'), findsOneWidget);
     expect(ui.infoCvars, isTrue);
     await t.tap(key('info:cvars'));
     await t.pump();
@@ -289,4 +291,127 @@ void main() {
     expect(latencyLabel.right, lessThanOrEqualTo(latencyField.left));
     expect(latencyField.right, lessThanOrEqualTo(graph.left));
   });
+
+  for (final look in const <(String, String)>[('reHLSW', 'reHLSW Dark'), ('2003', '2003 Original')]) {
+    testWidgets('Server info shows retrying status next to Auto-retry in ${look.$1}', (t) async {
+      final m = model(net: q3Net());
+      m.settings
+        ..set('ui.skin', look.$1)
+        ..set('ui.theme', look.$2);
+      m.chooseGame(q3);
+      await t.runAsync(() => Future<void>.delayed(Duration.zero));
+      final ui = UiSettings(m.settings);
+      t.view.physicalSize = const Size(800, 700);
+      t.view.devicePixelRatio = 1;
+      addTearDown(t.view.reset);
+      await t.pumpWidget(
+        RehlswHost(
+          colors: classicSkinThemes[look.$2],
+          child: SizedBox(
+            width: 520,
+            height: 600,
+            child: ServerInfoWindow(
+              model: m,
+              ui: ui,
+              row: m.view[1],
+              autoRetry: () => true,
+              setAutoRetry: (_) {},
+              isRetrying: (_) => true,
+              onClose: () {},
+            ),
+          ),
+        ),
+      );
+      await t.pump();
+      expect(key('info:retrying'), findsOneWidget);
+      expect(find.text('Server is full - joining when a slot is free'), findsOneWidget);
+      await t.pumpWidget(const SizedBox());
+    });
+  }
+
+  testWidgets('Server info shows Time column with play durations for GoldSrc/Source in modern and 2003 skins', (t) async {
+    const cs16 = 'Counter-Strike 1.6';
+    const csRow = ServerRecord(
+      name: 'Dust2 Classic',
+      game: cs16,
+      players: 2,
+      max: 32,
+      map: 'de_dust2',
+      pingMs: 24,
+      host: '198.51.100.55',
+      port: 27015,
+      folder: 'cstrike',
+      proto: 48,
+      appId: 10,
+    );
+    final liveNet = _LivePlayersFakeNet(
+      internet: <String, List<ServerRecord>>{cs16: <ServerRecord>[csRow]},
+      livePlayers: const <PlayerInfo>[
+        PlayerInfo('Ben', 14, '3:47:52'),
+        PlayerInfo('Dana', 9, '1:24:35'),
+      ],
+    );
+    final m = model(net: liveNet);
+    m.chooseGame(cs16);
+    await t.runAsync(() => Future<void>.delayed(Duration.zero));
+    final ui = UiSettings(m.settings);
+    t.view.physicalSize = const Size(800, 700);
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.reset);
+
+    // Modern skin: Time column header and formatted play times.
+    await t.pumpWidget(
+      RehlswHost(
+        child: SizedBox(
+          width: 520,
+          height: 600,
+          child: ServerInfoWindow(model: m, ui: ui, row: m.view.first, onClose: () {}),
+        ),
+      ),
+    );
+    await t.pump();
+    await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+    await t.pump();
+    final players = key('table:info-players');
+    expect(find.descendant(of: players, matching: find.text('Time')), findsOneWidget);
+    expect(find.descendant(of: players, matching: find.text('Ping')), findsNothing);
+    expect(find.descendant(of: players, matching: find.text('3:47:52')), findsOneWidget);
+    expect(find.descendant(of: players, matching: find.text('1:24:35')), findsOneWidget);
+    await t.pumpWidget(const SizedBox());
+
+    // 2003 skin: InfoBody2003 receives Time header and formatted play times.
+    m.settings
+      ..set('ui.skin', '2003')
+      ..set('ui.theme', '2003 Original');
+    await t.pumpWidget(
+      RehlswHost(
+        colors: classicSkinThemes['2003 Original'],
+        child: SizedBox(
+          width: 520,
+          height: 600,
+          child: ServerInfoWindow(model: m, ui: ui, row: m.view.first, onClose: () {}),
+        ),
+      ),
+    );
+    await t.pump();
+    await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+    await t.pump();
+    final body2003 = t.widget<InfoBody2003>(find.byType(InfoBody2003));
+    expect(body2003.playerLastHeader, 'Time');
+    expect(body2003.playerRows.map((r) => r.$3).toList(), <String>['3:47:52', '1:24:35']);
+    await t.pumpWidget(const SizedBox());
+  });
+}
+
+class _LivePlayersFakeNet extends FakeNet {
+  _LivePlayersFakeNet({super.internet, required this.livePlayers});
+
+  final List<PlayerInfo> livePlayers;
+
+  @override
+  Future<LiveResult> live(GameDef d, String host, int port, int qport) async {
+    final res = await super.live(d, host, port, qport);
+    res.players = livePlayers;
+    return res;
+  }
 }

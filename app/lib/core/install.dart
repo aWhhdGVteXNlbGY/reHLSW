@@ -1,13 +1,14 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io' show Directory, FileStat, FileSystemEntity, FileSystemEntityType, FileSystemException, Link;
+import 'dart:io' show Directory, File, FileStat, FileSystemEntity, FileSystemEntityType, FileSystemException, Link, Platform, Process, ProcessResult;
 import 'dart:typed_data';
 
-import 'package:flutter/foundation.dart' show ChangeNotifier;
+import 'package:flutter/foundation.dart' show ChangeNotifier, visibleForTesting;
 import 'package:rehlsw_core/io.dart' show IoLibFs, deleteTreeAsync, ioChunkInflater, lanInflate, moveFileAsync, verifyFileSha256OffThread;
 import 'package:rehlsw_core/rehlsw_core.dart';
 
 import 'archive_streams.dart';
+import 'check_run.dart';
 import 'desktop.dart' show isSafeHttpsUrl;
 import 'game_data_copy.dart';
 import 'games.dart' show entryName;
@@ -132,13 +133,22 @@ List<(String, String?)> noteParts(String note) {
 /// The official install of a game's free client (08 GD5, G24 to G36): the client choice, the extras, the release facts, the
 /// sizes. Release lookups go through [resolve] (the meta cache in the program, a fake in tests).
 class InstallPlan extends ChangeNotifier {
-  InstallPlan(this.game, this.clients, {int client = 0, this.update}) : client = client.clamp(0, clients.isEmpty ? 0 : clients.length - 1) {
+  InstallPlan(this.game, this.clients, {int client = 0, this.update, bool Function()? hasSevenZip})
+      : client = client.clamp(0, clients.isEmpty ? 0 : clients.length - 1),
+        _hasSevenZip = hasSevenZip ?? _defaultHasSevenZip {
     _resetTicks();
   }
+
+  static bool _defaultHasSevenZip() => findSevenZipTool() != null;
 
   final GameDef game;
   final List<ClientManifest> clients;
   int client;
+  final bool Function() _hasSevenZip;
+
+  /// True when [item] must be downloaded manually (explicitly manual, or a .7z archive when no system extractor is present).
+  bool isItemManual(ClientItem item) =>
+      item.manual || (!item.copy && item.keepAs.isEmpty && isSevenZipName(item.url.isNotEmpty ? item.url : item.spec) && !_hasSevenZip());
 
   /// An update (G40): the newer spec of the installed client.
   final ClientOffer? update;
@@ -195,7 +205,7 @@ class InstallPlan extends ChangeNotifier {
     ticked.clear();
     final x = extras;
     for (var i = 0; i < x.length; i++) {
-      if (x[i].isDefault && !x[i].manual && !x[i].noBox) {
+      if (x[i].isDefault && !isItemManual(x[i]) && !x[i].noBox) {
         ticked.add(i);
       }
     }
@@ -227,7 +237,7 @@ class InstallPlan extends ChangeNotifier {
 
   void tick(int extra, bool on) {
     final x = extras;
-    if (extra < 0 || extra >= x.length || x[extra].manual || x[extra].noBox || failed.containsKey(x[extra].spec)) {
+    if (extra < 0 || extra >= x.length || isItemManual(x[extra]) || x[extra].noBox || failed.containsKey(x[extra].spec)) {
       return;
     }
     on ? ticked.add(extra) : ticked.remove(extra);
@@ -239,7 +249,10 @@ class InstallPlan extends ChangeNotifier {
     if (m.steamApp > 0) {
       return 'Installs through Steam';
     }
-    if (m.client != null && m.client!.manual) {
+    if (m.client != null && isItemManual(m.client!)) {
+      if (!m.client!.manual) {
+        return 'Needs 7-Zip to unpack (.7z). Install 7-Zip or download from the release page.';
+      }
       return m.info.isNotEmpty ? m.info : 'Manual client download from GitHub releases';
     }
     final f = failed[m.source];
@@ -270,14 +283,17 @@ String displayReleaseLink(String url) => url.startsWith('https://') ? url.substr
         page: m.client?.page ?? (m.steamApp > 0 ? m.storePage : null),
         spec: m.source,
       );
-      final isManualClient = m.client != null && m.client!.manual;
+      final isManualClient = m.client != null && isItemManual(m.client!);
+      final isRollingClient = m.client != null && m.client!.rolling;
       final clientSize = m.steamApp > 0
           ? 'Steam'
           : isManualClient
               ? 'manual'
               : (a != null
                   ? formatSize(a.size)
-                  : (i == client || _inFlight.contains(m.source) ? '...' : ''));
+                  : (i == client || _inFlight.contains(m.source)
+                      ? '...'
+                      : (isRollingClient ? 'rolling' : '')));
       out.add(InstallRow('client', m.name, index: i, checked: i == client, size: clientSize, page: page));
       // the chosen client says its release, its about line, and its clickable source link
       if (i == client) {
@@ -302,8 +318,8 @@ String displayReleaseLink(String url) => url.startsWith('https://') ? url.substr
         group = groupOf(e);
         out.add(InstallRow('heading', headingText(group, style, group: true)));
       }
-      if (e.manual) {
-        out.add(InstallRow('web', e.name, index: i, size: 'web page', page: e.page));
+      if (isItemManual(e)) {
+        out.add(InstallRow('web', e.name, index: i, size: 'web page', page: resolveReleasePageUrl(page: e.page, spec: e.spec)));
         continue;
       }
       final a = assets[e.spec];
@@ -330,9 +346,9 @@ String displayReleaseLink(String url) => url.startsWith('https://') ? url.substr
 
   /// What is downloaded: the client and the ticked extras.
   List<ClientItem> get chosen => [
-    if (manifest.client != null && !manifest.client!.manual) manifest.client!,
+    if (manifest.client != null && !isItemManual(manifest.client!)) manifest.client!,
     for (final (i, e) in extras.indexed)
-      if (ticked.contains(i) && !e.manual && !failed.containsKey(e.spec)) e,
+      if (ticked.contains(i) && !isItemManual(e) && !failed.containsKey(e.spec)) e,
   ];
 
   /// "Download: SIZE" once every chosen size is known (G29 facts, sizes from the core).
@@ -380,13 +396,15 @@ String displayReleaseLink(String url) => url.startsWith('https://') ? url.substr
     _diskOf = diskOf;
     _isCached = isCached;
     final wanted = <(String, ClientItem?)>[
-      if (manifest.steamApp == 0 && manifest.source.isNotEmpty) (manifest.source, manifest.client),
+      if (manifest.steamApp == 0 && manifest.source.isNotEmpty && (manifest.client == null || !isItemManual(manifest.client!)))
+        (manifest.source, manifest.client),
       for (final e in manifest.extras)
-        if (!e.manual) (e.spec, e),
+        if (!isItemManual(e)) (e.spec, e),
       for (final m in clients)
         if (!identical(m, manifest) &&
             m.steamApp == 0 &&
             m.source.isNotEmpty &&
+            (m.client == null || !isItemManual(m.client!)) &&
             (isDirectPinnedSpec(m.source) || (isCached?.call(m.source) ?? false)))
           (m.source, m.client),
     ];
@@ -887,7 +905,6 @@ Future<LibraryEntry?> _install(
       return null;
     }
   }
-  final downloadScale = shouldCopyData ? 0.85 : 1.0;
   final spec = plan.update?.spec ?? m.source;
   job.host = spec.isNotEmpty ? specHost(spec) : (httpsHost(m.client?.page ?? '') ?? 'github.com');
   job.hostUrl = resolveReleasePageUrl(page: m.client?.page, spec: spec, host: job.host) ?? '';
@@ -895,10 +912,11 @@ Future<LibraryEntry?> _install(
     job.hostLabel = 'DOWNLOAD FROM';
   }
   final items = [for (final e in plan.chosen) e.required && plan.update != null ? _withSpec(e, spec) : e];
-  if (items.isEmpty) {
+  if (items.isEmpty && !shouldCopyData) {
     job.finish(problem: 'Select at least one component to install.');
     return null;
   }
+  final downloadScale = items.isEmpty ? 0.0 : (shouldCopyData ? 0.85 : 1.0);
   var committed = false;
   StagedFiles? staged;
   var hadFiles = false;
@@ -948,9 +966,15 @@ Future<LibraryEntry?> _install(
           );
         }
         final a = resolved.asset;
-        // unsupported archives (7z, rar, tar.zst) are refused before download
-        if (!it.copy && it.keepAs.isEmpty && !unpackable(a.name)) {
-          throw DownloadRefused('${a.name}: this archive format cannot be unpacked. Nothing was downloaded.');
+        // unsupported archives (rar, tar.zst, or .7z without system tool) are refused before download
+        if (!it.copy && it.keepAs.isEmpty) {
+          if (isSevenZipName(a.name)) {
+            if (findSevenZipTool() == null) {
+              throw DownloadRefused('${a.name}: 7-Zip is required to unpack .7z archives. Download from the release page instead.');
+            }
+          } else if (!unpackable(a.name)) {
+            throw DownloadRefused('${a.name}: this archive format cannot be unpacked. Nothing was downloaded.');
+          }
         }
         assets[it] = a;
         if (resolved.usedFallback) {
@@ -1041,8 +1065,14 @@ Future<LibraryEntry?> _install(
           if (job.cancelled) {
             throw const DownloadRefused('Cancelled.', kind: DownloadFailureKind.cancelled);
           }
-          if (!it.copy && it.keepAs.isEmpty && !unpackable(fbAsset.name)) {
-            throw DownloadRefused('${fbAsset.name}: this archive format cannot be unpacked. Nothing was downloaded.');
+          if (!it.copy && it.keepAs.isEmpty) {
+            if (isSevenZipName(fbAsset.name)) {
+              if (findSevenZipTool() == null) {
+                throw DownloadRefused('${fbAsset.name}: 7-Zip is required to unpack .7z archives. Download from the release page instead.');
+              }
+            } else if (!unpackable(fbAsset.name)) {
+              throw DownloadRefused('${fbAsset.name}: this archive format cannot be unpacked. Nothing was downloaded.');
+            }
           }
           itemUsedFallback.add(it);
           a = fbAsset;
@@ -1157,6 +1187,23 @@ Future<LibraryEntry?> _install(
               src.close();
             }
           }
+          job.say('${it.name} ($n files, ${formatSize(a.size)})');
+        } else if (isSevenZipName(a.name)) {
+          final tool = findSevenZipTool();
+          if (tool == null) {
+            throw DownloadRefused('${a.name}: 7-Zip is required to unpack .7z archives. Download from the release page instead.');
+          }
+          await _unpacking(env, job, it, progressFrac);
+          final n = await extractSevenZip(
+            tool: tool,
+            archivePath: file,
+            item: it,
+            staged: staged,
+            fs: fs,
+            allowPrograms: it.required,
+            allowLibraries: it.allowLibraries,
+            isCancelled: () => job.cancelled,
+          );
           job.say('${it.name} ($n files, ${formatSize(a.size)})');
         } else {
           await _unpacking(env, job, it, progressFrac);
@@ -1562,10 +1609,484 @@ Future<void> _unpacking(InstallEnv env, JobState job, ClientItem it, double f) a
 /// True when [path] is an executable, DLL, or script that should receive Windows Mark-of-the-Web.
 bool _needsMotw(String path) => blockedExtensions.contains(pext(path));
 
-/// An archive the install unpacks: zip, tar, tar.gz, tar.bz2, tar.xz (08 G33b, G33c); 7z, rar, and zstd are not read.
-bool unpackable(String name) {
+/// System extractor type for .7z archives.
+enum SevenZipToolKind { sevenZip, bsdtar }
+
+/// Resolved system executable capable of inspecting and extracting .7z archives.
+class SevenZipTool {
+  const SevenZipTool(this.kind, this.executable);
+  final SevenZipToolKind kind;
+  final String executable;
+}
+
+/// Optional test hook overriding system .7z tool discovery.
+@visibleForTesting
+SevenZipTool? Function()? debugFindSevenZipTool;
+
+bool _sevenZipChecked = false;
+SevenZipTool? _cachedSevenZipTool;
+
+/// Resets the cached result of [findSevenZipTool] (for tests).
+@visibleForTesting
+void resetSevenZipToolCache() {
+  _sevenZipChecked = false;
+  _cachedSevenZipTool = null;
+}
+
+/// True when [nameOrUrl] ends with `.7z` (ignoring URL query parameters).
+bool isSevenZipName(String nameOrUrl) {
+  final u = Uri.tryParse(nameOrUrl);
+  final path = (u != null && u.path.isNotEmpty ? u.path : nameOrUrl).toLowerCase();
+  return path.endsWith('.7z');
+}
+
+/// True when a `tar --version` string reports libarchive 3.6 or newer.
+bool parseLibarchiveSupportsSevenZip(String versionOutput) {
+  final m = RegExp(r'libarchive\s+(\d+)\.(\d+)', caseSensitive: false).firstMatch(versionOutput);
+  if (m == null) {
+    return false;
+  }
+  final major = int.tryParse(m.group(1)!) ?? 0;
+  final minor = int.tryParse(m.group(2)!) ?? 0;
+  return major > 3 || (major == 3 && minor >= 6);
+}
+
+/// Extracts `Path64` (preferred) or `Path` from Windows `reg query` stdout.
+String? parseRegQueryPathValue(String stdout) {
+  String? path64;
+  String? path32;
+  for (final raw in const LineSplitter().convert(stdout)) {
+    final m = RegExp(r'^\s*(Path64|Path)\s+REG_(?:EXPAND_)?SZ\s+(.+?)\s*$', caseSensitive: false).firstMatch(raw);
+    if (m == null) {
+      continue;
+    }
+    final key = m.group(1)!.toLowerCase();
+    final val = m.group(2)!.trim();
+    if (val.isEmpty) {
+      continue;
+    }
+    if (key == 'path64') {
+      path64 ??= val;
+    } else {
+      path32 ??= val;
+    }
+  }
+  return path64 ?? path32;
+}
+
+String? _findOnPath(List<String> names, {required bool windows}) {
+  final rawPath = Platform.environment['PATH'] ?? Platform.environment['Path'] ?? '';
+  if (rawPath.isEmpty) {
+    return null;
+  }
+  final sep = windows ? ';' : ':';
+  final dirs = rawPath.split(sep).map((d) => d.trim().replaceAll('"', '')).where((d) => d.isNotEmpty);
+  for (final name in names) {
+    for (final dir in dirs) {
+      final candidate = pjoin(dir, name);
+      try {
+        if (File(candidate).existsSync()) {
+          return candidate;
+        }
+      } on Object {
+        // ignore unreadable PATH entry
+      }
+    }
+  }
+  return null;
+}
+
+String? _findWindowsRegistrySevenZip() {
+  for (final regKey in const <String>[r'HKLM\SOFTWARE\7-Zip', r'HKCU\SOFTWARE\7-Zip']) {
+    try {
+      final res = Process.runSync('reg', <String>['query', regKey]);
+      if (res.exitCode != 0) {
+        continue;
+      }
+      final dir = parseRegQueryPathValue('${res.stdout}');
+      if (dir == null || dir.isEmpty) {
+        continue;
+      }
+      final exe = pjoin(dir, '7z.exe');
+      if (File(exe).existsSync()) {
+        return exe;
+      }
+    } on Object {
+      // ignore missing reg or inaccessible key
+    }
+  }
+  return null;
+}
+
+/// Finds a system `.7z` extractor:
+/// - Windows: 7-Zip (registry, Program Files, PATH), then System32 `tar.exe` with libarchive >= 3.6.
+/// - Linux: `7zz`, `7z`, `7za`, then `bsdtar` on PATH.
+SevenZipTool? findSevenZipTool() {
+  final override = debugFindSevenZipTool;
+  if (override != null) {
+    return override();
+  }
+  if (CheckRun.current.on) {
+    return null;
+  }
+  if (_sevenZipChecked) {
+    return _cachedSevenZipTool;
+  }
+  _sevenZipChecked = true;
+  if (Platform.isWindows) {
+    final regExe = _findWindowsRegistrySevenZip();
+    if (regExe != null) {
+      return _cachedSevenZipTool = SevenZipTool(SevenZipToolKind.sevenZip, regExe);
+    }
+    for (final fixed in const <String>[r'C:\Program Files\7-Zip\7z.exe', r'C:\Program Files (x86)\7-Zip\7z.exe']) {
+      if (File(fixed).existsSync()) {
+        return _cachedSevenZipTool = SevenZipTool(SevenZipToolKind.sevenZip, fixed);
+      }
+    }
+    final onPath = _findOnPath(const <String>['7z.exe', '7zz.exe', '7za.exe'], windows: true);
+    if (onPath != null) {
+      return _cachedSevenZipTool = SevenZipTool(SevenZipToolKind.sevenZip, onPath);
+    }
+    final sysRoot = Platform.environment['SystemRoot'] ?? r'C:\Windows';
+    final tarExe = pjoin(pjoin(sysRoot, 'System32'), 'tar.exe');
+    if (File(tarExe).existsSync()) {
+      try {
+        final res = Process.runSync(tarExe, const <String>['--version']);
+        if (res.exitCode == 0 && parseLibarchiveSupportsSevenZip('${res.stdout}\n${res.stderr}')) {
+          return _cachedSevenZipTool = SevenZipTool(SevenZipToolKind.bsdtar, tarExe);
+        }
+      } on Object {
+        // ignore tar probe failure
+      }
+    }
+    return _cachedSevenZipTool = null;
+  }
+  final sevenOnPath = _findOnPath(const <String>['7zz', '7z', '7za'], windows: false);
+  if (sevenOnPath != null) {
+    return _cachedSevenZipTool = SevenZipTool(SevenZipToolKind.sevenZip, sevenOnPath);
+  }
+  final bsdtar = _findOnPath(const <String>['bsdtar'], windows: false);
+  if (bsdtar != null) {
+    return _cachedSevenZipTool = SevenZipTool(SevenZipToolKind.bsdtar, bsdtar);
+  }
+  return _cachedSevenZipTool = null;
+}
+
+/// Validates a raw archive entry path before extraction: rejects traversal, rooted paths, drive letters, and control chars.
+void validateRawArchiveEntryPath(String rawPath) {
+  if (rawPath.isEmpty || rawPath.codeUnits.any((c) => c < 0x20 || c == 0x7F)) {
+    throw DownloadRefused('Path not safe: $rawPath');
+  }
+  if (rawPath.startsWith('/') || rawPath.startsWith(r'\') || rawPath.contains(':')) {
+    throw DownloadRefused('Path not safe: $rawPath');
+  }
+  final norm = rawPath.replaceAll(r'\', '/');
+  for (final seg in norm.split('/')) {
+    if (seg == '..') {
+      throw DownloadRefused('Path not safe: $rawPath');
+    }
+  }
+}
+
+/// Validates `7z l -slt -ba` output before extraction, checking path traversal, symlinks, encryption, and safety caps.
+int validateSevenZipSltListing(
+  String output,
+  ClientItem item, {
+  bool allowPrograms = false,
+  bool allowLibraries = false,
+  int existingFiles = 0,
+  int existingBytes = 0,
+}) {
+  var entries = existingFiles;
+  var totalBytes = existingBytes;
+  var fileCount = 0;
+  final current = <String, String>{};
+
+  void flush() {
+    if (current.isEmpty) {
+      return;
+    }
+    final rawPath = current['Path'] ?? '';
+    if (rawPath.isEmpty) {
+      current.clear();
+      return;
+    }
+    validateRawArchiveEntryPath(rawPath);
+    if ((current['Encrypted'] ?? '').trim() == '+') {
+      throw DownloadRefused('${item.name}: encrypted .7z archives are not supported.');
+    }
+    final sym = (current['Symbolic Link'] ?? '').trim();
+    final hard = (current['Hard Link'] ?? '').trim();
+    final attrs = (current['Attributes'] ?? '').trim();
+    final isUnixLink = attrs.split(' ').any((tok) => tok.startsWith('l'));
+    final isWinReparse = attrs.split(' ').first.contains('L');
+    if (sym.isNotEmpty || hard.isNotEmpty || isUnixLink || isWinReparse) {
+      throw DownloadRefused('Path not safe: $rawPath');
+    }
+    final isDir = (current['Folder'] ?? '').trim() == '+' ||
+        attrs.split(' ').first.contains('D') ||
+        rawPath.endsWith('/') ||
+        rawPath.endsWith(r'\');
+    if (!isDir) {
+      final sizeStr = (current['Size'] ?? '').trim();
+      final size = sizeStr.isEmpty ? 0 : int.tryParse(sizeStr);
+      if (size == null || size < 0) {
+        throw DownloadRefused('${item.name}: unreadable .7z entry size for $rawPath.');
+      }
+      if (size > maxZipEntryBytes) {
+        throw DownloadRefused('${item.name}: an entry is bigger than allowed.');
+      }
+      entries++;
+      totalBytes += size;
+      if (entries > maxUnpackedFiles) {
+        throw const DownloadRefused('Too many files.');
+      }
+      if (totalBytes > maxUnpackedBytes) {
+        throw const DownloadRefused('The packages are bigger than allowed.');
+      }
+      final rel = placeEntry(item, rawPath, allowPrograms: allowPrograms, allowLibraries: allowLibraries || item.allowLibraries);
+      if (rel != null && !safeRelative(rel)) {
+        throw DownloadRefused('Path not safe: $rawPath');
+      }
+      fileCount++;
+    }
+    current.clear();
+  }
+
+  for (final line in const LineSplitter().convert(output)) {
+    if (line.trim().isEmpty) {
+      flush();
+      continue;
+    }
+    final eq = line.indexOf(' = ');
+    if (eq <= 0) {
+      continue;
+    }
+    final key = line.substring(0, eq).trim();
+    final val = line.substring(eq + 3);
+    if (key == 'Path' && current.containsKey('Path')) {
+      flush();
+    }
+    current[key] = val;
+  }
+  flush();
+  return fileCount;
+}
+
+/// Validates `bsdtar -tvf` and `-tf` outputs before extraction, checking path traversal, symlinks, and safety caps.
+int validateBsdtarListing(
+  String tvfOutput,
+  String tfOutput,
+  ClientItem item, {
+  bool allowPrograms = false,
+  bool allowLibraries = false,
+  int existingFiles = 0,
+  int existingBytes = 0,
+}) {
+  var entries = existingFiles;
+  var totalBytes = existingBytes;
+  var fileCount = 0;
+
+  for (final rawLine in const LineSplitter().convert(tvfOutput)) {
+    final line = rawLine.trimRight();
+    if (line.isEmpty) {
+      continue;
+    }
+    final typeChar = line[0];
+    if (typeChar != '-' && typeChar != 'd') {
+      throw DownloadRefused('Path not safe: $line');
+    }
+    final parts = line.split(RegExp(r'\s+'));
+    if (parts.length < 5) {
+      throw DownloadRefused('${item.name}: unreadable .7z listing line.');
+    }
+    if (typeChar == '-') {
+      final size = int.tryParse(parts[4]);
+      if (size == null || size < 0) {
+        throw DownloadRefused('${item.name}: unreadable .7z entry size.');
+      }
+      if (size > maxZipEntryBytes) {
+        throw DownloadRefused('${item.name}: an entry is bigger than allowed.');
+      }
+      entries++;
+      totalBytes += size;
+      if (entries > maxUnpackedFiles) {
+        throw const DownloadRefused('Too many files.');
+      }
+      if (totalBytes > maxUnpackedBytes) {
+        throw const DownloadRefused('The packages are bigger than allowed.');
+      }
+      fileCount++;
+    }
+  }
+
+  for (final rawPath in const LineSplitter().convert(tfOutput)) {
+    final path = rawPath.trimRight();
+    if (path.isEmpty) {
+      continue;
+    }
+    validateRawArchiveEntryPath(path);
+    if (!path.endsWith('/') && !path.endsWith(r'\')) {
+      final rel = placeEntry(item, path, allowPrograms: allowPrograms, allowLibraries: allowLibraries || item.allowLibraries);
+      if (rel != null && !safeRelative(rel)) {
+        throw DownloadRefused('Path not safe: $path');
+      }
+    }
+  }
+  return fileCount;
+}
+
+/// Inspects and unpacks a `.7z` archive into [staged] using [tool], enforcing all path, symlink, and size caps.
+Future<int> extractSevenZip({
+  required SevenZipTool tool,
+  required String archivePath,
+  required ClientItem item,
+  required StagedFiles staged,
+  required LibFs fs,
+  bool allowPrograms = false,
+  bool allowLibraries = false,
+  bool Function()? isCancelled,
+}) async {
+  if (isCancelled?.call() ?? false) {
+    throw const DownloadRefused('Cancelled.', kind: DownloadFailureKind.cancelled);
+  }
+  if (CheckRun.current.on) {
+    throw const DownloadRefused(checkRunNote);
+  }
+  if (tool.kind == SevenZipToolKind.sevenZip) {
+    final listRes = await Process.run(tool.executable, <String>['l', '-slt', '-ba', '--', archivePath]);
+    if (isCancelled?.call() ?? false) {
+      throw const DownloadRefused('Cancelled.', kind: DownloadFailureKind.cancelled);
+    }
+    if (listRes.exitCode != 0) {
+      throw DownloadRefused('${item.name}: could not inspect .7z archive.');
+    }
+    validateSevenZipSltListing(
+      '${listRes.stdout}',
+      item,
+      allowPrograms: allowPrograms,
+      allowLibraries: allowLibraries,
+      existingFiles: staged.entryCount,
+      existingBytes: staged.bytes,
+    );
+  } else {
+    final tvfRes = await Process.run(tool.executable, <String>['-tvf', archivePath]);
+    if (isCancelled?.call() ?? false) {
+      throw const DownloadRefused('Cancelled.', kind: DownloadFailureKind.cancelled);
+    }
+    if (tvfRes.exitCode != 0) {
+      final err = '${tvfRes.stderr}'.toLowerCase();
+      if (err.contains('lzma') || err.contains('unsupported')) {
+        throw DownloadRefused('${item.name}: system tar cannot unpack this .7z codec. Install 7-Zip or download manually.');
+      }
+      throw DownloadRefused('${item.name}: could not inspect .7z archive.');
+    }
+    final tfRes = await Process.run(tool.executable, <String>['-tf', archivePath]);
+    if (tfRes.exitCode != 0) {
+      throw DownloadRefused('${item.name}: could not inspect .7z archive.');
+    }
+    validateBsdtarListing(
+      '${tvfRes.stdout}',
+      '${tfRes.stdout}',
+      item,
+      allowPrograms: allowPrograms,
+      allowLibraries: allowLibraries,
+      existingFiles: staged.entryCount,
+      existingBytes: staged.bytes,
+    );
+  }
+
+  final extractDir = '${staged.stage}.7z';
+  final extractDirectory = Directory(extractDir);
+  if (extractDirectory.existsSync()) {
+    extractDirectory.deleteSync(recursive: true);
+  }
+  extractDirectory.createSync(recursive: true);
+  try {
+    final ProcessResult extractRes;
+    if (tool.kind == SevenZipToolKind.sevenZip) {
+      extractRes = await Process.run(tool.executable, <String>['x', '-y', '-bd', '-o$extractDir', '--', archivePath]);
+    } else {
+      extractRes = await Process.run(tool.executable, <String>['-xf', archivePath, '-C', extractDir]);
+    }
+    if (isCancelled?.call() ?? false) {
+      throw const DownloadRefused('Cancelled.', kind: DownloadFailureKind.cancelled);
+    }
+    if (extractRes.exitCode != 0) {
+      final err = '${extractRes.stderr}'.toLowerCase();
+      if (tool.kind == SevenZipToolKind.bsdtar && (err.contains('lzma') || err.contains('unsupported'))) {
+        throw DownloadRefused('${item.name}: system tar cannot unpack this .7z codec. Install 7-Zip or download manually.');
+      }
+      throw DownloadRefused('${item.name}: could not unpack .7z archive.');
+    }
+
+    final baseNorm = pnorm(extractDir);
+    final basePrefix = baseNorm.endsWith('/') ? baseNorm : '$baseNorm/';
+    final libs = allowLibraries || item.allowLibraries;
+    var count = 0;
+    for (final entity in extractDirectory.listSync(recursive: true, followLinks: false)) {
+      if (isCancelled?.call() ?? false) {
+        throw const DownloadRefused('Cancelled.', kind: DownloadFailureKind.cancelled);
+      }
+      final kind = FileSystemEntity.typeSync(entity.path, followLinks: false);
+      if (kind == FileSystemEntityType.link) {
+        throw DownloadRefused('Path not safe: ${pname(entity.path)}');
+      }
+      if (kind != FileSystemEntityType.file) {
+        continue;
+      }
+      final normPath = pnorm(entity.path);
+      if (!normPath.startsWith(basePrefix)) {
+        throw DownloadRefused('Path not safe: ${entity.path}');
+      }
+      final rawRel = normPath.substring(basePrefix.length);
+      validateRawArchiveEntryPath(rawRel);
+      final rel = placeEntry(item, rawRel, allowPrograms: allowPrograms, allowLibraries: libs);
+      if (rel == null) {
+        continue;
+      }
+      if (!safeRelative(rel)) {
+        throw DownloadRefused('Path not safe: $rawRel');
+      }
+      final src = fs.openRead(entity.path);
+      if (src == null) {
+        throw DownloadRefused('${item.name}: could not read unpacked file $rawRel.');
+      }
+      try {
+        staged.addFileFrom(rel, src, allowPrograms: allowPrograms, allowLibraries: libs);
+      } finally {
+        src.close();
+      }
+      if (!Platform.isWindows && allowPrograms) {
+        try {
+          if (FileStat.statSync(entity.path).mode & 0x49 != 0) {
+            staged.executables.add(rel);
+          }
+        } on Object {
+          // ignore stat errors
+        }
+      }
+      count++;
+    }
+    return count;
+  } finally {
+    try {
+      if (extractDirectory.existsSync()) {
+        extractDirectory.deleteSync(recursive: true);
+      }
+    } on Object {
+      // best-effort temp cleanup
+    }
+  }
+}
+
+/// An archive the install unpacks: zip, tar, tar.gz, tar.bz2, tar.xz, and 7z (via system 7-Zip/bsdtar).
+bool unpackable(String name, {bool allowSevenZip = true}) {
   final n = name.toLowerCase();
-  return !(n.endsWith('.7z') || n.endsWith('.tar.zst') || n.endsWith('.rar'));
+  if (n.endsWith('.7z')) {
+    return allowSevenZip;
+  }
+  return !(n.endsWith('.tar.zst') || n.endsWith('.rar'));
 }
 
 /// 'tar', 'gz', 'bz2', or 'xz' for a tar archive by its name, else null (a zip).
@@ -1611,6 +2132,7 @@ ClientItem _withSpec(ClientItem e, String spec) => ClientItem(
   strip: e.strip,
   into: e.into,
   ghSha: e.ghSha,
+  rolling: e.rolling,
   inner: e.inner,
   allowLibraries: e.allowLibraries,
 );

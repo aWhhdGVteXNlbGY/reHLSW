@@ -109,7 +109,7 @@ void main() {
     expect(bandGraphSlots(360), 118);
     final pings = <int>[for (var i = 0; i < 200; i++) i < 50 ? 500 : 40];
     expect(visiblePings(pings, 316).length, bandGraphSlots(316));
-    expect(pingLine(visiblePings(pings, 316)), '40, Ø 40.0');
+    expect(pingLine(visiblePings(pings, 316)), '40, \u00D8 40.0');
   });
 
   testWidgets('graph left aligned under the name, capped at 360 when the info column is wider', (t) async {
@@ -186,7 +186,7 @@ void main() {
     expect(find.byType(ColumnGrip), findsNWidgets(2));
   });
 
-  testWidgets('no cvars: one centred dim line and 0 cvars header count (06 S9)', (t) async {
+  testWidgets('no cvars: one centred dim line and 0 header count (06 S9)', (t) async {
     final net = q3Net()..noRules = true;
     final m = model(net: net);
     m.chooseGame(q3);
@@ -201,7 +201,8 @@ void main() {
     expect(t.widget<PText>(hint).data, 'This server sends no cvars.');
     final table = t.getRect(key('table:cvars'));
     expect((t.getCenter(hint).dx - table.center.dx).abs(), lessThan(2));
-    expect(find.text('0 cvars'), findsOneWidget);
+    expect(find.descendant(of: find.byType(DetailsBand), matching: find.text('0')), findsWidgets);
+    expect(find.text('0 cvars'), findsNothing);
   });
 
   testWidgets('info column: right-click preserves selection and copies exact text while app is resumed', (t) async {

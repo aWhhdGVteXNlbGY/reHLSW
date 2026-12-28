@@ -9,7 +9,10 @@ import '../common/bound_log.dart';
 import '../common/ip.dart' show isOwnNetwork, parseIPv6;
 import '../common/json_bounded.dart';
 import '../common/text.dart';
+import '../query/arma3.dart' show dayzQueueFromKeywords;
+import '../query/desc_mode.dart';
 import '../query/doom_wads.dart';
+import '../query/goldsrc.dart' show rustCountsFromKeywords;
 import '../query/hll.dart';
 import '../query/l4d2.dart';
 import '../query/record.dart';
@@ -260,17 +263,43 @@ ServerRecord? steamRow(GameDef d, Object? e, String goldVersion) {
   final map = _s(e, 'map', 60);
   final folder = _s(e, 'gamedir', 40);
   final gametype = _s(e, 'gametype', 256);
+  var players = _n(e, 'players');
+  var max = _n(e, 'max_players');
+  var bots = _n(e, 'bots');
+  var queue = (d.key == 'dayz' || app == 221100) && gametype.isNotEmpty ? dayzQueueFromKeywords(gametype) : 0;
+  var region = '';
+  if ((d.key == 'rust' || app == 252490) && gametype.isNotEmpty) {
+    final rc = rustCountsFromKeywords(gametype, players: players, max: max);
+    players = rc.players;
+    max = rc.max;
+    queue = rc.queue;
+    region = rc.region;
+  }
+  if (d.key == 'killingfloor2' || app == 232090) {
+    if (bots > players) players = bots;
+    bots = 0;
+  }
   var mode = isL4d2Server(game: d.key, folder: folder, appId: app) && gametype.isNotEmpty
       ? l4d2ModeFromKeywords(gametype)
       : '';
-  if (mode.isEmpty && map.isNotEmpty && isHllServer(d.key, gamedir: folder, appId: app)) {
-    mode = hllModeFromMap(map);
+  if (mode.isEmpty) {
+    if (d.key == 'killingfloor2' || app == 232090) {
+      mode = kf2ModeFromKeywords(gametype);
+    } else if (d.key == 'spaceengineers' || app == 244850) {
+      mode = spaceEngineersModeFromKeywords(gametype);
+    } else if (d.key == 'left4dead' || app == 500) {
+      mode = l4d1ModeFromKeywords(gametype);
+    } else if (d.key == 'dinodday' || app == 70000) {
+      mode = dinoDDayMode(d, '', gametype);
+    } else if (map.isNotEmpty && isHllServer(d.key, gamedir: folder, appId: app)) {
+      mode = hllModeFromMap(map);
+    }
   }
   return ServerRecord(
     name: e['name'] is String ? TextSafe.cleanName(e['name'] as String, 100) : '',
     game: d.name,
-    players: _n(e, 'players'),
-    max: _n(e, 'max_players'),
+    players: players,
+    max: max,
     map: map,
     pingMs: 0,
     host: a.$1,
@@ -278,8 +307,10 @@ ServerRecord? steamRow(GameDef d, Object? e, String goldVersion) {
     folder: folder,
     proto: gold ? 48 : 0,
     mode: mode,
+    region: region,
+    queue: queue,
     queryPort: a.$2 != port ? a.$2 : 0,
-    bots: _n(e, 'bots'),
+    bots: bots,
     version: gold ? '$ver (P48)' : ver,
     appId: app,
   );

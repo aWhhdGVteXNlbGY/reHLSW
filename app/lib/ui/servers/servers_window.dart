@@ -3,7 +3,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/gestures.dart' show kDoubleTapTimeout;
-import 'package:flutter/scheduler.dart' show SchedulerPhase;
+import 'package:flutter/scheduler.dart' show SchedulerBinding, SchedulerPhase;
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:rehlsw_core/rehlsw_core.dart'
@@ -131,7 +131,11 @@ class _ServersWindowState extends State<ServersWindow> with WidgetsBindingObserv
   /// The Games dialogs of the game menu (install, update, runtimes).
   late final GamesFlows? _flows = widget.library == null ? null : GamesFlows(widget.library!, widget.model.settings, save: widget.model.settingsChanged);
   late final ServerListController _list = ServerListController(widget.model, widget.ui);
-  late final DetailsController _details = DetailsController(widget.model, paused: (r) => _join.quiet(r) || _m.isTrafficPaused);
+  bool _startupDefer = false;
+  late final DetailsController _details = DetailsController(
+    widget.model,
+    paused: (r) => _startupDefer || _join.quiet(r) || _m.isTrafficPaused,
+  );
   late final JoinController _join = JoinController(
     model: widget.model,
     ui: AppJoinUi(
@@ -370,11 +374,18 @@ class _ServersWindowState extends State<ServersWindow> with WidgetsBindingObserv
       );
     }
     _m.startAutoRefresh();
-    // check runs (--show, --shot) never search the LAN by themselves
-    if (widget.show.isEmpty && !widget.designSample) {
-      _m.openSavedTab();
+    final deferStartupNet = widget.show.isEmpty && !widget.designSample;
+    final startTab = _m.tab;
+    final startGame = _m.game;
+    if (deferStartupNet) {
+      _startupDefer = true;
+      if (startTab == ServersTab.lists || startTab == ServersTab.history) {
+        _m.openSavedTab();
+      }
+      unawaited(_finishStartupDefer(startTab: startTab, startGame: startGame));
     }
     _m.addListener(_follow);
+    _m.rowsTick.addListener(_followRows);
     RconController.setTrafficPaused(_m.isTrafficPaused);
     _ui.addListener(_followUi);
     // 05 L29b: what shows the library (sidebar, picker, Game boxes, row icons) follows it at once
@@ -399,9 +410,14 @@ class _ServersWindowState extends State<ServersWindow> with WidgetsBindingObserv
       ..chooseExe = _join.chooseExe
       ..removeEntry = _join.removeEntry;
     _join.onRetryDetail = (r, res) {
-      _details.took(r, res);
+      DetailsController.deliverExternal(_m, r, res);
       _m.updateLiveMeta(r, res);
     };
+    _join.onAutoRetryStart = (r) {
+      WindowViews.instance.notifyRetryChanged();
+      unawaited(_openInfo(r));
+    };
+    _join.onRetryChanged = WindowViews.instance.notifyRetryChanged;
     _join.onGameLaunched = () {
       if (_ui.settings.getBool('app.closeOnLaunch', false)) {
         // 13 S41a: every window goes; closing for a game keeps the remembered windows (S41)
@@ -433,8 +449,11 @@ class _ServersWindowState extends State<ServersWindow> with WidgetsBindingObserv
     // Server info windows (06 S0) connect through this window's join flow
     WindowViews.instance
       ..connect = (r) {
+        final fullAuto = r.row.full && _join.autoRetry;
         _connect(r);
-        unawaited(NativeWindow.instance.activate());
+        if (!fullAuto && _join.retrying?.key != r.key) {
+          unawaited(NativeWindow.instance.activate());
+        }
       }
       ..connectOther = (r) {
         unawaited(_join.otherClient(r));
@@ -445,6 +464,7 @@ class _ServersWindowState extends State<ServersWindow> with WidgetsBindingObserv
       ..quiet = ((r) => _join.quiet(r) || _m.isTrafficPaused)
       ..autoRetry = (() => _join.autoRetry)
       ..setAutoRetry = _setAutoRetry
+      ..isRetrying = ((r) => _join.retrying?.key == r.key)
       ..openGames = (() => unawaited(_openGames()))
       ..openSettings = (() => unawaited(_openSettings()))
       ..trayNotice = (() => showTrayNotice(context))
@@ -464,6 +484,29 @@ class _ServersWindowState extends State<ServersWindow> with WidgetsBindingObserv
     }
   }
 
+  Future<void> _finishStartupDefer({required ServersTab startTab, required String startGame}) async {
+    await SchedulerBinding.instance.endOfFrame;
+    if (!mounted) {
+      return;
+    }
+    final pending = _m.pendingCacheLoad;
+    if (pending != null) {
+      await pending;
+      if (!mounted) {
+        return;
+      }
+    }
+    _startupDefer = false;
+    _details.follow(_detailsShown);
+    if (widget.show.isEmpty &&
+        !widget.designSample &&
+        (startTab == ServersTab.internet || startTab == ServersTab.lan) &&
+        _m.tab == startTab &&
+        _m.game == startGame) {
+      _m.openSavedTab();
+    }
+  }
+
   ServersTab? _lastTab;
   ListRow? _lastSelectedRow;
 
@@ -479,6 +522,31 @@ class _ServersWindowState extends State<ServersWindow> with WidgetsBindingObserv
 
   /// A tab change restores that tab's scroll position; the details follow the selection.
   plat.UpdateInfo? _offered;
+
+  bool _keepBoundDuringScan(ListRow? current) =>
+      current != null &&
+      _m.scanning &&
+      _m.tab == ServersTab.internet &&
+      _m.isSelected(current) &&
+      current.rec.game == ServersModel.realOf(_m.game).$1;
+
+  void _followRows() {
+    if (!mounted) {
+      return;
+    }
+    final sel = _m.selected;
+    if (sel != null) {
+      if (_detailsShown && !identical(sel, _details.row)) {
+        _details.follow(true);
+      }
+      if (!identical(sel, _rcon.row)) {
+        _rcon.follow(sel);
+      }
+      _lastSelectedRow = sel;
+    } else if (!_m.scanning && _detailsShown && _details.row != null) {
+      _details.follow(true);
+    }
+  }
 
   void _follow() {
     RconController.setTrafficPaused(_m.isTrafficPaused);
@@ -498,9 +566,11 @@ class _ServersWindowState extends State<ServersWindow> with WidgetsBindingObserv
       _lastTab = _m.tab;
       _list.firstRow = _m.scroll[_m.tab] ?? 0;
     }
-    _details.follow(_detailsShown);
-    // Keep an active Rcon session alive while Refresh all purges and refills the Internet list.
     final sel = _m.selected;
+    if (!_detailsShown || sel != null || !_keepBoundDuringScan(_details.row)) {
+      _details.follow(_detailsShown);
+    }
+    // Keep an active Rcon session alive while Refresh all purges and refills the Internet list.
     if (!identical(sel, _lastSelectedRow)) {
       _lastSelectedRow = sel;
       _maybeRefreshOnSelect(sel);
@@ -618,6 +688,7 @@ class _ServersWindowState extends State<ServersWindow> with WidgetsBindingObserv
       ..quiet = null
       ..autoRetry = null
       ..setAutoRetry = null
+      ..isRetrying = null
       ..openGames = null
       ..openSettings = null
       ..trayNotice = null;
@@ -650,6 +721,7 @@ class _ServersWindowState extends State<ServersWindow> with WidgetsBindingObserv
         RconController.setTrafficPaused(_m.isTrafficPaused);
       case AppLifecycleState.inactive:
         _m.setAppLifecycle(hidden: false, inactive: true, stateName: state.name);
+        RconController.setTrafficPaused(_m.isTrafficPaused);
       case AppLifecycleState.resumed:
         if (_m.minimizedNoTraffic) {
           _m.setMinimizedNoTraffic(false);
@@ -746,6 +818,7 @@ class _ServersWindowState extends State<ServersWindow> with WidgetsBindingObserv
     _rcon.dispose();
     _filterNameFocus.dispose();
     _m.removeListener(_follow);
+    _m.rowsTick.removeListener(_followRows);
     _ui.removeListener(_followUi);
     widget.library?.changed.removeListener(_m.touched);
     _m.stopAutoRefresh();
@@ -1114,12 +1187,12 @@ class _ServersWindowState extends State<ServersWindow> with WidgetsBindingObserv
   VoidCallback? _closeSettingsHere;
   VoidCallback? _closeGamesHere;
 
-  /// 13 S53g: Games and Settings of the reHLSW nav bar and the classic icon bar: a click opens the window, a click while
-  /// it is open closes it (its own window, or the panel over this one where there is no runner).
+  /// 13 S53g: Games and Settings of the reHLSW nav bar and the classic icon bar: in multi-window mode bring an already
+  /// open window to the front with one click; in overlay mode (Web / tests) toggle it closed.
   Future<void> _toggleWindow(String kind) async {
     final v = WindowViews.instance.viewOf(kind);
     if (NativeWindow.multiWindow && v != null) {
-      await NativeWindow.view(v).close();
+      await (kind == 'games' ? _openGames() : _openSettings());
       return;
     }
     final here = kind == 'games' ? _closeGamesHere : _closeSettingsHere;
@@ -1219,8 +1292,12 @@ class _ServersWindowState extends State<ServersWindow> with WidgetsBindingObserv
                   paused: (row) => _join.quiet(row) || _m.isTrafficPaused,
                   autoRetry: () => _join.autoRetry,
                   setAutoRetry: hostHasGames ? _setAutoRetry : null,
+                  isRetrying: (row) => _join.retrying?.key == row.key,
                   onConnect: (x) {
-                    close();
+                    final fullAuto = x.row.full && _join.autoRetry;
+                    if (!fullAuto && _join.retrying?.key != x.key) {
+                      close();
+                    }
                     _connect(x);
                   },
                   onConnectOther: (x) {
@@ -1463,14 +1540,20 @@ class _ServersWindowState extends State<ServersWindow> with WidgetsBindingObserv
     minWidth: _ui.oneWindow ? 140 : 190,
   );
 
+  void _stopRetry() {
+    _join.stopRetry();
+    WindowViews.instance.notifyRetryChanged();
+  }
+
   void _setAutoRetry(bool v) => setState(() {
     _join.autoRetry = v;
     if (!v) {
       _join.stopRetry();
     }
+    WindowViews.instance.notifyRetryChanged();
   });
 
-  /// L29: " free" for a game with a free client that is not installed.
+  /// Games with a free client that is not installed (not dimmed in sidebar).
   Set<String> _free() {
     final l = widget.library;
     if (l == null) {
@@ -2580,7 +2663,7 @@ class _ServersWindowState extends State<ServersWindow> with WidgetsBindingObserv
                         }
                       },
                 retryingOf: () => _join.retrying?.address ?? '',
-                onCancelRetry: _join.stopRetry,
+                onCancelRetry: _stopRetry,
                 onFakes: () => showFakeReport(context, _m),
                 onIgnored: () => unawaited(showIgnoredServers(context, _m)),
                 onGameMenu: (at) {
@@ -2634,7 +2717,7 @@ class _ServersWindowState extends State<ServersWindow> with WidgetsBindingObserv
               onAbout: () => unawaited(showCredits(context)),
               filterNameFocus: _filterNameFocus,
               retryingOf: () => _join.retrying?.address ?? '',
-              onCancelRetry: _join.stopRetry,
+              onCancelRetry: _stopRetry,
               onConnect: _connect,
               onQuickRefresh: quick,
               onRefreshAll: all,
@@ -2757,8 +2840,8 @@ class _ServersWindowState extends State<ServersWindow> with WidgetsBindingObserv
                                       onSources: () => showSources(context, _m),
                                       rconOn: _ui.rcon,
                                       onRcon: () => _setRcon(!_ui.rcon),
-                                      retrying: _join.retrying?.address ?? '',
-                                      onCancelRetry: _join.stopRetry,
+                                      retryingOf: () => _join.retrying?.address ?? '',
+                                      onCancelRetry: _stopRetry,
                                     ),
                                   ),
                                 ],
@@ -2786,7 +2869,8 @@ class _ServersWindowState extends State<ServersWindow> with WidgetsBindingObserv
                           listenable: Listenable.merge(<Listenable>[_m.rowsTick, _m.progressTick]),
                           builder: (context, _) {
                             final g = _m.tab == ServersTab.internet ? _m.internetList : null;
-                            if (g == null || !g.scanning || g.listed <= 0) {
+                            final total = g?.scanTotal ?? 0;
+                            if (g == null || !g.scanning || total <= 0) {
                               return const SizedBox.shrink();
                             }
                             return IgnorePointer(
@@ -2795,7 +2879,7 @@ class _ServersWindowState extends State<ServersWindow> with WidgetsBindingObserv
                                 color: c.track,
                                 child: FractionallySizedBox(
                                   alignment: Alignment.centerLeft,
-                                  widthFactor: (g.answered / g.listed).clamp(0.0, 1.0),
+                                  widthFactor: (g.answered / total).clamp(0.0, 1.0),
                                   child: ColoredBox(color: c.indicator),
                                 ),
                               ),
@@ -2841,7 +2925,7 @@ class _ServersWindowState extends State<ServersWindow> with WidgetsBindingObserv
                     unawaited(_toggleWindow('settings'));
                   }
                 },
-                serversSub: '${_m.view.length} listed',
+                serversSub: '${grouped(_m.view.length)} listed',
                 playing: _m.playing,
                 traffic: _traffic,
                 gamesSub: widget.hasGames ? (widget.designSample ? '1 update' : _updatesLine()) : 'Desktop',
@@ -2951,7 +3035,13 @@ class _ServersWindowState extends State<ServersWindow> with WidgetsBindingObserv
         if (opener)
           ListenableBuilder(
             listenable: _m,
-            builder: (context, _) => BandOpener('Filters', key: const ValueKey<String>('filters:opener'), marked: _m.filtersNarrowing, onOpen: () => _setFilters(true)),
+            builder: (context, _) => BandOpener(
+              'Filters',
+              key: const ValueKey<String>('filters:opener'),
+              marked: _m.filtersNarrowing,
+              suffix: _m.activeFilterSuffix,
+              onOpen: () => _setFilters(true),
+            ),
           ),
     ];
     if (scroll) {
@@ -3009,9 +3099,12 @@ class _SidebarHostState extends State<_SidebarHost> {
 
   void _appendSubSig(StringBuffer sb, ServersModel m, String parent) {
     final open = m.isOpen(parent);
-    sb.write(open ? '+' : '-');
+    final children = m.childrenOf(parent);
+    sb
+      ..write(open ? '+' : '-')
+      ..write(children.length);
     if (!open) return;
-    for (final child in m.childrenOf(parent)) {
+    for (final child in children) {
       sb
         ..write(',')
         ..write(child)
@@ -3092,11 +3185,13 @@ class _SidebarHostState extends State<_SidebarHost> {
       if (_lastScanTick != null && now - _lastScanTick! < _scanThrottle) {
         return;
       }
-      _lastScanTick = now;
     } else {
       _lastScanTick = null;
     }
     final next = _computeSig();
+    if (m.scanning) {
+      _lastScanTick = m.mono();
+    }
     if (next != _sig) {
       _sig = next;
       setState(() {});

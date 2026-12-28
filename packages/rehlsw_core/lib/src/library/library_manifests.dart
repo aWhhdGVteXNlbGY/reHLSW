@@ -117,7 +117,21 @@ String? specPage(String spec) {
 
 final RegExp _datedTagRx = RegExp(r'-\d{4}-\d{2}(?:-\d{2})?$');
 
-/// A tag that moves (continuous, nightly, latest, latest-build): refused for static manifests.
+/// Explicit rolling GitHub release tags supported with API SHA-256 digest verification.
+const Set<String> rollingReleaseTags = {'latest', 'latest-build', 'nightly', 'continuous'};
+
+/// True when [tag] is an explicitly allowed rolling GitHub release tag.
+bool isAllowedRollingTag(String tag) => rollingReleaseTags.contains(tag.toLowerCase());
+
+/// True when [spec] names a rolling GitHub release asset (`github:owner/repo/file@rollingTag` without static sha256 or wildcards).
+bool isRollingGithubSpec(String spec) {
+  final m = fetchSpecRx.firstMatch(spec);
+  if (m == null) return false;
+  final name = m.group(3)!, tag = m.group(4) ?? '', sha = m.group(5) ?? '';
+  return tag.isNotEmpty && !name.contains('*') && sha.isEmpty && isAllowedRollingTag(tag);
+}
+
+/// A tag that moves (continuous, nightly, latest, latest-build): refused for static pinned items.
 bool rollingTag(String tag) =>
     !_datedTagRx.hasMatch(tag) &&
     RegExp(r'^(continuous|nightly|latest|devbuild|dev|snapshot)(?:$|[_\-\.])', caseSensitive: false).hasMatch(tag);
@@ -156,6 +170,7 @@ class ClientItem {
     this.strip = 0,
     this.into = '',
     this.ghSha = false,
+    this.rolling = false,
     this.inner = '',
     this.allowLibraries = false,
   });
@@ -163,7 +178,7 @@ class ClientItem {
 
   /// A zip inside this archive that is unpacked in its place (G33e): Unvanquished keeps its engine as windows-amd64.zip.
   final String inner;
-  final bool required, isDefault, flatten, copy, manual, installer, noBox, ghSha, fallbackGhSha, allowLibraries;
+  final bool required, isDefault, flatten, copy, manual, installer, noBox, ghSha, rolling, fallbackGhSha, allowLibraries;
   final List<String> only;
   final String? page, eula;
   final int strip;
@@ -240,7 +255,7 @@ String _keepAs(String s) => RegExp(r'^[A-Za-z0-9._\-]{1,60}$').hasMatch(s) ? s :
 bool _unsupportedArchiveUrl(String url) {
   final u = Uri.tryParse(url);
   final path = (u?.path ?? url).toLowerCase();
-  return path.endsWith('.7z') || path.endsWith('.rar') || path.endsWith('.tar.zst');
+  return path.endsWith('.rar') || path.endsWith('.tar.zst');
 }
 
 String _osText(YMap root, String key, String os) {
@@ -278,7 +293,7 @@ const Set<String> ownForbidden = {
   'eula', 'eula-linux', 'eula-name', 'eula-name-linux', 'eula-start', 'eula-start-linux', 'eula-end', 'eula-end-linux',
   'preset', 'preset-file', 'preset-file-linux',
   'preset-fallback-file', 'preset-fallback-unless', 'preset-prefix', 'options', 'launch', 'iwads', 'steam', 'official', 'connect', 'copy',
-  'copy-linux', 'as', 'as-linux', 'libs', 'libs-linux', 'steam-app', 'steam-depots', 'steam-depots-linux', 'size-mb', 'size-mb-linux', 'verify-file',
+  'copy-linux', 'as', 'as-linux', 'libs', 'libs-linux', 'rolling', 'rolling-linux', 'steam-app', 'steam-depots', 'steam-depots-linux', 'size-mb', 'size-mb-linux', 'verify-file',
 };
 
 void _ownCheck(YNode n, int depth) {
@@ -484,22 +499,43 @@ ClientManifest _one(YMap root, String os, bool own) {
       if (_latestUrlRx.hasMatch(url)) {
         throw const ManifestError('Unpinned /releases/latest/download/ urls are not allowed. Pin a release tag and SHA-256.');
       }
+      final isRolling = _yes(o('rolling'));
       final pinnedMatch = _pinnedUrlRx.firstMatch(url);
-      if (pinnedMatch != null && rollingTag(pinnedMatch.group(3)!)) {
-        throw ManifestError('Rolling release tag "${pinnedMatch.group(3)!}" is not allowed. Pin an immutable tag and SHA-256.');
-      }
       final sha = o('sha256').toLowerCase();
-      if (sha == 'github') {
-        throw const ManifestError('sha256: github is not allowed. Provide a literal 64-hex SHA-256.');
+      if (isRolling) {
+        if (own) {
+          throw const ManifestError('"rolling" is not allowed in an own client file.');
+        }
+        if (pinnedMatch == null) {
+          throw ManifestError('rolling: yes requires a GitHub /releases/download/<tag>/<asset> url: $url');
+        }
+        final tag = pinnedMatch.group(3)!;
+        final assetName = pinnedMatch.group(4)!;
+        if (!isAllowedRollingTag(tag)) {
+          throw ManifestError('rolling: yes requires an allowed rolling tag (latest, latest-build, nightly, continuous), got "$tag".');
+        }
+        if (assetName.contains('*')) {
+          throw ManifestError('rolling: yes requires an exact asset filename: $assetName');
+        }
+        if (sha.isNotEmpty) {
+          throw const ManifestError('rolling: yes cannot be combined with a static sha256.');
+        }
+      } else {
+        if (pinnedMatch != null && rollingTag(pinnedMatch.group(3)!)) {
+          throw ManifestError('Rolling release tag "${pinnedMatch.group(3)!}" requires rolling: yes without static sha256.');
+        }
+        if (sha == 'github') {
+          throw const ManifestError('sha256: github is not allowed. Provide a literal 64-hex SHA-256.');
+        }
+        if (sha.isNotEmpty && !RegExp(r'^[0-9a-f]{64}$').hasMatch(sha)) throw const ManifestError('sha256 is not valid.');
       }
-      if (sha.isNotEmpty && !RegExp(r'^[0-9a-f]{64}$').hasMatch(sha)) throw const ManifestError('sha256 is not valid.');
       final md5 = o('md5').toLowerCase();
       if (md5.isNotEmpty && !RegExp(r'^[0-9a-f]{32}$').hasMatch(md5)) throw const ManifestError('md5 is not valid.');
       if (sha.isEmpty && md5.isNotEmpty) throw const ManifestError('MD5 alone is not accepted. Provide sha256.');
       final spec = fetchSpecFromUrl(url, sha256: sha, own: own);
       if (spec == null && own && httpsHost(url) != null) throw ManifestError('A download from ${httpsHost(url)} needs its SHA-256.');
       if (spec == null) throw ManifestError('The url is not a GitHub release download: $url');
-      if (sha.isEmpty) throw const ManifestError('Every download needs a literal 64-hex SHA-256.');
+      if (!isRolling && sha.isEmpty) throw const ManifestError('Every download needs a literal 64-hex SHA-256.');
 
       final hasOsFallback = sfx.isNotEmpty && _s(n, 'fallback-url$sfx').isNotEmpty;
       final String fallbackUrl;
@@ -575,6 +611,8 @@ ClientManifest _one(YMap root, String os, bool own) {
         eulaEnd: _clip(o('eula-end')),
         strip: (int.tryParse(o('strip')) ?? 0).clamp(0, 3),
         into: _intoOk(o('into')),
+        ghSha: isRolling,
+        rolling: isRolling,
         inner: _innerOk(o('inner')),
         allowLibraries: _yes(o('libs')),
       ));

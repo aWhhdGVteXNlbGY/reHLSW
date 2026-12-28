@@ -38,10 +38,11 @@ CLIENT
 
 ITEM
   name        shown name
-  url         https download from an immutable tagged GitHub release or an allowed direct host
-  url-linux   the Linux build of a program (with sha256-linux, copy-linux, as-linux, strip-linux, into-linux, only-linux, eula-linux, eula-name-linux ...).
+  url         https download from an immutable tagged GitHub release, a rolling GitHub release (with rolling: yes), or an allowed direct host
+  url-linux   the Linux build of a program (with sha256-linux, rolling-linux, copy-linux, as-linux, strip-linux, into-linux, only-linux, eula-linux, eula-name-linux ...).
               An item with only url is a Windows program or data for every system
-  sha256      literal 64-hex SHA-256 checksum, required for every download (rolling tags and /releases/latest/download/ are rejected)
+  sha256      literal 64-hex SHA-256 checksum, required for every static download (/releases/latest/download/ is rejected)
+  rolling     yes = rolling GitHub release tag (latest, latest-build, nightly, continuous) without static sha256, verified against the GitHub Releases API SHA-256 digest (shipped files only)
   fallback-url         optional backup https download used automatically if url is unavailable (HTTP 404/410/5xx, missing asset, or network/timeout error),
                        with the same HTTPS, host, archive format, and literal SHA-256 rules as url (never used on cancel, checksum mismatch, or disk error)
   fallback-sha256      literal 64-hex SHA-256 checksum for fallback-url (required when fallback-url is set)
@@ -64,5 +65,5 @@ ITEM
   into        folder of the install folder the files go into (ioquake3/)
   inner       a zip in the archive unpacked in its place, then dropped (inner-linux)
 
-Downloads come from pinned GitHub releases or the hosts the program allows. Supported archive formats: zip, tar,
-tar.gz, tar.bz2, and tar.xz only (.7z, .rar, and .tar.zst are not supported). Game installers are not executed.
+Downloads come from pinned or rolling GitHub releases (verified by SHA-256) or the hosts the program allows.
+Supported archive formats: zip, tar, tar.gz, tar.bz2, tar.xz, and 7z (via system 7-Zip or bsdtar). .rar and .tar.zst are not supported. Game installers are not executed.

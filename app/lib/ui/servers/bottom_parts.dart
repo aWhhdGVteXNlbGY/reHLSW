@@ -19,7 +19,7 @@ import 'bands.dart';
 import 'filter_typing.dart';
 import 'typeahead_dropdown.dart';
 
-/// A combo box that opens its choices below itself.
+/// A combo box that opens its choices below (or above when [above] is true) itself.
 class ChoiceBox extends StatefulWidget {
   const ChoiceBox({
     super.key,
@@ -35,6 +35,7 @@ class ChoiceBox extends StatefulWidget {
     this.rawOf,
     this.maxMenuHeight,
     this.enabled = true,
+    this.above = false,
   });
 
   /// Pixels a choice stands in from the others in the open list (null: none).
@@ -59,6 +60,7 @@ class ChoiceBox extends StatefulWidget {
   final double width;
   final String? gameIcon;
   final bool enabled;
+  final bool above;
 
   /// Check runs only (`--show=filter-menu`, `settings-skin-menu`): the first box with this choice opens by itself.
   static String sample = '';
@@ -91,7 +93,7 @@ class _ChoiceBoxState extends State<ChoiceBox> {
     if (r == null) {
       return;
     }
-    final at = r.localToGlobal(Offset(0, r.size.height + 2));
+    final at = widget.above ? r.localToGlobal(const Offset(0, -2)) : r.localToGlobal(Offset(0, r.size.height + 2));
     showMenuAt(
       context,
       at,
@@ -109,6 +111,7 @@ class _ChoiceBoxState extends State<ChoiceBox> {
             onTap: () => widget.onChanged(c),
           ),
       ],
+      above: widget.above,
       minWidth: widget.width,
       maxHeight: widget.maxMenuHeight,
       anchorRect: r.localToGlobal(Offset.zero) & r.size,
@@ -158,11 +161,12 @@ Widget gameMenuOn(ValueChanged<Offset>? menu, Widget child) => menu == null
 /// band's header (Modern) or the look's push button (a Windows theme), the same part for both bands; [marked] while
 /// the filters narrow the list (05 L2a).
 class BandOpener extends StatelessWidget {
-  const BandOpener(this.label, {super.key, this.marked = false, required this.onOpen});
+  const BandOpener(this.label, {super.key, this.marked = false, this.suffix, required this.onOpen});
 
   /// The band's name: `Preview` (06 S0b) or `Filters`.
   final String label;
   final bool marked;
+  final String? suffix;
   final VoidCallback onOpen;
 
   /// The row's height: the band's toggle with 4 px over and under it; a Windows theme's push button keeps the old 8 pt
@@ -179,7 +183,7 @@ class BandOpener extends StatelessWidget {
       color: c.list,
       padding: EdgeInsets.only(left: m.px(4), top: m.px(4)),
       alignment: Alignment.topLeft,
-      child: BandToggle(label, open: false, marked: marked, onTap: onOpen),
+      child: BandToggle(label, open: false, marked: marked, suffix: suffix, onTap: onOpen),
     );
   }
 }
@@ -289,7 +293,12 @@ class _FilterBandState extends State<FilterBand> {
           Positioned(
             left: m.px(4),
             top: m.px(6),
-            child: BandToggle('Filters', key: const ValueKey<String>('filters:toggle'), onTap: widget.onCollapse ?? () {}),
+            child: BandToggle(
+              'Filters',
+              key: const ValueKey<String>('filters:toggle'),
+              suffix: md.activeFilterSuffix,
+              onTap: widget.onCollapse ?? () {},
+            ),
           ),
           Positioned(
             left: m.px(8),
@@ -360,6 +369,7 @@ class _FilterBandState extends State<FilterBand> {
                           choices: [for (final l in latencyChoices) l.$1],
                           width: latW,
                           enabled: widget.queries && !md.isWardogsGame,
+                          above: true,
                           onChanged: md.isWardogsGame
                               ? (_) {}
                               : (v) => md.setFilters(latency: latencyChoices.firstWhere((x) => x.$1 == v).$2),
@@ -370,6 +380,7 @@ class _FilterBandState extends State<FilterBand> {
                         value: md.fVersion.isEmpty ? 'All' : md.fVersion,
                         choices: md.versions,
                         width: latW,
+                        above: true,
                         onChanged: (v) => md.setFilters(version: v == 'All' ? '' : v),
                       ),
                     ]),
@@ -393,6 +404,7 @@ class _FilterBandState extends State<FilterBand> {
                         value: md.fMode.isEmpty ? 'All' : md.fMode,
                         choices: md.modes,
                         width: modeW,
+                        above: true,
                         rawOf: md.isWardogsGame ? (c) => c != 'All' : null,
                         onChanged: (v) => md.setFilters(mode: v == 'All' ? '' : v),
                       ),
@@ -403,6 +415,7 @@ class _FilterBandState extends State<FilterBand> {
                           choices: byCountry ? md.geoCountries : md.geoRegions,
                           width: modeW,
                           maxMenuHeight: byCountry ? 320 : null,
+                          above: true,
                           rawOf: (md.isWardogsGame || byCountry) ? (c) => c != 'All' : null,
                           onChanged: byCountry
                               ? (v) => md.setFilters(geoCountry: v == 'All' ? '' : v)
@@ -738,11 +751,13 @@ class ButtonRow extends StatefulWidget {
     this.rconOn = false,
     this.onRcon,
     this.retrying = '',
+    this.retryingOf,
     this.onCancelRetry,
   });
 
-  /// Active Auto-retry server address ('' when not retrying) and Cancel callback.
+  /// Active Auto-retry server address ('' when not retrying), optional live getter, and Cancel callback.
   final String retrying;
+  final String Function()? retryingOf;
   final VoidCallback? onCancelRetry;
 
   final VoidCallback? onSources;
@@ -799,27 +814,29 @@ class _ButtonRowState extends State<ButtonRow> {
     _wakeForNotice();
     final st = t.secondary.copyWith(color: c.textMuted);
     final noteText = footerNote(md);
+    final retryingNow = widget.retryingOf?.call() ?? widget.retrying;
+    final retrySpans = retryingNow.isEmpty
+        ? const <InlineSpan>[]
+        : <InlineSpan>[
+            TextSpan(text: '${tr('Auto-retry')}: $retryingNow '),
+            WidgetSpan(
+              alignment: PlaceholderAlignment.baseline,
+              baseline: TextBaseline.alphabetic,
+              child: Interactive(
+                key: const ValueKey<String>('retry-cancel'),
+                cursor: SystemMouseCursors.click,
+                onTap: widget.onCancelRetry,
+                builder: (context, s) {
+                  final col = s == Pointer.rest ? c.textMuted : c.text;
+                  return Text(
+                    tr('Cancel'),
+                    style: st.copyWith(color: col, decoration: TextDecoration.underline, decorationColor: col),
+                  );
+                },
+              ),
+            ),
+          ];
     final spans = <InlineSpan>[
-      if (widget.retrying.isNotEmpty) ...<InlineSpan>[
-        TextSpan(text: '${tr('Auto-retry')}: ${widget.retrying} '),
-        WidgetSpan(
-          alignment: PlaceholderAlignment.baseline,
-          baseline: TextBaseline.alphabetic,
-          child: Interactive(
-            key: const ValueKey<String>('retry-cancel'),
-            cursor: SystemMouseCursors.click,
-            onTap: widget.onCancelRetry,
-            builder: (context, s) {
-              final col = s == Pointer.rest ? c.textMuted : c.text;
-              return Text(
-                tr('Cancel'),
-                style: st.copyWith(color: col, decoration: TextDecoration.underline, decorationColor: col),
-              );
-            },
-          ),
-        ),
-        const TextSpan(text: '   '),
-      ],
       for (final (text, link) in footerParts(md))
         if (link == null)
           TextSpan(text: text)
@@ -872,6 +889,7 @@ class _ButtonRowState extends State<ButtonRow> {
                           SkinButton(
                             key: const ValueKey<String>('button:filters'),
                             label: 'Change filters',
+                            suffix: md.activeFilterSuffix,
                             toggle: true,
                             on: widget.filtersOn,
                             onTap: widget.onFilters,
@@ -906,22 +924,42 @@ class _ButtonRowState extends State<ButtonRow> {
                     Expanded(
                       child: Padding(
                         padding: EdgeInsets.only(top: ((m.heightButton - st.fontSize! * st.height!) / 2).floorToDouble()),
-                        // a notice coming or going fades in 200 ms (L32)
-                        child: AnimatedSwitcher(
-                          duration: const Duration(milliseconds: 200),
-                          layoutBuilder: (current, previous) =>
-                              Stack(alignment: Alignment.topRight, children: <Widget>[...previous, ?current]),
-                          child: KeyedSubtree(
-                            key: ValueKey<String>('notice:$noteText'),
-                            child: Text.rich(
-                              TextSpan(style: st, children: spans),
-                              key: const ValueKey<String>('count-line'),
-                              maxLines: 1,
-                              softWrap: false,
-                              overflow: TextOverflow.ellipsis,
-                              textAlign: TextAlign.right,
+                        child: Row(
+                          mainAxisAlignment: MainAxisAlignment.end,
+                          children: <Widget>[
+                            if (retryingNow.isNotEmpty) ...<Widget>[
+                              Flexible(
+                                child: Text.rich(
+                                  TextSpan(style: st, children: retrySpans),
+                                  key: const ValueKey<String>('retry-status'),
+                                  maxLines: 1,
+                                  softWrap: false,
+                                  overflow: TextOverflow.ellipsis,
+                                  textAlign: TextAlign.right,
+                                ),
+                              ),
+                              SizedBox(width: m.px(10)),
+                            ],
+                            Flexible(
+                              // a notice coming or going fades in 200 ms (L32)
+                              child: AnimatedSwitcher(
+                                duration: const Duration(milliseconds: 200),
+                                layoutBuilder: (current, previous) =>
+                                    Stack(alignment: Alignment.topRight, children: <Widget>[...previous, ?current]),
+                                child: KeyedSubtree(
+                                  key: ValueKey<String>('notice:$noteText'),
+                                  child: Text.rich(
+                                    TextSpan(style: st, children: spans),
+                                    key: const ValueKey<String>('count-line'),
+                                    maxLines: 1,
+                                    softWrap: false,
+                                    overflow: TextOverflow.ellipsis,
+                                    textAlign: TextAlign.right,
+                                  ),
+                                ),
+                              ),
                             ),
-                          ),
+                          ],
                         ),
                       ),
                     ),
@@ -1136,6 +1174,7 @@ class _NavItem extends StatelessWidget {
             children: <Widget>[
               Positioned.fill(
                 left: m.px(8),
+                right: m.px(6),
                 child: Row(
                   children: <Widget>[
                     SkinIcon(icon, size: RehlswSize.sizeIconNav, color: fg),
@@ -1151,11 +1190,11 @@ class _NavItem extends StatelessWidget {
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: <Widget>[
                               // Keep 2 px bottom clearance above the selected indicator when a subtitle is shown.
-                              Label(label, style: t.body, color: fg),
+                              Label(label, style: t.body, color: fg, ellipsis: true),
                               if (sub != null)
                                 Transform.translate(
                                   offset: const Offset(0, -2),
-                                  child: Label(sub!, style: t.secondary, color: subFg),
+                                  child: Label(sub!, style: t.secondary, color: subFg, ellipsis: true),
                                 ),
                             ],
                           ),

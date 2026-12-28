@@ -607,30 +607,35 @@ void main() {
     m.dispose();
   });
 
-  testWidgets('05 L29b (J-75, 08 G6): the sidebar follows the library at once (a game removed in the Games window turns " free" again)', (t) async {
+  testWidgets('05 L29b (J-75, 08 G6): the sidebar follows the library at once without showing a "free" sub-label', (t) async {
     final s = await pumpShell(
       t,
       'reHLSW',
-      entries: <LibraryEntry>[entry('oa-1', 'openarena', 'OpenArena', exe: '/games/oa/openarena.exe', version: '0.8.8')],
-      before: (m) => m.settings.set('games.pinned', 'openarena,xonotic'),
+      entries: <LibraryEntry>[entry('q3-1', 'quake3', 'Quake 3 Arena', exe: '/games/q3/quake3.exe', version: '1.32')],
+      before: (m) => m.settings.set('games.pinned', 'quake3,xonotic'),
     );
-    putExe(s.w, '/games/oa/openarena.exe');
+    putExe(s.w, '/games/q3/quake3.exe');
     Finder free(String game) => find.descendant(of: key('game:$game'), matching: find.text('free'));
-    expect(free('OpenArena'), findsNothing);
-    expect(free('Xonotic'), findsOneWidget);
+    expect(free('Quake 3 Arena'), findsNothing);
+    expect(free('Xonotic'), findsNothing);
+    Color? labelColor(String game) =>
+        t.widget<Text>(find.descendant(of: key('game:$game'), matching: find.text(game))).style?.color;
+    final bright = labelColor('Xonotic');
+    expect(labelColor('Quake 3 Arena'), bright);
     await openGames(t, 'reHLSW');
-    await gameMenuTap(t, s.w.lib, 'OpenArena', 'Remove from library');
+    await gameMenuTap(t, s.w.lib, 'Quake 3 Arena', 'Remove from library');
     await t.tap(key('join-button:Remove'));
     await step(t);
     expect(s.w.lib.lib.entries, isEmpty);
     await t.pump(const Duration(seconds: 30));
-    expect(free('OpenArena'), findsOneWidget, reason: '30 s after Remove the sidebar still shows OpenArena as installed');
+    expect(labelColor('Quake 3 Arena'), isNot(bright), reason: 'removed paid game dims immediately in sidebar');
+    expect(free('Quake 3 Arena'), findsNothing);
     // a game that comes in (Find installed games, an install) is shown at library.changed alone
-    s.w.lib.lib.entries.add(entry('xo-1', 'xonotic', 'Xonotic', exe: '/games/xo/xonotic.exe'));
-    putExe(s.w, '/games/xo/xonotic.exe');
+    s.w.lib.lib.entries.add(entry('q3-2', 'quake3', 'Quake 3 Arena', exe: '/games/q3/quake3.exe'));
+    putExe(s.w, '/games/q3/quake3.exe');
     s.w.lib.touched();
     await t.pump();
-    expect(free('Xonotic'), findsNothing, reason: 'the sidebar still shows Xonotic as free after the library got it');
+    expect(labelColor('Quake 3 Arena'), bright, reason: 're-added game returns to bright text immediately');
     await endShell(t);
   });
 

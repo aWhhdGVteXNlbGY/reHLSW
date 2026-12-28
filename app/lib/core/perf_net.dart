@@ -22,6 +22,7 @@ class PerfNet implements ServerNet {
     RowSink? found,
     SourcesSink? sources,
     bool dropFakes = true,
+    bool Function(String host)? probeHost,
     bool Function()? cancelled,
   }) async {
     final rnd = Random(7);
@@ -189,6 +190,7 @@ class DemoNet extends PerfNet {
     RowSink? found,
     SourcesSink? sources,
     bool dropFakes = true,
+    bool Function(String host)? probeHost,
     bool Function()? cancelled,
   }) async {
     // the source list with its fields (as Steam rows), then the answers; the pass never ends (a scan in progress)

@@ -45,7 +45,7 @@ void main() {
     expect(find.descendant(of: key('game-picker'), matching: find.text(q3)), findsNothing);
   });
 
-  testWidgets('selecting a GoldSrc mod (Half-Life (Xash3D) + valve) keeps Choose game and never leaks control chars', (t) async {
+  testWidgets('selecting a GoldSrc mod (Half-Life (Xash3D) + cstrike) keeps Choose game, hides base folder, and never leaks control chars', (t) async {
     const xash = 'Half-Life (Xash3D)';
     const sep = ServersModel.modSep;
     final rows = <ServerRecord>[
@@ -64,20 +64,21 @@ void main() {
     t.view.physicalSize = const Size(1200, 744);
     await t.pump();
 
-    // Tap the game row so mods auto-expand, then select the valve mod row.
+    // Tap the game row so mods auto-expand; base folder (valve) stays hidden and real mod (cstrike) is selectable.
     await t.tap(key('game:$xash'));
     await t.pump();
-    final valve = key('game:$xash${sep}valve');
-    expect(valve, findsOneWidget);
-    await t.tap(valve);
+    expect(key('game:$xash${sep}valve'), findsNothing);
+    final cstrike = key('game:$xash${sep}cstrike');
+    expect(cstrike, findsOneWidget);
+    await t.tap(cstrike);
     await t.pump();
 
-    expect(m.game, '$xash${sep}valve');
+    expect(m.game, '$xash${sep}cstrike');
     expect(find.descendant(of: key('game-picker'), matching: find.text('Choose game')), findsOneWidget);
     for (final text in _textsUnder(t, key('game-picker'))) {
       expect(_controlChars.hasMatch(text), isFalse, reason: 'unexpected control char in picker: $text');
       expect(text, isNot(contains(xash)));
-      expect(text, isNot(contains('valve')));
+      expect(text, isNot(contains('cstrike')));
     }
 
     // Popup menu still opens, has no control chars, and switches games cleanly.

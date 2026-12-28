@@ -89,8 +89,11 @@ void main() {
       ];
       expect(lines.reduce((a, b) => a > b ? a : b), greaterThanOrEqualTo(box.width - 14), reason: '$table: underline to the edge');
     }
+    final cvarsBox = t.getRect(key('table:cvars'));
     final value = t.getRect(find.descendant(of: key('header:cvars'), matching: find.text('Value')));
-    expect(t.getRect(key('table:cvars')).right - value.left, greaterThan(300), reason: 'Value takes the room left');
+    final nameWidth = value.left - cvarsBox.left;
+    expect(nameWidth / cvarsBox.width, closeTo(0.62, 0.08), reason: 'Cvars Name gets ~60-65% of the table width');
+    expect(cvarsBox.right - value.left, greaterThan(160), reason: 'Value fills the remaining room to the well edge');
   });
 
   testWidgets('quick actions: Copy IP address copies the address, Favorite adds and removes, Join is there', (t) async {

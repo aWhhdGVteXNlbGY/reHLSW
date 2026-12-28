@@ -7,7 +7,7 @@ import '../catalog/game_def.dart';
 import '../common/bytes.dart';
 import '../common/text.dart';
 import 'family.dart';
-import 'gs1.dart' show gs1Mod, gs1Password;
+import 'gs1.dart' show Gamespy1Family, gs1Mod, gs1Password, gs1Status;
 import 'record.dart';
 
 final Uint8List gs3Probe = Uint8List.fromList([0xFE, 0xFD, 0x00, 0x00, 0x00, 0x00, 0x00, 0xFF, 0x00, 0x00, 0x00]);
@@ -127,6 +127,31 @@ bool _isSplit(Uint8List b) {
   return (rules, gs3NameTeams(players, names2));
 }
 
+/// Tracks GameSpy 3 split packets until every index `0..last` (marked by bit 0x80 on byte 14) has arrived,
+/// or exits immediately on a non-split 0x00 reply or 0x09 challenge.
+class _Gs3SplitTracker {
+  final Set<int> _seen = <int>{};
+  int? _lastIdx;
+
+  bool isDone(Uint8List b) {
+    if (b.length >= 6 && b[0] == 0x09) return true;
+    if (b.length <= 12 || b[0] != 0) return false;
+    if (!_isSplit(b)) return true;
+    final numByte = b[14];
+    final idx = numByte & 0x7F;
+    _seen.add(idx);
+    if ((numByte & 0x80) != 0) {
+      _lastIdx = idx;
+    }
+    final last = _lastIdx;
+    if (last == null) return false;
+    for (var i = 0; i <= last; i++) {
+      if (!_seen.contains(i)) return false;
+    }
+    return true;
+  }
+}
+
 /// Team numbers of [players] named by [teams] (`team_t`): number N names team N, or N - 1 when no player has 0
 /// (Battlefield counts from 1); a number without a name stays as sent (02 rule 52).
 List<PlayerInfo> gs3NameTeams(List<PlayerInfo> players, List<String> teams) {
@@ -136,7 +161,10 @@ List<PlayerInfo> gs3NameTeams(List<PlayerInfo> players, List<String> teams) {
     final n = tryInt(raw);
     if (n == null) return raw;
     final i = fromOne ? n - 1 : n;
-    return i >= 0 && i < teams.length && teams[i].trim().isNotEmpty ? TextSafe.clean(teams[i].trim(), 32) : raw;
+    if (i < 0 || i >= teams.length) return raw;
+    final t = TextSafe.clean(teams[i].trim(), 32);
+    if (t.isEmpty) return raw;
+    return t.toLowerCase() == 'pac' ? 'PAC' : t;
   }
   return [for (final p in players) PlayerInfo(p.name, p.score, p.ping, team: named(p.team), deaths: p.deaths)];
 }
@@ -145,7 +173,7 @@ class Gamespy3Family extends QueryFamily {
   @override
   String get name => 'gs3';
   @override
-  List<Uint8List> probes(GameDef d) => [gs3Probe];
+  List<Uint8List> probes(GameDef d) => d.key == 'swat4' ? [gs3Probe, gs1Status] : [gs3Probe];
   @override
   List<Uint8List> lastProbes(GameDef d) => [gs3Challenge];
 
@@ -183,14 +211,39 @@ class Gamespy3Family extends QueryFamily {
   @override
   Uint8List? challengeFor(Uint8List reply) => gs3ChallengeFollowup(reply);
 
+  static ServerRecord _cleanSwat4Record(ServerRecord r) => r.copyWith(
+        name: stripSwat4Tags(r.name),
+        map: stripSwat4Tags(r.map),
+      );
+
+  static void _cleanSwat4Result(LiveResult res) {
+    if (res.info != null) res.info = _cleanSwat4Record(res.info!);
+    if (res.players.isNotEmpty) {
+      res.players = [
+        for (final p in res.players)
+          PlayerInfo(stripSwat4Tags(p.name), p.score, p.ping, team: p.team, deaths: p.deaths),
+      ];
+    }
+  }
+
+  Future<void> _swat4Gs1Live(LiveContext c) async {
+    await Gamespy1Family().liveStatus(c);
+    if (c.isCancelled) return;
+    _cleanSwat4Result(c.res);
+  }
+
   @override
   ServerRecord? parse(GameDef d, Uint8List r, Endpoint from, int pingMs) {
+    if (d.key == 'swat4' && r.isNotEmpty && r[0] == 0x5C) {
+      final gs1Rec = Gamespy1Family().parse(d, r, from, pingMs);
+      return gs1Rec == null ? null : _cleanSwat4Record(gs1Rec);
+    }
     if (r.length < 12 || r[0] != 0x00) return null;
     final (kv, _, _) = _pairs(r);
     if (!kv.containsKey('hostname')) return null;
     var port = iOf(kv, 'hostport');
     if (port == 0) port = from.port;
-    return ServerRecord(
+    final rec = ServerRecord(
       name: sOf(kv, 'hostname'),
       game: d.name,
       players: iOf(kv, 'numplayers'),
@@ -200,21 +253,37 @@ class Gamespy3Family extends QueryFamily {
       host: from.host,
       port: port,
       password: gs1Password(sOf(kv, 'password')),
-      folder: gs1Mod(kv),
+      folder: gs1Mod(kv, gameKey: d.key),
       mode: _modeOf(d, kv),
       queryPort: from.port,
       version: sOf(kv, 'gamever'),
       gameKey: sOf(kv, 'gamename'),
       raw: kv,
     );
+    return d.key == 'swat4' ? _cleanSwat4Record(rec) : rec;
   }
 
   @override
   Future<void> live(LiveContext c) async {
     final res = c.res;
+    final isSwat4 = c.d.key == 'swat4';
+    if (isSwat4 && c.env.gate.isSwat4Gs1(c.ip, c.qport)) {
+      await _swat4Gs1Live(c);
+      if (c.isCancelled || res.info != null) return;
+      c.env.gate.clearSwat4Gs1(c.ip, c.qport);
+    }
     await c.udp.send(gs3Detail);
+    c.sw.restart();
     final fa = [0];
-    var pk = await collect(c.udp, 600, sw: c.sw, first: fa, cancel: c.cancel);
+    var pk = await collect(
+      c.udp,
+      600,
+      firstMs: isSwat4 ? 900 : 1800,
+      sw: c.sw,
+      first: fa,
+      cancel: c.cancel,
+      isLast: _Gs3SplitTracker().isDone,
+    );
     if (c.isCancelled) return;
     Uint8List? r0;
     Uint8List? chReply;
@@ -225,10 +294,18 @@ class Gamespy3Family extends QueryFamily {
       }
       if (b.length >= 6 && b[0] == 0x09) chReply ??= b;
     }
+    if (r0 == null && chReply == null && isSwat4) {
+      await _swat4Gs1Live(c);
+      if (!c.isCancelled && res.info != null) {
+        c.env.gate.markSwat4Gs1(c.ip, c.qport);
+        return;
+      }
+    }
     // Modern GameSpy 3/4 servers require a 0x09 challenge before answering with full info.
     if (r0 == null) {
       if (chReply == null) {
         await c.udp.send(gs3Challenge);
+        c.sw.restart();
         final cpk = await collect(
           c.udp,
           450,
@@ -247,10 +324,17 @@ class Gamespy3Family extends QueryFamily {
       }
       final req = chReply == null ? null : gs3ChallengeFollowup(chReply);
       if (req != null) {
-        c.sw.restart();
         fa[0] = 0;
         await c.udp.send(req);
-        pk = await collect(c.udp, 600, sw: c.sw, first: fa, cancel: c.cancel);
+        c.sw.restart();
+        pk = await collect(
+          c.udp,
+          600,
+          sw: c.sw,
+          first: fa,
+          cancel: c.cancel,
+          isLast: _Gs3SplitTracker().isDone,
+        );
         if (c.isCancelled) return;
         for (final b in pk) {
           if (b.length > 12 && b[0] == 0) {
@@ -262,21 +346,26 @@ class Gamespy3Family extends QueryFamily {
     }
     final ping = fa[0];
     if (r0 == null) return;
-    ServerRecord info(Map<String, String> kv) => ServerRecord(
-          name: sOf(kv, 'hostname'),
-          game: c.d.name,
-          players: iOf(kv, 'numplayers'),
-          max: iOf(kv, 'maxplayers'),
-          map: _mapOf(c.d, kv),
-          pingMs: ping,
-          host: c.host,
-          port: c.port,
-          password: gs1Password(sOf(kv, 'password')),
-          folder: gs1Mod(kv),
-          mode: _modeOf(c.d, kv),
-          queryPort: c.qport,
-          version: sOf(kv, 'gamever'),
-        );
+    if (isSwat4) c.env.gate.clearSwat4Gs1(c.ip, c.qport);
+    ServerRecord info(Map<String, String> kv) {
+      final rec = ServerRecord(
+        name: sOf(kv, 'hostname'),
+        game: c.d.name,
+        players: iOf(kv, 'numplayers'),
+        max: iOf(kv, 'maxplayers'),
+        map: _mapOf(c.d, kv),
+        pingMs: ping,
+        host: c.host,
+        port: c.port,
+        password: gs1Password(sOf(kv, 'password')),
+        folder: gs1Mod(kv, gameKey: c.d.key),
+        mode: _modeOf(c.d, kv),
+        queryPort: c.qport,
+        version: sOf(kv, 'gamever'),
+      );
+      return isSwat4 ? _cleanSwat4Record(rec) : rec;
+    }
+
     if (_isSplit(r0)) {
       final (rules, players) = _parseSplit(pk);
       final kv2 = ciMap<String>();
@@ -285,7 +374,9 @@ class Gamespy3Family extends QueryFamily {
         res.rules.add(r);
       }
       res.players.addAll(players);
+      res.playersReceived = true;
       if (sOf(kv2, 'hostname').isNotEmpty) res.info = info(kv2);
+      if (isSwat4) _cleanSwat4Result(res);
       return;
     }
     try {
@@ -310,6 +401,7 @@ class Gamespy3Family extends QueryFamily {
           final sc = vals['score_'] ?? vals['frags_'] ?? '0';
           res.players.add(PlayerInfo(nm, tryInt(sc) ?? 0, vals['ping_'] ?? '', team: vals['team_'] ?? '', deaths: tryInt(vals['deaths_'])));
         }
+        res.playersReceived = true;
         // the teams block after the players: count, field names, values (team_t names the teams)
         final teams = <String>[];
         if (rd.pos < r0.length) {
@@ -331,6 +423,7 @@ class Gamespy3Family extends QueryFamily {
         res.players = gs3NameTeams(res.players, teams);
       }
       if (sOf(kv, 'hostname').isNotEmpty) res.info = info(kv);
+      if (isSwat4) _cleanSwat4Result(res);
     } on PacketError {
       // a cut answer: what was read
     }

@@ -8,11 +8,11 @@
 
 ======================================================================
 
- Author    : triple (Berlin, Germany)
- GitHub    : https://github.com/triple030/reHLSW
- Web Lite  : https://lite.rehlsw.workers.dev
- Discord   : https://discord.gg/JsQGqjFXR
- License   : GNU AGPL v3.0 or later (see LICENSE.txt)
+ Author     : triple (Berlin, Germany)
+ GitHub     : https://github.com/triple030/reHLSW
+ reHLSW Web : https://lite.rehlsw.workers.dev
+ Discord    : https://discord.gg/JsQGqjFXR
+ License    : GNU AGPL v3.0 or later (see LICENSE.txt)
 
 ======================================================================
 

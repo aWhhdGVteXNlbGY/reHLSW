@@ -142,39 +142,32 @@ void main() {
     expect(qwRes.info?.max, 24);
   });
 
-  test('gs1 exits fast on \\final\\ without truncating multi-packet out-of-order info and players', () async {
+  test('gs1 exits fast on \\final\\ without truncating multi-packet out-of-order status response', () async {
     final r = Rig(replyDelayMs: 20);
     final d = r.game('Unreal Tournament');
     const ep = Endpoint('198.51.100.57', 7778);
 
-    // Out-of-order multi-packet responses: fragment 2 with \final\ arrives before fragment 1,
-    // and players arrive in 3 fragments out of order (3\final\, 1, 2).
-    r.fake.udpServer(ep.host, ep.port)
-      ..onPrefix(
-        _l1('\\basic\\\\info'),
-        [
-          _l1(r'\timelimit\20\fraglimit\30\queryid\1.2\final\'),
-          _l1(r'\hostname\Fast UT99\hostport\7777\mapname\DM-Deck16][\numplayers\3\maxplayers\16\gametype\DeathMatchPlus\gamever\469\queryid\1.1'),
-        ],
-      )
-      ..onPrefix(
-        _l1('\\players\\'),
-        [
-          _l1(r'\player_2\Cara\frags_2\5\ping_2\50\queryid\2.3\final\'),
-          _l1(r'\player_0\Alice\frags_0\12\ping_0\20\queryid\2.1'),
-          _l1(r'\player_1\Bob\frags_1\8\ping_1\35\queryid\2.2'),
-        ],
-      );
+    // Out-of-order multi-packet \status\ response: fragment 3 with \final\ arrives first, followed by 1 and 2.
+    r.fake.udpServer(ep.host, ep.port).on(
+      _l1(r'\status\'),
+      [
+        _l1(r'\player_2\Cara\frags_2\5\ping_2\ 50 \queryid\1.3\final\'),
+        _l1(r'\hostname\Fast UT99\hostport\7777\mapname\DM-Deck16][\numplayers\3\maxplayers\16\gametype\DeathMatchPlus\gamever\469\timelimit\20\fraglimit\30\queryid\1.1'),
+        _l1(r'\player_0\Alice\frags_0\12\ping_0\20\player_1\Bob\frags_1\8\ping_1\35\queryid\1.2'),
+      ],
+    );
 
     final t0 = r.clock.nowMs();
     final res = await r.clock.run(() => r.q.live(d, ep.host, 7777, queryPort: ep.port));
     final elapsed = r.clock.nowMs() - t0;
 
-    expect(elapsed, lessThan(120), reason: 'should exit as soon as both multi-packet \\final\\ answers complete');
+    expect(elapsed, lessThan(120), reason: 'should exit as soon as multi-packet \\final\\ status completes');
     expect(res.info?.name, 'Fast UT99');
     expect(res.rule('timelimit'), '20');
     expect(res.rule('fraglimit'), '30');
     expect(res.players.map((p) => p.name), ['Alice', 'Bob', 'Cara']);
+    expect(res.players.last.ping, '50');
+    expect(res.playersReceived, isTrue);
   });
 
   test('zandronum exits immediately on valid decoded reply', () async {

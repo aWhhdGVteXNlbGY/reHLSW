@@ -251,6 +251,20 @@ void main() {
       );
       expect(a2s, isNotNull);
       expect(a2s!.mode, 'Conquest');
+      expect(a2s.raw?['eac'], '1');
+      expect(a2s.raw?['vac'], isNull);
+
+      final cat = Rig.catalog;
+      final hllCatalogDef = cat.byKey('hellletloose')!;
+      final acLine = detailLines(cat, hllCatalogDef, LiveResult()..info = a2s).firstWhere((x) => x.$1 == 'Anticheat').$2;
+      expect(acLine, 'Easy Anti-Cheat');
+
+      final encoded = encodeFeedRow(a2s);
+      expect(encoded?['s'], 1);
+      final decoded = decodeFeedRow(hllCatalogDef, encoded);
+      expect(decoded?.raw?['eac'], '1');
+      expect(decoded?.raw?['vac'], isNull);
+      expect(hllModeFromMap('Foy_Warfare'), 'Warfare');
     });
   });
 
@@ -298,6 +312,21 @@ void main() {
 
       final byCompareRowsDesc = List<ServerRow>.of(rows)..sort((a, b) => compareRows(a, b, 'players', false, cat));
       expect(byCompareRowsDesc.map((r) => r.name).toList(), desc.map((r) => r.name).toList());
+
+      // Human-first order with bot-heavy rows agrees across all 4 sort paths.
+      final mixed = <ServerRow>[
+        ServerRow(name: 'AllBots', game: 'Hell Let Loose', players: '0 (40) / 100', latency: '10', bots: 40, botsByServer: true, no: 1),
+        ServerRow(name: 'MixedHigh', game: 'Hell Let Loose', players: '20 (30) / 100', latency: '60', bots: 10, botsByServer: true, no: 2),
+        ServerRow(name: 'MixedLow', game: 'Hell Let Loose', players: '20 (30) / 100', latency: '18', bots: 10, botsByServer: true, no: 3),
+        ServerRow(name: 'HumansOnly', game: 'Hell Let Loose', players: '20 / 100', latency: '12', no: 4),
+      ];
+      final mDesc = sortRows(mixed, 'players', false, cat);
+      expect(mDesc.map((r) => r.name).toList(), <String>['MixedLow', 'MixedHigh', 'HumansOnly', 'AllBots']);
+      final mAsc = sortRows(mixed, 'players', true, cat);
+      expect(mAsc.map((r) => r.name).toList(), <String>['AllBots', 'HumansOnly', 'MixedLow', 'MixedHigh']);
+      expect(reverseSortedByRows<ServerRow>(mDesc, (r) => r, 'players', cat).map((r) => r.no).toList(), mAsc.map((r) => r.no).toList());
+      expect((List<ServerRow>.of(mixed)..sort(rowComparator('players', false, cat))).map((r) => r.no).toList(), mDesc.map((r) => r.no).toList());
+      expect((List<ServerRow>.of(mixed)..sort((a, b) => compareRows(a, b, 'players', false, cat))).map((r) => r.no).toList(), mDesc.map((r) => r.no).toList());
     });
   });
 }

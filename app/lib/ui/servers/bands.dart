@@ -1,5 +1,6 @@
 import 'package:flutter/widgets.dart';
 
+import '../../core/lang.dart';
 import '../../theme/theme.dart';
 import '../widgets/controls.dart';
 import '../widgets/paint.dart';
@@ -51,7 +52,7 @@ class BandSplitter extends StatelessWidget {
 
 /// The band header toggle (Button/Subtle 20 high, chevron down, band name) at 4, 6: closes the band.
 class BandToggle extends StatelessWidget {
-  const BandToggle(this.label, {super.key, required this.onTap, this.open = true, this.marked = false});
+  const BandToggle(this.label, {super.key, required this.onTap, this.open = true, this.marked = false, this.suffix});
 
   final String label;
   final VoidCallback onTap;
@@ -62,11 +63,15 @@ class BandToggle extends StatelessWidget {
   /// 13 S100q, 05 L2a: the word in the accent colour (the filters narrow the list).
   final bool marked;
 
+  /// Optional untranslated suffix appended after the translated [label] (for example ` (EU)` or ` (2)`).
+  final String? suffix;
+
   @override
   Widget build(BuildContext context) {
     final c = RehlswTheme.of(context);
     final m = RehlswTheme.metricsOf(context);
     final t = RehlswTheme.textOf(context);
+    final hasSuffix = suffix != null && suffix!.isNotEmpty;
     return Interactive(
       onTap: onTap,
       builder: (context, s) {
@@ -87,7 +92,7 @@ class BandToggle extends StatelessWidget {
             children: <Widget>[
               SkinIcon(open ? RehlswIcon.chevronDown : RehlswIcon.chevronUp, color: fg),
               SizedBox(width: m.px(3)),
-              Label(label, style: t.body, color: fg),
+              Label(hasSuffix ? '${tr(label)}$suffix' : label, raw: hasSuffix, style: t.body, color: fg),
             ],
           ),
         );

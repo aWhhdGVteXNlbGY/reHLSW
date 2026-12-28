@@ -1,10 +1,13 @@
 // 05 L2, L32, 13 S34: the filter band, the button row and the navigation bar at widths where not everything fits.
+import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:rehlsw/core/lang.dart';
 import 'package:rehlsw/core/servers_model.dart';
 import 'package:rehlsw/core/traffic.dart';
 import 'package:rehlsw/ui/servers/bottom_parts.dart';
+import 'package:rehlsw/ui/servers/lists_parts.dart' show showNote;
+import 'package:rehlsw/ui/widgets/controls.dart' show ToggleSwitch;
 
 import 'model_test.dart' show q3Net;
 import 'skins_support.dart' show chooseTab, faces, pumpSkin, settle;
@@ -167,23 +170,111 @@ void main() {
     await t.pumpWidget(const SizedBox());
   });
 
-  testWidgets('button row: Auto-retry and its Cancel in the language of the program', (t) async {
+  testWidgets('button row: Auto-retry and its Cancel in the language of the program stay visible alongside notes', (t) async {
     Lang.use('German', const <String, String>{'Auto-retry': 'Erneut versuchen', 'Cancel': 'Abbrechen'});
     addTearDown(() => Lang.use('English', const <String, String>{}));
     t.view.physicalSize = const Size(2400, 600);
     t.view.devicePixelRatio = 1;
     addTearDown(t.view.reset);
+    final m = model(net: q3Net())..note = 'Copied 198.51.100.1:27960';
+    var retryAddr = '198.51.100.1:27960';
     await t.pumpWidget(
       RehlswHost(
         child: SizedBox(
           width: 2300,
-          child: ButtonRow(model: model(net: q3Net()), filtersOn: false, onFilters: () {}, retrying: '198.51.100.1:27960', onCancelRetry: () {}),
+          child: ButtonRow(
+            model: m,
+            filtersOn: false,
+            onFilters: () {},
+            retryingOf: () => retryAddr,
+            onCancelRetry: () => retryAddr = '',
+          ),
         ),
       ),
     );
-    final line = t.widget<Text>(key('count-line')).textSpan!.toPlainText();
-    expect(line, startsWith('Erneut versuchen: 198.51.100.1:27960 '));
+    final retryLine = t.widget<Text>(key('retry-status')).textSpan!.toPlainText();
+    expect(retryLine, startsWith('Erneut versuchen: 198.51.100.1:27960 '));
     expect(find.descendant(of: key('retry-cancel'), matching: find.text('Abbrechen')), findsOneWidget);
+    final countLine = t.widget<Text>(key('count-line')).textSpan!.toPlainText();
+    expect(countLine, contains('Copied 198.51.100.1:27960'));
     await t.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('filter band choice boxes open upward above the trigger (Nr. 69)', (t) async {
+    t.view.physicalSize = const Size(1200, 600);
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.reset);
+    final m = model(net: q3Net());
+    await t.pumpWidget(
+      RehlswHost(
+        child: Align(
+          alignment: Alignment.bottomCenter,
+          child: FilterBand(model: m, height: 110, mayStack: false),
+        ),
+      ),
+    );
+    await t.pump();
+    final box = t.widget<ChoiceBox>(key('filter:latency'));
+    expect(box.above, isTrue);
+    final trigger = t.getRect(key('filter:latency'));
+    await t.tap(key('filter:latency'));
+    await t.pumpAndSettle();
+    final menu = t.getRect(key('menu-panel'));
+    expect(menu.bottom, lessThanOrEqualTo(trigger.top + 1));
+    await t.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('showNote displays formatted text while Copy puts copyText on clipboard (Nr. 46)', (t) async {
+    String? copied;
+    t.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'Clipboard.setData') {
+        copied = (call.arguments as Map)['text'] as String?;
+      }
+      return null;
+    });
+    addTearDown(() => t.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, null));
+    await t.pumpWidget(
+      RehlswHost(
+        child: Center(
+          child: Builder(
+            builder: (ctx) => GestureDetector(
+              key: const ValueKey<String>('open-note'),
+              behavior: HitTestBehavior.opaque,
+              onTap: () => showNote(ctx, 'Hidden servers', '1.2.3.4:27015  |  10/16  |  Fake', copy: true, copyText: '1.2.3.4:27015\t10/16\tFake'),
+              child: const SizedBox(width: 80, height: 40),
+            ),
+          ),
+        ),
+      ),
+    );
+    await t.tap(key('open-note'));
+    await t.pumpAndSettle();
+    expect(find.text('1.2.3.4:27015  |  10/16  |  Fake'), findsOneWidget);
+    await t.tap(key('dialog-button:Copy'));
+    await t.pump();
+    expect(copied, '1.2.3.4:27015\t10/16\tFake');
+    await t.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('ToggleSwitch wraps long labels to 2 lines without overflow (Nr. 65)', (t) async {
+    await t.pumpWidget(
+      RehlswHost(
+        child: Center(
+          child: SizedBox(
+            width: 190,
+            child: ToggleSwitch(
+              value: true,
+              label: 'Alle Fenster schlie\u00dfen, wenn ein Spiel gestartet wird',
+              onChanged: (_) {},
+            ),
+          ),
+        ),
+      ),
+    );
+    await t.pump();
+    expect(t.takeException(), isNull);
+    final txt = t.widget<Text>(find.text('Alle Fenster schlie\u00dfen, wenn ein Spiel gestartet wird'));
+    expect(txt.maxLines, 2);
+    expect(txt.softWrap, isTrue);
   });
 }

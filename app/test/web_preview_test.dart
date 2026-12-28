@@ -56,6 +56,7 @@ class _NoFeedNet extends FakeNet {
     RowSink? found,
     SourcesSink? sources,
     bool dropFakes = true,
+    bool Function(String host)? probeHost,
     bool Function()? cancelled,
   }) async => InternetResult(const [], note: needsDesktopNote);
 }
@@ -202,7 +203,8 @@ void main() {
     await pumpBand(t, queries: true);
     expect(t.takeException(), isNull);
     expect((find.byType(BandGraph).evaluate().length, find.text('Ping:').evaluate().length, key('details:ping').evaluate().length), (1, 1, 1));
-    expect(find.text('0 cvars'), findsOneWidget);
+    expect(find.text('0'), findsWidgets);
+    expect(find.text('0 cvars'), findsNothing);
     expect(find.byType(DesktopQueryHint), findsNothing);
     expect(find.text(bandNoCvars), findsOneWidget);
     final desktopTop = t.getTopLeft(find.text('Map').first).dy;

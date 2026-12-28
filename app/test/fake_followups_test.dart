@@ -49,6 +49,7 @@ class ListNet extends CoreNet {
       ListSink? listed,
       RowSink? found,
       SourcesSink? sources,
+      bool Function(String host)? probeHost,
       bool Function()? cancelled}) async {
     listed?.call(pendingRows(d, eps));
     final rows = await probeList(queries, d, eps, progress: progress, found: found, cancelled: cancelled);

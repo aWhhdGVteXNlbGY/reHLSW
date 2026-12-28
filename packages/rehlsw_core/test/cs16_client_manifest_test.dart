@@ -77,35 +77,50 @@ void main() {
       }
     });
 
-    test('parses manual rolling GitHub links for Xash3D FWGS, CS16Client, and Steam Store without steam-app', () {
+    test('parses rolling GitHub releases for Xash3D FWGS and CS16Client plus Steam Store without steam-app', () {
       final win = parseManifests(text, 'counterstrike16.yml', 'windows').single;
       final lin = parseManifests(text, 'counterstrike16.yml', 'linux').single;
 
       expect(win.available, isFalse);
       expect(lin.available, isFalse);
-      expect(win.info, 'Manual download from GitHub releases (rolling build)');
-      expect(win.client!.manual, isTrue);
-      expect(win.client!.page, 'https://github.com/FWGS/xash3d-fwgs/releases');
-      expect(win.source, isEmpty);
+      expect(win.info, 'Rolling continuous build from GitHub releases');
+      expect(win.client!.manual, isFalse);
+      expect(win.client!.rolling, isTrue);
+      expect(win.client!.page, 'https://github.com/FWGS/xash3d-fwgs/releases/tag/continuous');
+      expect(win.source, 'github:FWGS/xash3d-fwgs/xash3d-fwgs-win32-amd64.7z@continuous');
+      expect(win.client!.strip, 0);
 
-      expect(lin.info, 'Manual download from GitHub releases (rolling build)');
-      expect(lin.client!.manual, isTrue);
-      expect(lin.client!.page, 'https://github.com/FWGS/xash3d-fwgs/releases');
-      expect(lin.source, isEmpty);
+      expect(lin.info, 'Rolling continuous build from GitHub releases');
+      expect(lin.client!.manual, isFalse);
+      expect(lin.client!.rolling, isTrue);
+      expect(lin.client!.page, 'https://github.com/FWGS/xash3d-fwgs/releases/tag/continuous');
+      expect(lin.source, 'github:FWGS/xash3d-fwgs/xash3d-fwgs-linux-amd64.tar.gz@continuous');
+      expect(lin.client!.strip, 1);
 
       expect(
         win.extras.map((e) => e.name).toList(),
-        ['CS16Client (GitHub releases)', 'Counter-Strike 1.6 on Steam'],
+        ['CS16Client', 'Counter-Strike 1.6 on Steam'],
       );
       expect(
         lin.extras.map((e) => e.name).toList(),
-        ['CS16Client (GitHub releases)', 'Counter-Strike 1.6 on Steam'],
+        ['CS16Client', 'Counter-Strike 1.6 on Steam'],
       );
 
-      final winCs = win.extras.firstWhere((e) => e.name.startsWith('CS16Client'));
-      expect(winCs.manual, isTrue);
+      final winCs = win.extras.firstWhere((e) => e.name == 'CS16Client');
+      expect(winCs.manual, isFalse);
+      expect(winCs.rolling, isTrue);
+      expect(winCs.isDefault, isTrue);
+      expect(winCs.allowLibraries, isTrue);
       expect(winCs.group, 'Components');
-      expect(winCs.page, 'https://github.com/FWGS/cs16-client/releases');
+      expect(winCs.spec, 'github:FWGS/cs16-client/CS16Client-Windows-x64.zip@continuous');
+      expect(winCs.page, 'https://github.com/FWGS/cs16-client/releases/tag/continuous');
+
+      final linCs = lin.extras.firstWhere((e) => e.name == 'CS16Client');
+      expect(linCs.manual, isFalse);
+      expect(linCs.rolling, isTrue);
+      expect(linCs.isDefault, isTrue);
+      expect(linCs.allowLibraries, isTrue);
+      expect(linCs.spec, 'github:FWGS/cs16-client/CS16Client-Linux-x86_64.tar.gz@continuous');
 
       final store = win.extras.firstWhere((e) => e.name == 'Counter-Strike 1.6 on Steam');
       expect(store.manual, isTrue);

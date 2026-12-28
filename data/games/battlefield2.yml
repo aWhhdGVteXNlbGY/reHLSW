@@ -16,6 +16,12 @@ games:
     modes:
       gpm_cq: Conquest
       gpm_coop: Co-op
+      gpm_sl: Supply Lines
+      gpm_rally: Rally
+      gpm_aas: Advance and Secure
+      gpm_insurgency: Insurgency
+      gpm_skirmish: Skirmish
+      gpm_cnc: Command & Control
 
 join-templates:
   games:

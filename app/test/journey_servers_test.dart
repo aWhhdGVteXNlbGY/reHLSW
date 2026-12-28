@@ -320,7 +320,7 @@ void main() {
       final full = r.row('Full House');
       await r.choose(t, full);
       await r.connect(t);
-      expect(openDialogs(t), isEmpty, reason: 'Auto-retry is on: no question');
+      expect(openDialogs(t), <String>['info-window'], reason: 'Auto-retry is on: Server info opens instead of a question');
       expect(noticeText(t), contains('Server is full - joining when a slot is free'));
       expect(r.launcher.started, isEmpty);
       await r.later(t, 12);
@@ -330,6 +330,10 @@ void main() {
       expect(joined(r), <String>['+connect 198.51.100.51:27960']);
       await r.later(t, 30);
       expect(r.launcher.started.length, 1, reason: 'one join, the wait is over');
+      if (key('info:close').evaluate().isNotEmpty) {
+        await t.tap(key('info:close'));
+        await turn(t);
+      }
 
       // unticked: the question
       await connectMenu(t, look);
@@ -568,6 +572,10 @@ void main() {
       await r.connect(t);
       expect(r.m.note, 'Server is full - joining when a slot is free');
       await r.later(t);
+      if (key('info:close').evaluate().isNotEmpty) {
+        await t.tap(key('info:close'));
+        await turn(t);
+      }
       // the user does not wait: another server
       await r.choose(t, r.row('Server 3'));
       await r.connect(t);
@@ -650,12 +658,15 @@ void main() {
       await turn(t);
       expect(r.m.note, 'Server is full - joining when a slot is free');
       await r.later(t);
-      // the wait runs: Server info with the check box on (06 S12), or at least the ticked menu entry
+      // the wait runs: Server info with the check box on (06 S12), and the ticked menu entry
       final window = key('info-window').evaluate().isNotEmpty;
+      expect(window, isTrue, reason: 'Server info opens when Auto-retry starts');
+      await t.tap(key('info:close'));
+      await turn(t);
       await connectMenu(t, look);
       final menu = menuNow();
       await closeMenu(t);
-      expect(window || menu.contains('[x] Auto-retry'), isTrue, reason: 'nothing shows the wait and the only switch for it reads off: $menu');
+      expect(menu, contains('[x] Auto-retry'), reason: 'the Auto-retry switch reads off: $menu');
       await closeApp(t);
     });
 

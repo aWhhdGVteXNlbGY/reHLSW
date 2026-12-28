@@ -111,7 +111,7 @@ void main() {
       expect(lost, isEmpty);
     });
 
-    test('hard static-pin guard: zero sha256: github, zero installer: yes, zero .7z, zero unpinned/rolling urls', () {
+    test('hard pin/rolling guard: zero sha256: github, zero installer: yes, zero .rar/.tar.zst, strict rolling or 64-hex pin', () {
       final bad = <String>[];
       final latestRx = RegExp(r'/releases/latest/download/', caseSensitive: false);
       final tagRx = RegExp(r'^https://github\.com/[^/]+/[^/]+/releases/download/([^/]+)/');
@@ -130,23 +130,37 @@ void main() {
               bad.add('${nameOf(f)} ${e.key} line ${e.keyLine}: ${v.value}');
             }
             final pathLower = (u?.path ?? v.value).toLowerCase();
-            if (pathLower.endsWith('.7z') || pathLower.endsWith('.rar') || pathLower.endsWith('.tar.zst')) {
+            if (pathLower.endsWith('.rar') || pathLower.endsWith('.tar.zst')) {
               bad.add('${nameOf(f)} ${e.key} line ${e.keyLine}: unsupported archive ${v.value}');
             }
             if (latestRx.hasMatch(v.value)) {
               bad.add('${nameOf(f)} ${e.key} line ${e.keyLine}: unpinned /releases/latest/download/ url');
             }
-            final tm = tagRx.firstMatch(v.value);
-            if (tm != null && rollingTag(tm.group(1)!)) {
-              bad.add('${nameOf(f)} ${e.key} line ${e.keyLine}: rolling tag "${tm.group(1)!}"');
-            }
-            final suffix = e.key.substring(e.key.startsWith('fallback-url') ? 12 : 3);
-            final prefix = e.key.startsWith('fallback-url') ? 'fallback-sha256' : 'sha256';
+            final isFallback = e.key.startsWith('fallback-url');
+            final suffix = e.key.substring(isFallback ? 12 : 3);
+            final prefix = isFallback ? 'fallback-sha256' : 'sha256';
             final sha = text(it, '$prefix$suffix').isNotEmpty ? text(it, '$prefix$suffix') : (suffix.isEmpty ? '' : text(it, prefix));
-            if (sha.toLowerCase() == 'github') {
-              bad.add('${nameOf(f)} ${e.key} line ${e.keyLine}: sha256: github is forbidden');
-            } else if (!RegExp(r'^[0-9a-f]{64}$').hasMatch(sha.toLowerCase())) {
-              bad.add('${nameOf(f)} ${e.key} line ${e.keyLine}: missing or invalid literal 64-hex sha256');
+            final rollVal = !isFallback
+                ? (text(it, 'rolling$suffix').isNotEmpty ? text(it, 'rolling$suffix') : text(it, 'rolling'))
+                : '';
+            final isRolling = rollVal == 'yes' || rollVal == 'true';
+            final tm = tagRx.firstMatch(v.value);
+            if (isRolling) {
+              if (tm == null || !isAllowedRollingTag(tm.group(1)!)) {
+                bad.add('${nameOf(f)} ${e.key} line ${e.keyLine}: rolling: yes requires an allowed GitHub rolling tag');
+              }
+              if (sha.isNotEmpty) {
+                bad.add('${nameOf(f)} ${e.key} line ${e.keyLine}: rolling: yes must not carry a static sha256');
+              }
+            } else {
+              if (tm != null && rollingTag(tm.group(1)!)) {
+                bad.add('${nameOf(f)} ${e.key} line ${e.keyLine}: rolling tag "${tm.group(1)!}" without rolling: yes');
+              }
+              if (sha.toLowerCase() == 'github') {
+                bad.add('${nameOf(f)} ${e.key} line ${e.keyLine}: sha256: github is forbidden');
+              } else if (!RegExp(r'^[0-9a-f]{64}$').hasMatch(sha.toLowerCase())) {
+                bad.add('${nameOf(f)} ${e.key} line ${e.keyLine}: missing or invalid literal 64-hex sha256');
+              }
             }
           }
         }
@@ -154,7 +168,7 @@ void main() {
       expect(bad, isEmpty, reason: bad.join('\n'));
     });
 
-    test('the parsed clients carry a literal 64-hex SHA-256 pin for every download item', () {
+    test('the parsed clients carry a literal 64-hex SHA-256 pin or explicit rolling GitHub spec for every download item', () {
       final bad = <String>[];
       for (final f in files) {
         for (final os in ['windows', 'linux']) {
@@ -162,11 +176,15 @@ void main() {
             for (final i in c.items) {
               if (i.manual) continue;
               expect(i.installer, isFalse, reason: '${nameOf(f)} $os ${c.name}: ${i.name}');
-              final specs = [i.spec, if (i.fallbackSpec.isNotEmpty) i.fallbackSpec];
-              for (final s in specs) {
-                if (!RegExp(r'#[0-9a-f]{64}$').hasMatch(s)) {
-                  bad.add('${nameOf(f)} $os ${c.name}: ${i.name} lacks literal 64-hex SHA-256 ($s)');
+              if (i.rolling) {
+                if (!isRollingGithubSpec(i.spec)) {
+                  bad.add('${nameOf(f)} $os ${c.name}: ${i.name} invalid rolling spec (${i.spec})');
                 }
+              } else if (!RegExp(r'#[0-9a-f]{64}$').hasMatch(i.spec)) {
+                bad.add('${nameOf(f)} $os ${c.name}: ${i.name} lacks literal 64-hex SHA-256 (${i.spec})');
+              }
+              if (i.fallbackSpec.isNotEmpty && !RegExp(r'#[0-9a-f]{64}$').hasMatch(i.fallbackSpec)) {
+                bad.add('${nameOf(f)} $os ${c.name}: ${i.name} fallback lacks literal 64-hex SHA-256 (${i.fallbackSpec})');
               }
             }
           }

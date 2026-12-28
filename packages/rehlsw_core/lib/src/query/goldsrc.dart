@@ -6,6 +6,7 @@ import 'dart:typed_data';
 
 import '../catalog/game_def.dart';
 import '../catalog/rules.dart';
+import '../servers/server_info.dart' show isEacGame;
 import 'arma3.dart';
 import 'desc_mode.dart';
 import 'hll.dart';
@@ -74,6 +75,59 @@ bool _hasPlayers(List<Uint8List> pk) => pk.any((b) => _ff(b) && b.length > 5 && 
 bool _hasRules(List<Uint8List> pk) => pk.any((b) => _ff(b) && b.length > 7 && b[4] == 0x45);
 bool _isChallenge(Uint8List b) => _ff(b) && b.length >= 9 && b[4] == 0x41;
 
+int? _rustTagInt(String s, int prefixLen) {
+  if (s.length <= prefixLen || s.length > prefixLen + 5) return null;
+  final v = tryInt(s.substring(prefixLen));
+  if (v == null || v < 0 || v > 10000) return null;
+  return v;
+}
+
+/// Parses Rust A2S keywords (`mp<N>`, `cp<N>`, `qp<N>`, and unambiguous region tag `eu`/`us`/`na`/`sa`/`as`/`oc`)
+/// to overcome uint8 255-player truncation.
+({int players, int max, int queue, String region}) rustCountsFromKeywords(
+  String keywords, {
+  required int players,
+  required int max,
+}) {
+  var outPlayers = players;
+  var outMax = max;
+  var outQueue = 0;
+  final regions = <String>{};
+  for (final raw in keywords.split(',')) {
+    final t = raw.trim().toLowerCase();
+    if (t.isEmpty) continue;
+    if (t.startsWith('mp')) {
+      final v = _rustTagInt(t, 2);
+      if (v != null) outMax = v;
+    } else if (t.startsWith('cp')) {
+      final v = _rustTagInt(t, 2);
+      if (v != null) outPlayers = v;
+    } else if (t.startsWith('qp')) {
+      final v = _rustTagInt(t, 2);
+      if (v != null) outQueue = v;
+    } else {
+      switch (t) {
+        case 'eu':
+          regions.add('EU');
+        case 'us' || 'na':
+          regions.add('NA');
+        case 'sa':
+          regions.add('SA');
+        case 'as':
+          regions.add('AS');
+        case 'oc':
+          regions.add('OC');
+      }
+    }
+  }
+  return (
+    players: outPlayers,
+    max: outMax,
+    queue: outQueue,
+    region: regions.length == 1 ? regions.first : '',
+  );
+}
+
 /// A2S_INFO 0x49 (rule 13 to 18).
 ServerRecord? parseSourceInfo(GameDef d, Uint8List r, Endpoint from, int pingMs) {
   if (r.length < 6) return null;
@@ -88,7 +142,7 @@ ServerRecord? parseSourceInfo(GameDef d, Uint8List r, Endpoint from, int pingMs)
   if (p + 9 > r.length) return null;
   final p0 = p;
   final appid = r[p] | (r[p + 1] << 8);
-  final players = r[p + 2], max = r[p + 3], bots = r[p + 4];
+  var players = r[p + 2], max = r[p + 3], bots = r[p + 4];
   final pw = r[p + 7] == 1;
   final vac = r[p + 8] == 1;
   p += 9;
@@ -141,20 +195,45 @@ ServerRecord? parseSourceInfo(GameDef d, Uint8List r, Endpoint from, int pingMs)
     ..['desc'] = desc
     ..['proto'] = '${r[5]}'
     ..['version'] = ver
-    ..['name'] = name
-    ..['vac'] = vac ? '1' : '0';
+    ..['name'] = name;
+  if (isEacGame(d.key, appId: real)) {
+    raw['eac'] = vac ? '1' : '0';
+  } else {
+    raw['vac'] = vac ? '1' : '0';
+  }
   if (gamePort > 0) raw['gameport'] = '$gamePort';
   if (steamId.isNotEmpty && steamId != '0') raw['steamid'] = steamId;
   if (tvPort > 0) raw['tvport'] = '$tvPort';
   if (tvName.isNotEmpty) raw['tvname'] = tvName;
   if (keywords.isNotEmpty) raw['keywords'] = keywords;
-  final queue = (d.key == 'dayz' || real == 221100) && keywords.isNotEmpty ? dayzQueueFromKeywords(keywords) : 0;
+  var queue = (d.key == 'dayz' || real == 221100) && keywords.isNotEmpty ? dayzQueueFromKeywords(keywords) : 0;
+  var region = '';
+  if ((d.key == 'rust' || real == 252490) && keywords.isNotEmpty) {
+    final rc = rustCountsFromKeywords(keywords, players: players, max: max);
+    players = rc.players;
+    max = rc.max;
+    queue = rc.queue;
+    region = rc.region;
+  }
+  if (d.key == 'killingfloor2' || real == 232090) {
+    if (bots > players) players = bots;
+    bots = 0;
+  }
   var mode = d.match != null ? Rules.modeFrom(d.match, raw) ?? '' : '';
   if (mode.isEmpty && keywords.isNotEmpty && isL4d2Server(game: d.key, folder: folder, appId: real)) {
     mode = l4d2ModeFromKeywords(keywords);
   }
   if (mode.isEmpty && map.isNotEmpty && isHllServer(d.key, gamedir: folder, appId: real)) {
     mode = hllModeFromMap(map);
+  }
+  if (mode.isEmpty && keywords.isNotEmpty) {
+    if (d.key == 'killingfloor2' || real == 232090) {
+      mode = kf2ModeFromKeywords(keywords);
+    } else if (d.key == 'spaceengineers' || real == 244850) {
+      mode = spaceEngineersModeFromKeywords(keywords);
+    } else if (d.key == 'left4dead' || real == 500) {
+      mode = l4d1ModeFromKeywords(keywords);
+    }
   }
   return ServerRecord(
     name: name,
@@ -173,6 +252,7 @@ ServerRecord? parseSourceInfo(GameDef d, Uint8List r, Endpoint from, int pingMs)
     appId: real,
     bots: bots,
     queue: queue,
+    region: region,
     raw: raw,
     mode: mode,
     noExtra: noExtra,
@@ -571,6 +651,20 @@ class GoldsrcFamily extends QueryFamily {
   String get name => 'goldsrc';
 
   @override
+  int queryPort(GameDef d, int gamePort) {
+    final qp = d.queryPorts;
+    if (qp != null && qp.length == 1) {
+      final t = qp.first.trim();
+      final n = int.tryParse(t);
+      if (n != null) {
+        final p = (t.startsWith('+') || t.startsWith('-')) ? gamePort + n : n;
+        if (p >= 1 && p <= 65535) return p;
+      }
+    }
+    return gamePort;
+  }
+
+  @override
   Future<ServerRecord?> probe(QueryEnv env, GameDef d, Endpoint ep) async {
     final cache = challengeCache;
     if (cache == null || d.key == 'halflife_won') {
@@ -579,6 +673,7 @@ class GoldsrcFamily extends QueryFamily {
     final cached = cache.get(ep.host, ep.port, env.clock.nowMs());
     final udp = await env.net.udp(ep.host, ep.port);
     if (udp == null) return null;
+    final timed = udp is TimedUdpLink ? udp as TimedUdpLink : null;
     try {
       final sw = Watch(env.clock);
       if (cached != null && cached.forInfo) {
@@ -590,7 +685,16 @@ class GoldsrcFamily extends QueryFamily {
       }
       sw.restart();
       for (var i = 0; i < probeReads; i++) {
-        final buf = await udp.receive(probeWaitMs);
+        final Uint8List? buf;
+        final int rxAt;
+        if (timed != null) {
+          final m = await timed.receiveTimed(probeWaitMs);
+          buf = m?.$1;
+          rxAt = m?.$2 ?? 0;
+        } else {
+          buf = await udp.receive(probeWaitMs);
+          rxAt = 0;
+        }
         if (buf == null) {
           if (cached != null && i == 0) {
             cache.invalidate(ep.host, ep.port);
@@ -608,7 +712,9 @@ class GoldsrcFamily extends QueryFamily {
           sw.restart();
           continue;
         }
-        var f = parseSafe(this, d, buf, ep, sw.ms);
+        final rawPing = timed != null ? (rxAt - sw.startMs) : sw.ms;
+        final pingMs = rawPing < 1 ? 1 : rawPing;
+        var f = parseSafe(this, d, buf, ep, pingMs);
         if (f != null) {
           f = (await finish(env, d, f.copyWith(queryPort: ep.port), udp)).cleaned();
           if (listKeeps(env.catalog, d, f) && !isFallbackAnswer(d, f)) {
@@ -754,7 +860,10 @@ class GoldsrcFamily extends QueryFamily {
     final pl = playersPkt ?? _firstWhere(pk, (b) => b.length > 5 && b[4] == 0x44);
     final tgt = DebugLog.enabled ? '${c.host}:${c.port}' : null;
     final gk = DebugLog.enabled ? d.key : null;
-    if (pl != null) _players(pl, res, game: gk, target: tgt);
+    if (pl != null) {
+      res.playersReceived = true;
+      _players(pl, res, game: gk, target: tgt);
+    }
     final ru = _firstWhere(pk, (b) => b.length > 7 && b[4] == 0x45);
     if (ru != null) _rules(ru, res, game: gk, target: tgt);
     // rule 26: Arma 3 and DayZ binary mod blocks shown as readable lines instead of raw chunk rules
@@ -831,6 +940,18 @@ class GoldsrcFamily extends QueryFamily {
         }
       }
     }
+    // Derive L4D1 mode from authoritative mp_gamemode rule first, falling back to keywords.
+    if (res.info != null && (d.key == 'left4dead' || res.info!.appId == 500)) {
+      final ruleMode = l4d1ModeFromRules(res.rule('mp_gamemode'));
+      if (ruleMode.isNotEmpty) {
+        res.info = res.info!.copyWith(mode: ruleMode);
+      } else if (res.info!.mode.isEmpty) {
+        final kwMode = l4d1ModeFromKeywords(res.info!.raw?['keywords'] ?? '');
+        if (kwMode.isNotEmpty) {
+          res.info = res.info!.copyWith(mode: kwMode);
+        }
+      }
+    }
     // rule 18a: the detail shows the mode of the list
     if (res.info != null) {
       var mode = descMode(c.env.catalog, d, res.info!);
@@ -894,9 +1015,9 @@ class GoldsrcFamily extends QueryFamily {
           if (c.isCancelled) break;
           if (wait > 0) await delayCancellable(clock, wait, c.cancel);
           if (c.isCancelled) break;
-          if (i == 0) sw.restart();
           gap.restart();
           await udp.send(req);
+          if (i == 0) sw.restart();
           final a = await collect(
             udp,
             250,
@@ -930,7 +1051,7 @@ class GoldsrcFamily extends QueryFamily {
     }
 
     try {
-      List<Uint8List> pk;
+      var pk = <Uint8List>[];
       final legacyDetails = _supportsGoldSrcDetailsFallback(d);
       final legacyHint = legacyDetails && c.env.gate.isLegacyGoldSrc(c.ip, c.qport);
       if (d.key == 'halflife_won' || legacyHint) {
@@ -942,57 +1063,30 @@ class GoldsrcFamily extends QueryFamily {
           c.env.gate.clearLegacyGoldSrc(c.ip, c.qport);
         }
       } else {
-        final start = Watch(clock);
-        final fa = [0];
-        // 06 S13: the challenge of the last answer is used again; a fresh one only when the server sends one or stays silent
         final cache = challengeCache;
         final cachedEntry = cache?.get(c.ip, c.qport, clock.nowMs());
         final known = cache != null
             ? (cachedEntry != null ? (cachedEntry.token.toList(), cachedEntry.forInfo) : null)
             : c.env.gate.challengeOf(c.ip, c.qport);
-        pk = <Uint8List>[];
+        Uint8List? activeChal = known != null ? Uint8List.fromList(known.$1) : null;
+        var chalForInfo = known?.$2 ?? false;
+
+        void storeChallenge(Uint8List chPkt, {required bool forInfo}) {
+          final tok = chPkt.sublist(5, 9);
+          activeChal = Uint8List.fromList(tok);
+          chalForInfo = forInfo || chalForInfo;
+          cache?.onPacket(c.ip, c.qport, chPkt, clock.nowMs(), forInfo: chalForInfo);
+          c.env.gate.setChallenge(c.ip, c.qport, tok, chalForInfo);
+        }
+
+        // Step 1: A2S_INFO (sequential: never burst A2S_INFO + A2S_PLAYER + A2S_RULES at 0 ms).
+        final fa = [0];
+        final start = Watch(clock);
         if (known != null && !c.isCancelled) {
           triedCachedChal = true;
-          final (ch, forInfo) = known;
-          await udp.send(forInfo ? concatBytes([a2sInfoRequest, ch]) : a2sInfoRequest);
-          await udp.send(concatBytes([ff4, [0x55], ch]));
-          if (c.rules) await udp.send(concatBytes([ff4, [0x56], ch]));
-          final expected = c.rules ? 3 : 2;
-          var challenges = 0;
-          pk = await collect(
-            udp,
-            900,
-            sw: sw,
-            first: fa,
-            cancel: c.cancel,
-            isLast: (b) {
-              recordRxType(b);
-              joiner.add(b);
-              if (_isChallenge(b)) challenges++;
-              final j = joiner.all;
-              final hasI = _hasA2sInfo(j);
-              final done = (hasI && _hasPlayers(j) && (!c.rules || _hasRules(j))) ||
-                  challenges >= expected ||
-                  (hasI && challenges >= expected - 1);
-              if (!done && hasI) emitPartial(j, fa[0]);
-              return done;
-            },
-          );
-          if (pk.isEmpty && !c.isCancelled) {
-            cache?.invalidate(c.ip, c.qport);
-            c.env.gate.forgetChallenge(c.ip, c.qport);
-          } else if (pk.isNotEmpty) {
-            chalMode = 'cached';
-            burstPkts = pk.length;
-          }
-        }
-        if (pk.isEmpty && !c.isCancelled) {
-          start.restart();
-          await udp.send(a2sInfoRequest);
-          await udp.send(concatBytes([ff4, [0x55, 0xFF, 0xFF, 0xFF, 0xFF]]));
-          if (legacyDetails) await udp.send(a2sDetailsRequest);
-          var challenges = 0;
-          pk = await collect(
+          await udp.send(known.$2 ? concatBytes([a2sInfoRequest, known.$1]) : a2sInfoRequest);
+          sw.restart();
+          final gotInfo = await collect(
             udp,
             250,
             sw: sw,
@@ -1001,99 +1095,216 @@ class GoldsrcFamily extends QueryFamily {
             isLast: (b) {
               recordRxType(b);
               joiner.add(b);
-              if (_isChallenge(b)) challenges++;
-              final j = joiner.all;
-              final hasA2s = _hasA2sInfo(j);
-              final done = (hasA2s && _hasPlayers(j)) || challenges >= 2 || (hasA2s && challenges >= 1);
-              if (!done && _hasInfo(j)) emitPartial(j, fa[0]);
-              return done;
+              return _isChallenge(b) || _hasA2sInfo(joiner.all);
             },
           );
-          burstPkts = pk.length;
-        }
-        if (c.isCancelled) return;
-        ping = fa[0];
-        final hasChal = pk.any(_isChallenge);
-        final j0 = joiner.all;
-        final hasA2s0 = _hasA2sInfo(j0);
-        if (hasChal || hasA2s0) {
-          c.env.gate.clearLegacyGoldSrc(c.ip, c.qport);
-        }
-        if (!hasChal) {
-          final oi = _hasInfo(j0);
-          final op = _hasPlayers(j0);
-          fa[0] = 0;
-          if (!oi) {
-            if (legacyDetails) {
-              final w = oldGapMs - start.ms;
-              pk.addAll(await old(true, !op, fa, w < 0 ? 0 : w));
-              ping = fa[0];
-            }
-          } else {
-            if (!hasA2s0) {
-              c.env.gate.markLegacyGoldSrc(c.ip, c.qport);
-            }
-            final or = _hasRules(j0);
-            if (!op || (c.rules && !or)) {
-              emitPartial(j0, ping);
-            }
-            if (!op) await udp.send(a2sPlayersOld);
-            if (c.rules && !or) await udp.send(a2sRulesOld);
-            if (!op || (c.rules && !or)) {
-              pk.addAll(await collect(
-                udp,
-                900,
-                sw: sw,
-                first: fa,
-                cancel: c.cancel,
-                isLast: (b) {
-                  recordRxType(b);
-                  joiner.add(b);
-                  final j = joiner.all;
-                  final done = _hasPlayers(j) && (!c.rules || _hasRules(j));
-                  if (!done && _hasPlayers(j)) emitPartial(j, ping == 0 ? fa[0] : ping);
-                  return done;
-                },
-              ));
-            }
-            if (ping == 0) ping = fa[0];
+          pk.addAll(gotInfo);
+          if (gotInfo.isEmpty && !c.isCancelled) {
+            cache?.invalidate(c.ip, c.qport);
+            c.env.gate.forgetChallenge(c.ip, c.qport);
+            activeChal = null;
+            chalForInfo = false;
+          } else if (gotInfo.isNotEmpty) {
+            chalMode = 'cached';
+            burstPkts = gotInfo.length;
           }
         }
-      }
-      if (c.isCancelled) return;
-      final ch0 = _firstWhere(pk, _isChallenge);
-      if (ch0 != null) {
-        chalMode = triedCachedChal ? 'rotated' : 'fresh';
-        c.env.gate.clearLegacyGoldSrc(c.ip, c.qport);
-        final j0 = joiner.all;
-        final hasInfo = _hasA2sInfo(j0);
-        final hasPl = _hasPlayers(j0);
-        final hasRu = !c.rules || _hasRules(j0);
-        final chal = ch0.sublist(5, 9);
-        final nextForInfo = !hasInfo || (c.env.gate.challengeOf(c.ip, c.qport)?.$2 ?? false);
-        challengeCache?.onPacket(c.ip, c.qport, ch0, clock.nowMs(), forInfo: nextForInfo);
-        c.env.gate.setChallenge(c.ip, c.qport, chal, nextForInfo);
-        if (_hasInfo(j0) && (!hasPl || !hasRu)) {
-          emitPartial(j0, ping);
-        }
-        if (!hasInfo) await udp.send(concatBytes([a2sInfoRequest, chal]));
-        if (!hasPl) await udp.send(concatBytes([ff4, [0x55], chal]));
-        if (!hasRu) await udp.send(concatBytes([ff4, [0x56], chal]));
-        if (!hasInfo || !hasPl || !hasRu) {
-          pk.addAll(await collect(
+        if (pk.isEmpty && !c.isCancelled) {
+          start.restart();
+          await udp.send(a2sInfoRequest);
+          if (legacyDetails) await udp.send(a2sDetailsRequest);
+          sw.restart();
+          fa[0] = 0;
+          final gotInfo = await collect(
             udp,
-            700,
+            250,
+            sw: sw,
+            first: fa,
             cancel: c.cancel,
             isLast: (b) {
               recordRxType(b);
               joiner.add(b);
               final j = joiner.all;
-              final hasI = _hasA2sInfo(j);
-              final done = hasI && _hasPlayers(j) && (!c.rules || _hasRules(j));
-              if (!done && _hasInfo(j)) emitPartial(j, ping);
+              final done = _hasA2sInfo(j) || _isChallenge(b);
+              if (!done && _hasInfo(j)) emitPartial(j, fa[0]);
               return done;
             },
-          ));
+          );
+          pk.addAll(gotInfo);
+          burstPkts = gotInfo.length;
+        }
+        if (c.isCancelled) return;
+        ping = fa[0];
+
+        // If A2S_INFO returned a 0x41 challenge, retry A2S_INFO with the latest challenge before players/rules.
+        if (!_hasA2sInfo(joiner.all)) {
+          final chInfo = _lastWhere(pk, _isChallenge);
+          if (chInfo != null && !c.isCancelled) {
+            chalMode = triedCachedChal ? 'rotated' : 'fresh';
+            c.env.gate.clearLegacyGoldSrc(c.ip, c.qport);
+            storeChallenge(chInfo, forInfo: true);
+            final faRetry = [0];
+            await udp.send(concatBytes([a2sInfoRequest, activeChal!]));
+            sw.restart();
+            final retryInfo = await collect(
+              udp,
+              250,
+              sw: sw,
+              first: faRetry,
+              cancel: c.cancel,
+              isLast: (b) {
+                recordRxType(b);
+                joiner.add(b);
+                return _hasA2sInfo(joiner.all);
+              },
+            );
+            pk.addAll(retryInfo);
+            if (faRetry[0] > 0) ping = faRetry[0];
+          }
+        }
+        if (c.isCancelled) return;
+
+        final jAfterInfo = joiner.all;
+        final hasA2sInfo = _hasA2sInfo(jAfterInfo);
+        final hasAnyInfo = _hasInfo(jAfterInfo);
+        if (hasA2sInfo || pk.any(_isChallenge)) {
+          c.env.gate.clearLegacyGoldSrc(c.ip, c.qport);
+        }
+
+        if (!hasAnyInfo && activeChal == null) {
+          if (legacyDetails && triedCachedChal) {
+            final w = oldGapMs - start.ms;
+            final fw = [0];
+            pk.addAll(await old(true, true, fw, w < 0 ? 0 : w));
+            if (fw[0] > 0) ping = fw[0];
+          }
+        } else if (hasAnyInfo && !hasA2sInfo && legacyDetails) {
+          // A2S-silent legacy GoldSrc (0x6D only): mark hint and finish via legacy players/rules.
+          c.env.gate.markLegacyGoldSrc(c.ip, c.qport);
+          emitPartial(jAfterInfo, ping);
+          final w = oldGapMs - start.ms;
+          pk.addAll(await old(false, true, [0], w < 0 ? 0 : w));
+        } else {
+          if (hasAnyInfo) emitPartial(jAfterInfo, ping);
+
+          // Step 2: A2S_PLAYER (0x55).
+          if (!c.isCancelled) {
+            final playerReq = activeChal != null
+                ? concatBytes([ff4, [0x55], activeChal!])
+                : concatBytes([ff4, [0x55, 0xFF, 0xFF, 0xFF, 0xFF]]);
+            await udp.send(playerReq);
+            final sentChalPl = activeChal;
+            final plPkts = await collect(
+              udp,
+              250,
+              firstMs: 1200,
+              cancel: c.cancel,
+              isLast: (b) {
+                recordRxType(b);
+                joiner.add(b);
+                final freshChal = _isChallenge(b) &&
+                    (sentChalPl == null || !bytesEqual(Uint8List.sublistView(b, 5, 9), sentChalPl));
+                return _hasPlayers(joiner.all) || freshChal;
+              },
+            );
+            pk.addAll(plPkts);
+            if (!_hasPlayers(joiner.all) && !c.isCancelled) {
+              final chPl = _lastWhere(plPkts, _isChallenge);
+              if (chPl != null) {
+                if (chalMode == 'none') chalMode = triedCachedChal ? 'rotated' : 'fresh';
+                storeChallenge(chPl, forInfo: false);
+                await udp.send(concatBytes([ff4, [0x55], activeChal!]));
+                final plRetry = await collect(
+                  udp,
+                  250,
+                  firstMs: 1200,
+                  cancel: c.cancel,
+                  isLast: (b) {
+                    recordRxType(b);
+                    joiner.add(b);
+                    return _hasPlayers(joiner.all);
+                  },
+                );
+                pk.addAll(plRetry);
+              } else if (legacyDetails && activeChal == null) {
+                // Old GoldSrc server that answered A2S_INFO without challenge and speaks legacy players\0.
+                await udp.send(a2sPlayersOld);
+                final plOld = await collect(
+                  udp,
+                  250,
+                  firstMs: 1200,
+                  cancel: c.cancel,
+                  isLast: (b) {
+                    recordRxType(b);
+                    joiner.add(b);
+                    return _hasPlayers(joiner.all);
+                  },
+                );
+                pk.addAll(plOld);
+              }
+            }
+          }
+          if (c.isCancelled) return;
+          if (_hasPlayers(joiner.all)) {
+            emitPartial(joiner.all, ping);
+          }
+
+          // Step 3: A2S_RULES (0x56), only when requested.
+          if (c.rules && !c.isCancelled) {
+            final rulesReq = activeChal != null
+                ? concatBytes([ff4, [0x56], activeChal!])
+                : concatBytes([ff4, [0x56, 0xFF, 0xFF, 0xFF, 0xFF]]);
+            final sentChalRu = activeChal;
+            await udp.send(rulesReq);
+            final ruPkts = await collect(
+              udp,
+              700,
+              firstMs: 1200,
+              cancel: c.cancel,
+              isLast: (b) {
+                recordRxType(b);
+                joiner.add(b);
+                final freshChal = _isChallenge(b) &&
+                    (sentChalRu == null || !bytesEqual(Uint8List.sublistView(b, 5, 9), sentChalRu));
+                return _hasRules(joiner.all) || freshChal;
+              },
+            );
+            pk.addAll(ruPkts);
+            if (!_hasRules(joiner.all) && !c.isCancelled) {
+              final chRu = _lastWhere(ruPkts, _isChallenge);
+              if (chRu != null) {
+                storeChallenge(chRu, forInfo: false);
+                await udp.send(concatBytes([ff4, [0x56], activeChal!]));
+                final ruRetry = await collect(
+                  udp,
+                  700,
+                  firstMs: 1200,
+                  cancel: c.cancel,
+                  isLast: (b) {
+                    recordRxType(b);
+                    joiner.add(b);
+                    return _hasRules(joiner.all);
+                  },
+                );
+                pk.addAll(ruRetry);
+              } else if (legacyDetails && activeChal == null) {
+                // Legacy rules\0 is strictly restricted to GoldSrc servers when A2S_RULES gave no rules or challenge.
+                await udp.send(a2sRulesOld);
+                final ruOld = await collect(
+                  udp,
+                  700,
+                  firstMs: 1200,
+                  cancel: c.cancel,
+                  isLast: (b) {
+                    recordRxType(b);
+                    joiner.add(b);
+                    return _hasRules(joiner.all);
+                  },
+                );
+                pk.addAll(ruOld);
+              }
+            }
+          }
         }
       }
       if (c.isCancelled) return;
@@ -1101,26 +1312,7 @@ class GoldsrcFamily extends QueryFamily {
       if (pk.any(_isChallenge) || _hasA2sInfo(pk)) {
         c.env.gate.clearLegacyGoldSrc(c.ip, c.qport);
       }
-      var pl = _firstWhere(pk, (b) => b.length > 5 && b[4] == 0x44);
-      if (pl == null) {
-        final ch = _firstWhere(pk, _isChallenge);
-        if (ch != null) {
-          emitPartial(pk, ping);
-          await udp.send(concatBytes([ff4, [0x55], ch.sublist(5, 9)]));
-          final seen = _Joiner();
-          final retried = reassemble(await collect(
-            udp,
-            600,
-            cancel: c.cancel,
-            isLast: (b) {
-              recordRxType(b);
-              seen.add(b);
-              return _hasPlayers(seen.all);
-            },
-          ));
-          pl = _firstWhere(retried, (b) => b.length > 5 && b[4] == 0x44);
-        }
-      }
+      final pl = _firstWhere(pk, (b) => b.length > 5 && b[4] == 0x44);
       if (c.isCancelled) return;
       _applyPackets(c, pk, ping, res, playersPkt: pl);
       final dt = _firstWhere(pk, (b) => _ff(b) && b.length > 8 && b[4] == 0x6D);
@@ -1240,9 +1432,13 @@ class GoldsrcFamily extends QueryFamily {
   }
 
   static void _rules(Uint8List b, LiveResult res, {String? game, String? target}) {
+    if (b.length < 7) return;
+    final count = b[5] | (b[6] << 8);
+    if (count == 0) return;
+    final limit = count < 4096 ? count : 4096;
     final rd = ByteReader(b, 7);
     try {
-      while (rd.pos < b.length && res.rules.length < 4096) {
+      for (var i = 0; i < limit && rd.pos < b.length && res.rules.length < 4096; i++) {
         final k = rd.cstr(field: 'cvar', game: game, target: target);
         if (rd.pos >= b.length + 1 || (k.isEmpty && rd.pos >= b.length)) break;
         final v = rd.cstr(field: 'cvar', game: game, target: target);
@@ -1257,6 +1453,13 @@ class GoldsrcFamily extends QueryFamily {
 T? _firstWhere<T>(List<T> l, bool Function(T) f) {
   for (final x in l) {
     if (f(x)) return x;
+  }
+  return null;
+}
+
+T? _lastWhere<T>(List<T> l, bool Function(T) f) {
+  for (var i = l.length - 1; i >= 0; i--) {
+    if (f(l[i])) return l[i];
   }
   return null;
 }

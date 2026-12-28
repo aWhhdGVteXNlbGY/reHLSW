@@ -60,10 +60,12 @@ List<int> playerClaims(Queries q, GameDef d, List<ServerRecord> rows, int asked)
 /// GoldSrc WON / crossplay / reHLDSWON rows that may expose `sv_rehldswon`, `sv_won_protocols`, and `sv_won_clients` in `rules`.
 List<int> rehldsWonTargets(Queries q, GameDef d, List<ServerRecord> rows, int asked) {
   if (asked < 2 || q.families.of(d)?.name != 'goldsrc') return const [];
+  if (!_isGenuineGoldSrcGame(d)) return const [];
   final l = <int>[];
   for (var i = 0; i < rows.length && l.length < rehldsWonRuleMax; i++) {
     final f = rows[i];
     if (f.rehldsWon != null) continue;
+    if (f.appId > 0 && !goldSrcEngineApps.contains(f.appId) && f.appId != 225840) continue;
     final wonCandidate = d.key == 'halflife_won' ||
         (f.proto >= 0 && f.proto <= 46) ||
         isRehldsWonDesc(f.desc) ||

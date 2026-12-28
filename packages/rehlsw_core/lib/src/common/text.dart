@@ -247,8 +247,8 @@ String trimEndChars(String s, String chars) {
 const String _foldBase =
     'aaaaaaaceeeeiiiidnooooo*ouuuuytsaaaaaaaceeeeiiiidnooooo/ouuuuytyaaaaaaccccccccddddeeeeeeeeeegggggggghhhhiiiiiiiiiiiijjkkkllllllllllnnnnnnnnnoooooooorrrrrrssssssssttttttuuuuuuuuuuuuwwyyyzzzzzzs';
 
-/// The sort key of a name (05 L15a): lower case, Latin letters with umlauts or accents as their base letter (ß as ss),
-/// so "Ödland" sorts with O; other scripts as they are.
+/// The sort key of a name (05 L15a): lower case, Latin letters with umlauts or accents as their base letter (U+00DF as ss),
+/// so "Oedland" with U+00D6 sorts with O, other scripts as they are.
 String sortFold(String s) {
   var plain = true;
   for (var i = 0; i < s.length; i++) {
@@ -349,3 +349,11 @@ int compareNames(String a, String b) {
 
 /// A count with its word, one in the singular (design rules T6, 05 L23a): "1 server", "12 servers".
 String counted(int n, String one, [String? many]) => '$n ${n == 1 ? one : many ?? '${one}s'}';
+
+final RegExp _swat4TagRx = RegExp(r'\[(?:[cC]=[^\]]{1,12}|[\\/]?[cCbBuUiI])\]');
+
+/// Strips SWAT 4 / Unreal inline color and style tags (`[c=RRGGBB]`, `[\c]`, `[/c]`, `[b]`, `[u]`, `[i]`).
+String stripSwat4Tags(String s) {
+  if (!s.contains('[')) return s;
+  return s.replaceAll(_swat4TagRx, '');
+}

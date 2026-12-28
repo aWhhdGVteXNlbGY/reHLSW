@@ -265,7 +265,20 @@ List<(Seen, List<Seen>)> obsCloneGroups(List<Seen?> servers) {
   if (bad.length >= 2) {
     final offs = [for (final x in bad) x.$3]..sort();
     final mid = offs[bad.length ~/ 2];
-    if (bad.every((x) => (x.$3 - mid).abs() <= clockSlack)) return (shared, 0, '');
+    if (bad.every((x) => (x.$3 - mid).abs() <= clockSlack)) {
+      // Uniform clock shift: local clock jump stays exempt, but frozen clocks (mid + gap ~ 0)
+      // on players already connected >= 60 s are not exempt (catches frozen proxy farms when countGap >= 5).
+      if ((mid + gap).abs() <= clockSlack) {
+        final frozen = [for (final x in bad) if (x.$1.seconds >= 60) x];
+        if (frozen.isEmpty) return (shared, 0, '');
+        return (
+          shared,
+          frozen.length,
+          '${TextSafe.clean(frozen[0].$1.name, 24)} ${frozen[0].$1.seconds} s, ${gap.round()} s later ${frozen[0].$2.seconds} s'
+        );
+      }
+      return (shared, 0, '');
+    }
   }
   return (
     shared,

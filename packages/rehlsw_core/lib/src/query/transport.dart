@@ -86,6 +86,7 @@ class Watch {
   Watch(this.clock) : _start = clock.nowMs();
   final Clock clock;
   int _start;
+  int get startMs => _start;
   int get ms => clock.nowMs() - _start;
   void restart() => _start = clock.nowMs();
 }
@@ -97,6 +98,18 @@ abstract class UdpLink {
   /// The next packet, or null when none came within [timeoutMs].
   Future<Uint8List?> receive(int timeoutMs);
   void close();
+}
+
+/// Optional [UdpLink] capability that records arrival timestamps inside the socket listener so queue wait never inflates ping.
+abstract class TimedUdpLink {
+  /// The next packet and its arrival timestamp in clock ms; null on timeout.
+  Future<(Uint8List, int)?> receiveTimed(int timeoutMs);
+}
+
+/// Optional [UdpLink] capability supporting session-long socket reuse across tracker ticks.
+abstract class ReusableUdpLink {
+  bool get isAlive;
+  void drain();
 }
 
 /// Optional [UdpLink] capability exposing the OS-assigned local ephemeral UDP port.
@@ -252,6 +265,8 @@ class ItemQueue<T> {
   bool closed = false;
 
   int get length => _q.length;
+
+  void clear() => _q.clear();
 
   void add(T b) {
     if (closed || _q.length >= max) return;

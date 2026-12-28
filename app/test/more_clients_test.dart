@@ -245,21 +245,24 @@ void main() {
     expect(got, isNot(contains('defrag/misc/tools/DemosViewer.exe')));
   });
 
-  test('08 G24f, G25b, G24e: Install Client offers oDFe for Quake 3 as a manual GitHub release link with patch data and DeFRaG extras', () {
+  test('08 G24f, G25b, G24e: Install Client offers oDFe for Quake 3 as a rolling GitHub release with patch data and DeFRaG extras', () {
     final q3 = library().clientsOf('quake3').where((m) => m.steamApp == 0).toList();
     final plan = InstallPlan(catalog.byKey('quake3')!, q3, client: q3.indexWhere((m) => m.name == 'oDFe'));
     expect(plan.manifest.about, 'Engine of the DeFRaG community. Needs pak0 to pak8 in baseq3, see the patch data');
     expect(plan.folder, 'Quake3Arena');
     expect(plan.extras.map((e) => e.name), ['Patch data pak1 to pak8 (id Software)', 'Quake III Arena on Steam', 'Quake III Arena on GOG', 'DeFRaG 1.91.31']);
     expect([for (final i in plan.ticked) plan.extras[i].name], ['Patch data pak1 to pak8 (id Software)']);
-    expect(plan.manifest.client!.manual, isTrue);
-    expect(plan.manifest.client!.page, 'https://github.com/Defrag-racing/oDFe/releases');
+    expect(plan.manifest.client!.manual, isFalse);
+    expect(plan.manifest.client!.rolling, isTrue);
+    expect(plan.manifest.source, 'github:Defrag-racing/oDFe/oDFe-windows-x86_64.zip@latest');
+    expect(plan.manifest.client!.page, 'https://github.com/Defrag-racing/oDFe/releases/tag/latest');
   });
 
-  test('08 G24f, G24e: installing Quake3e with DeFRaG leaves the pinned engine at the top and the mod in defrag/ beside it', () async {
+  test('08 G24f, G24e: installing Quake3e with DeFRaG leaves the rolling engine at the top and the mod in defrag/ beside it', () async {
     final clients = library().clientsOf('quake3').where((m) => m.steamApp == 0).toList();
     final plan = InstallPlan(catalog.byKey('quake3')!, clients, client: clients.indexWhere((m) => m.name == 'Quake3e'));
-    expect(plan.manifest.source, 'github:ec-/Quake3e/quake3e-windows-x86_64.zip@2026-10-14#33cc1017bf48de2b1256f74e063387e6e3b8507de309622a0e082c5b9b58279b');
+    expect(plan.manifest.client!.rolling, isTrue);
+    expect(plan.manifest.source, 'github:ec-/Quake3e/quake3e-windows-mingw-x86_64.zip@latest');
     plan.tick(plan.extras.indexWhere((e) => e.name.startsWith('Patch data')), false);
     plan.tick(plan.extras.indexWhere((e) => e.name == 'DeFRaG 1.91.31'), true);
     final defragMod = (zips['defrag_1.91.31.zip']!['files']! as List).cast<String>();
@@ -275,7 +278,7 @@ void main() {
       library: lib,
       downloader: Downloader(dl),
       resolve: (s) async => s == plan.manifest.source
-          ? ReleaseAsset(url: 'https://dl.example.test/q3e.zip', size: q3eZip.length, sha256: sha(q3eZip), release: '2026-10-14', name: 'quake3e-windows-x86_64.zip')
+          ? ReleaseAsset(url: 'https://dl.example.test/q3e.zip', size: q3eZip.length, sha256: sha(q3eZip), release: 'latest', name: 'quake3e-windows-mingw-x86_64.zip')
           : ReleaseAsset(url: 'https://dl.example.test/defrag.zip', size: defragZip.length, sha256: sha(defragZip), release: '1.91.31', name: 'defrag_1.91.31.zip'),
       downloadDir: '/user/downloads',
       inflate: lanInflate,
@@ -316,12 +319,13 @@ void main() {
     expect(ui.asked, isEmpty);
   });
 
-  test('08 G24f, G38: an older pinned Quake3e is offered the newer shipped pin, never a client of another origin', () async {
+  test('08 G24f, G38: an older pinned Quake3e is offered the newer shipped rolling build, never a client of another origin', () async {
     final app = library();
     final q3e = app.clientsOf('quake3').firstWhere((m) => m.name == 'Quake3e').source;
     expect(app.shippedSpecs('quake3'), contains(q3e));
-    Future<ReleaseAsset> resolve(String s) async => ReleaseAsset(url: 'https://x.test/a', size: 1, sha256: 'b' * 64, release: '2026-10-14', name: 'quake3e-windows-x86_64.zip');
-    expect(await clientOfferFor(q3e, '2026-10-14', '33cc1017bf48de2b1256f74e063387e6e3b8507de309622a0e082c5b9b58279b', app.shippedSpecs('quake3'), resolve), isNull);
+    Future<ReleaseAsset> resolve(String s) async => ReleaseAsset(url: 'https://x.test/a', size: 1, sha256: 'b' * 64, release: 'latest', name: 'quake3e-windows-mingw-x86_64.zip');
+    expect(await clientOfferFor(q3e, 'latest', 'b' * 64, app.shippedSpecs('quake3'), resolve), isNull);
+    expect((await clientOfferFor(q3e, 'latest', 'a' * 64, app.shippedSpecs('quake3'), resolve))!.spec, q3e);
     final oldQ3e = 'github:ec-/Quake3e/quake3e-windows-x86_64.zip@2025-10-14#${'c' * 64}';
     expect((await clientOfferFor(oldQ3e, '2025-10-14', 'c' * 64, app.shippedSpecs('quake3'), resolve))!.spec, q3e);
     for (final m in app.clientsOf('quake3').where((m) => m.name != 'Quake3e' && m.source.isNotEmpty)) {

@@ -28,11 +28,12 @@ FakeUdpServer q3(FakeNetwork net, String host, int port) => net.udpServer(host, 
 /// A UT99 server on its query port (GameSpy 1).
 FakeUdpServer ut99(FakeNetwork net, String host, int qport) {
   final info = l1('\\hostname\\UT Server\\hostport\\${qport - 1}\\mapname\\DM-Deck16][\\numplayers\\2\\maxplayers\\16\\gametype\\DeathMatchPlus\\gamever\\436\\final\\\\queryid\\1.1');
+  final status = l1('\\hostname\\UT Server\\hostport\\${qport - 1}\\mapname\\DM-Deck16][\\numplayers\\2\\maxplayers\\16\\gametype\\DeathMatchPlus\\gamever\\436\\password\\False\\player_0\\Ben\\frags_0\\3\\ping_0\\40\\final\\\\queryid\\1.3');
   return net.udpServer(host, qport)
     ..onPrefix(l1('\\info\\'), [info])
     ..onPrefix(l1('\\basic\\\\info'), [info, l1('\\player_0\\Ben\\frags_0\\3\\ping_0\\40\\final\\\\queryid\\2.1')])
     ..onPrefix(l1('\\basic\\'), [l1('\\gamename\\ut\\gamever\\436\\location\\0\\final\\\\queryid\\1.2')])
-    ..onPrefix(l1('\\status\\'), [l1('\\password\\False\\final\\\\queryid\\1.3')])
+    ..onPrefix(l1('\\status\\'), [status])
     ..onPrefix(l1('\\players\\'), [l1('\\player_0\\Ben\\frags_0\\3\\ping_0\\40\\final\\\\queryid\\3.1')]);
 }
 
@@ -132,7 +133,7 @@ void main() {
       expect((await live).info?.name, 'UT Server');
     });
     print('detail and probe together:\n${r.wire.report()}');
-    expect(r.wire.kinds(uta).keys.toSet(), {r'\basic\', r'\players\'});
+    expect(r.wire.kinds(uta).keys.toSet(), {r'\status\'});
   });
 
   test('a UT99 detail names its query port, so the next query goes there again, not to the game port (rule 91)', () async {
@@ -250,8 +251,8 @@ void main() {
     final rows = await r.clock.run(() => probeList(r.q, d, eps), limitMs: 60000);
     final elapsed = r.clock.nowMs() - t0;
     expect(rows.length, 1010);
-    // Bulk (~3.6 s) + capped 2.5 s rest pass stays far below the old 10 s rest pass tail.
-    expect(elapsed, lessThan(9000));
+    // Bulk (25/20 ms router-safe massive pacing) + capped 2.5 s rest pass stays well below old 10 s rest tail.
+    expect(elapsed, lessThan(12000));
   });
 
   test('a server sent 30 packets at once gets 12, then one a second (rule 88)', () async {

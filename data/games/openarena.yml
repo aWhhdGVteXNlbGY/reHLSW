@@ -16,6 +16,21 @@ games:
       match:
         - version: ioq3\+oa.*
         - gamename: baseoa
+    modes:
+      0: Free For All
+      1: Tournament
+      2: Single Player
+      3: Team Deathmatch
+      4: Capture the Flag
+      5: One Flag CTF
+      6: Overload
+      7: Harvester
+      8: Elimination
+      9: CTF Elimination
+      10: Last Man Standing
+      11: Double Domination
+      12: Domination
+      13: Possession
 
 join-templates:
   games:

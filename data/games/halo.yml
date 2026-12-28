@@ -1,7 +1,7 @@
 games:
   halo:
-    title: HALO
-    keywords: halo
+    title: 'Halo: Combat Evolved'
+    keywords: halo, halo combat evolved, halo 1
     query:
       family: gs1
       lan-ports: 2302

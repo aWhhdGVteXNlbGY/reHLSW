@@ -18,6 +18,17 @@ games:
         - com_gamename: WorldofPadman
         - gamename: wop
         - version: wop .*
+    modes:
+      0: Free For All
+      1: Tournament
+      2: Single Player
+      3: Spray Your Color
+      4: Last Pad Standing
+      5: Team Deathmatch
+      6: Capture the Lolly
+      7: Spray Your Color Team
+      8: Big Balloon
+      9: Freeze Tag
 
 join-templates:
   games:

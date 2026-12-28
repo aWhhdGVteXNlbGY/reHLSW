@@ -477,10 +477,27 @@ class JoinController {
       final fresh = _fresh;
       final asked = fresh?.askedMono;
       if (fresh != null && fresh.key == rowKey(r.host, r.port) && asked != null && fresh.online && (model.mono() - asked).inMilliseconds < freshMs) {
-        return QuickAnswer(fresh.total, fresh.rec.max, fresh.rec.password);
+        final occ = serverOccupancy(fresh.rec, online: fresh.online);
+        return QuickAnswer(
+          occ.total,
+          fresh.rec.max,
+          fresh.rec.password,
+          humans: occ.humans,
+          bots: occ.bots,
+          botsByServer: botsCertain(fresh.rec) || fresh.rec.bots > fresh.rec.players,
+        );
       }
       final f = await model.net.probe(model.catalog.byName(r.game), r.host, r.port, r.qport);
-      return f == null ? null : QuickAnswer(f.players, f.max, f.password);
+      if (f == null) return null;
+      final occ = serverOccupancy(f);
+      return QuickAnswer(
+        occ.total,
+        f.max,
+        f.password,
+        humans: occ.humans,
+        bots: occ.bots,
+        botsByServer: botsCertain(f) || f.bots > f.players,
+      );
     },
     resolve: (h, ms) async => model.queryResolve?.call(h, ms),
     // 07 J7b: the server's mods, 4 s; -mod= with the installed ones, a question when some are missing
@@ -591,24 +608,40 @@ class JoinController {
 
   /// Auto-retry details for the details band (S12): the band shows them instead of asking itself.
   void Function(ListRow row, LiveResult live)? onRetryDetail;
+
+  /// Called right when Auto-retry starts watching [row].
+  void Function(ListRow row)? onAutoRetryStart;
+
+  /// Called whenever Auto-retry starts or stops so live tracking can pause or resume.
+  void Function()? onRetryChanged;
+
+  /// Maximum wait for a Steam-launched game process to appear before clearing playing status.
+  static const int steamAppearTimeoutMs = 90000;
+
   final AutoRetry _auto = AutoRetry();
 
-  static JoinRow rowOf(ListRow r) => JoinRow(
-    host: r.rec.host,
-    port: r.rec.port,
-    qport: r.rec.queryPort,
-    game: r.rec.game,
-    title: plainText(r.rec.name),
-    online: r.online,
-    locked: r.rec.password,
-    players: r.total,
-    max: r.rec.max,
-    invite: r.rec.invite,
-    folder: r.rec.folder,
-    proto: r.rec.proto,
-    version: r.rec.version,
-    rehldsWon: r.rec.rehldsWon,
-  );
+  static JoinRow rowOf(ListRow r) {
+    final occ = serverOccupancy(r.rec, online: r.online);
+    return JoinRow(
+      host: r.rec.host,
+      port: r.rec.port,
+      qport: r.rec.queryPort,
+      game: r.rec.game,
+      title: plainText(r.rec.name),
+      online: r.online,
+      locked: r.rec.password,
+      players: occ.total,
+      max: r.rec.max,
+      humans: occ.humans,
+      bots: occ.bots,
+      botsByServer: botsCertain(r.rec) || r.rec.bots > r.rec.players,
+      invite: r.rec.invite,
+      folder: r.rec.folder,
+      proto: r.rec.proto,
+      version: r.rec.version,
+      rehldsWon: r.rec.rehldsWon,
+    );
+  }
 
   /// The entries Connect using other client offers, read now (the library may have changed since the last join).
   List<JoinEntry> get choices {
@@ -659,7 +692,7 @@ class JoinController {
     }
     _readEntries();
     if (DebugLog.enabled) {
-      final full = r.rec.max > 0 && r.total >= r.rec.max;
+      final full = r.row.full;
       final run = _runningSample(r);
       DebugLog.log(
         'join',
@@ -792,6 +825,8 @@ class JoinController {
     if (DebugLog.enabled) {
       DebugLog.log('join', 'auto-retry start ${r.rec.host}:${r.rec.port} game=${_gameKeyOf(r)}');
     }
+    onAutoRetryStart?.call(r);
+    onRetryChanged?.call();
     model.rowsTouched();
     _auto
       ..on = true
@@ -922,14 +957,39 @@ class JoinController {
     }
 
     if (bySteam) {
-      unawaited(watchByName(clock, names, running, cancelled: () => stop.stopped, wait: (ms) => _wait(ms, stop)).then((_) => ended(), onError: (Object _) => ended()));
+      unawaited(_watchSteamByName(names, running, stop).then((_) => ended(), onError: (Object _) => ended()));
       return;
     }
     unawaited(followGame(clock, track, names, watched, ended, wait: (ms) => _wait(ms, stop)));
   }
 
+  /// Watches a Steam-launched game by process name with a 90 s appearance timeout so cancelled Steam dialogs do not pin playing.
+  Future<void> _watchSteamByName(
+    List<String> names,
+    bool Function(String name) running,
+    _StopJob stop,
+  ) {
+    var seen = false;
+    final start = clock.nowMs();
+    bool checkRunning(String n) {
+      if (running(n)) {
+        seen = true;
+        return true;
+      }
+      return false;
+    }
+
+    return watchByName(
+      clock,
+      names,
+      checkRunning,
+      cancelled: () => stop.stopped || (!seen && clock.nowMs() - start >= steamAppearTimeoutMs),
+      wait: (ms) => _wait(ms, stop),
+    );
+  }
+
   /// 07 J12a: a game started by Launch is followed like a joined one: the window shows [title] while it runs. [exe] its
-  /// program; [bySteam]: Steam starts it, so it is watched by its program names (seen and gone, or not seen in 3 minutes).
+  /// program; [bySteam]: Steam starts it, so it is watched by its program names (seen and gone, or not seen within 90 s).
   void followLaunch(String title, String exe, {required bool bySteam}) {
     if (_disposed) {
       return;
@@ -955,7 +1015,7 @@ class JoinController {
     }
 
     if (bySteam) {
-      unawaited(watchByName(clock, names, running, cancelled: () => stop.stopped, wait: (ms) => _wait(ms, stop)).then((_) => ended(), onError: (Object _) => ended()));
+      unawaited(_watchSteamByName(names, running, stop).then((_) => ended(), onError: (Object _) => ended()));
       return;
     }
     final track = stop.job != null ? ProcessTrack.job(stop) : ProcessTrack.process(() => !stop.stopped && names.any(running));
@@ -1211,7 +1271,7 @@ class JoinController {
     }
     _readEntries();
     if (DebugLog.enabled) {
-      final full = r.rec.max > 0 && r.total >= r.rec.max;
+      final full = r.row.full;
       final run = _runningSample(r);
       DebugLog.log(
         'join',
@@ -1245,7 +1305,7 @@ class JoinController {
       return const JoinOutcome('cancel');
     }
     if (DebugLog.enabled) {
-      final full = r.rec.max > 0 && r.total >= r.rec.max;
+      final full = r.row.full;
       final run = _runningSample(r);
       DebugLog.log(
         'join',
@@ -1312,6 +1372,7 @@ class JoinController {
     retrying = null;
     if (had) {
       model.rowsTouched();
+      onRetryChanged?.call();
     }
   }
 

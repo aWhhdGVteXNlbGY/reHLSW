@@ -915,12 +915,12 @@ abstract final class RehlswSize {
   static const double heightPingGraphBand = 40;
   static const double heightListMin = 103;
   static const double sizeBandInfoMin = 240;
-  static const double sizeBandPlayersMin = 200;
+  static const double sizeBandPlayersMin = 240;
   static const double sizeBandCvarsMin = 220;
   static const double spaceSplitterHit = 7;
   static const double sizeSidebar = 190;
   static const double sizeCaptionButton = 46;
-  static const double sizeNavItem = 112;
+  static const double sizeNavItem = 136;
   static const double sizeSwitch = 28;
   static const double sizeKnob = 12;
   static const double sizeScrollThin = 4;
@@ -1203,12 +1203,12 @@ class RehlswMetrics {
     heightPingGraphBand: 40,
     heightListMin: 103,
     sizeBandInfoMin: 240,
-    sizeBandPlayersMin: 200,
+    sizeBandPlayersMin: 240,
     sizeBandCvarsMin: 220,
     spaceSplitterHit: 7,
     sizeSidebar: 190,
     sizeCaptionButton: 46,
-    sizeNavItem: 112,
+    sizeNavItem: 136,
     sizeSwitch: 28,
     sizeKnob: 12,
     sizeScrollThin: 4,

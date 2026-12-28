@@ -205,12 +205,18 @@ class FakeNetwork implements Network {
   final List<Endpoint> httpSent = [];
 }
 
-class _FakeUdp implements UdpLink {
-  _FakeUdp(this.net, this.host, this.port) : q = PacketQueue(net.clock);
+class _FakeUdp implements UdpLink, TimedUdpLink, ReusableUdpLink {
+  _FakeUdp(this.net, this.host, this.port) : q = ItemQueue<(Uint8List, int)>(net.clock);
   final FakeNetwork net;
   final String host;
   final int port;
-  final PacketQueue q;
+  final ItemQueue<(Uint8List, int)> q;
+
+  @override
+  bool get isAlive => !q.closed;
+
+  @override
+  void drain() => q.clear();
 
   @override
   Future<void> send(List<int> b) async {
@@ -221,13 +227,20 @@ class _FakeUdp implements UdpLink {
     var at = net.replyDelayMs;
     for (final r in replies) {
       final d = at;
-      unawaited(net.clock.delay(d).then((_) => q.add(r)));
+      unawaited(net.clock.delay(d).then((_) => q.add((r, net.clock.nowMs()))));
       at += net.gapMs;
     }
   }
 
   @override
-  Future<Uint8List?> receive(int timeoutMs) => q.take(timeoutMs);
+  Future<Uint8List?> receive(int timeoutMs) async {
+    final m = await q.take(timeoutMs);
+    return m?.$1;
+  }
+
+  @override
+  Future<(Uint8List, int)?> receiveTimed(int timeoutMs) => q.take(timeoutMs);
+
   @override
   void close() => q.close();
 }

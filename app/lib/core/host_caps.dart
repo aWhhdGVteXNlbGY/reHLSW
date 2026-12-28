@@ -23,10 +23,10 @@ const String needsDesktopQueriesNote = 'Live server queries require the [[deskto
 const String snapshotDetailsDesktopNote = 'Live ping, players, cvars, and add-ons require the [[desktop app]].';
 
 /// Dismissible Web Lite strip below the mobile and tablet top bar.
-const String webLiteStripNote = 'Web Lite: snapshot data. Live queries need the [[desktop app]].';
+const String webLiteStripNote = 'reHLSW Web: snapshot data. Live queries need the [[desktop app]].';
 
 /// Shown in the Add a server dialog on Web Lite.
-const String addServerWebLiteNote = 'Web Lite only shows servers from the public snapshot. Direct IP:port queries require the [[desktop app]].';
+const String addServerWebLiteNote = 'reHLSW Web only shows servers from the public snapshot. Direct IP:port queries require the [[desktop app]].';
 
 /// Tooltip on the disabled Latency filter in Web Lite.
 const String livePingDesktopTip = 'Live ping requires the desktop app.';

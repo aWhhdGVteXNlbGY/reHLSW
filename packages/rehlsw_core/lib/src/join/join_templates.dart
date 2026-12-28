@@ -88,22 +88,49 @@ class JoinTemplates {
   Map<dynamic, dynamic> get lists => _root['lists'] is Map ? _root['lists'] as Map : const {};
   Map<dynamic, dynamic> get mods => _root['mods'] is Map ? _root['mods'] as Map : const {};
 
-  static String _norm(String s) => s.toLowerCase().replaceAll(RegExp('[^a-z0-9]'), '');
+  static final RegExp _normRx = RegExp('[^a-z0-9]');
+  static String _norm(String s) => s.toLowerCase().replaceAll(_normRx, '');
+
+  int _cacheGen = -1;
+  Map<String, String>? _gamesByNormName;
+  final Map<GameDef, (String, String)> _keyCache = Map<GameDef, (String, String)>.identity();
+
+  void _ensureCache() {
+    final gen = catalog.generation;
+    if (_cacheGen == gen && _gamesByNormName != null) return;
+    _cacheGen = gen;
+    _keyCache.clear();
+    final map = <String, String>{};
+    for (final kv in games.entries) {
+      final k = '${kv.key}';
+      // the template of an own game (08 G56) is reached by its game's key only, never by a name it claims
+      if (k.startsWith('own_')) continue;
+      final g = kv.value;
+      if (g is Map && g['name'] is String) {
+        map.putIfAbsent(_norm(g['name'] as String), () => k);
+      }
+    }
+    _gamesByNormName = map;
+  }
 
   /// The template key of a game and its default mod ("" = none).
   (String, String) keyFor(GameDef? d) {
     if (d == null) return ('', '');
+    _ensureCache();
+    final cached = _keyCache[d];
+    if (cached != null) return cached;
+    (String, String) res = ('', '');
     final b = builtInTemplates[d.key];
-    if (b != null && games.containsKey(b.$1)) return b;
-    if (d.templateKey.isNotEmpty && games.containsKey(d.templateKey)) return (d.templateKey, '');
-    final n = _norm(d.name);
-    for (final kv in games.entries) {
-      final g = kv.value;
-      // the template of an own game (08 G56) is reached by its game's key only, never by a name it claims
-      if ('${kv.key}'.startsWith('own_')) continue;
-      if (g is Map && g['name'] is String && _norm(g['name'] as String) == n) return (kv.key as String, '');
+    if (b != null && games.containsKey(b.$1)) {
+      res = b;
+    } else if (d.templateKey.isNotEmpty && games.containsKey(d.templateKey)) {
+      res = (d.templateKey, '');
+    } else {
+      final matched = _gamesByNormName![_norm(d.name)];
+      if (matched != null) res = (matched, '');
     }
-    return ('', '');
+    if (_keyCache.length < 2048) _keyCache[d] = res;
+    return res;
   }
 
   /// The key a shared list file writes (Half-Life Steam is "HL").
@@ -195,10 +222,12 @@ class JoinTemplates {
     return folder;
   }
 
-  /// The game's own folder, no mod (06 S0): the template's noMod, Quake 2 baseq2, QuakeWorld qw and id1, Quake 3 baseq3.
+  /// The game's own folder, no mod (06 S0): the game's declared folders, the template's noMod, and per-family base folders.
   bool isBaseFolder(GameDef? d, String folder) {
     final f = folder.trim().toLowerCase();
     if (f.isEmpty) return false;
+    final folders = d?.folders;
+    if (folders != null && folders.any((x) => x.toLowerCase() == f)) return true;
     final k = keyFor(d).$1;
     if (k.isNotEmpty && _s(_g(k), 'noMod').toLowerCase() == f) return true;
     return switch (d?.family) {
@@ -209,10 +238,24 @@ class JoinTemplates {
         'q3rally' => f == 'baseq3r' || f == 'baseq3',
         'urbanterror' => f == 'q3ut4' || f.startsWith('q3urt'),
         'warfork' => f == 'basewf',
+        'warsow' => f == 'basewsw',
         'unvanquished' => f == 'base',
+        'jediknight2' => f == 'base' || f == 'basejk' || f == 'basemv',
         'jediacademy' => f == 'base' || f == 'basejk' || f == 'basejka',
+        'eliteforce' => f == 'baseef',
+        'eliteforce2' => f == 'base',
+        'rtcw' => f == 'main',
+        'wolfenstein_et' => f == 'etmain',
+        'padman' => f == 'wop',
+        'smokinguns' => f == 'smokinguns',
         'soldierfortune2' => f == 'base' || f == 'sof2mp',
         _ => f == 'baseq3',
+      },
+      'goldsrc' => switch (d?.key) {
+        'spaceengineers' => f == 'space engineers' || f == 'spaceengineers',
+        'counterstrike_go' => f == 'csgo',
+        'blackmesa' => f == 'bms',
+        _ => false,
       },
       _ => false,
     };
@@ -306,7 +349,7 @@ class JoinTemplates {
       t.replaceAll('<SCREENW>', s.$1).replaceAll('<SCREENH>', s.$2).replaceAll('<SCREENHZ>', s.$3);
 
   List<String>? _core(GameDef? d, String host, int port, String pw, String mod, String player, List<String> chk, String extra, bool validate, {int qport = 0}) {
-    final (key, _) = keyFor(d);
+    final (key, defMod) = keyFor(d);
     if (key.isEmpty) return null;
     final g = _g(key);
     final connect = _v(g, 'connect');
@@ -314,7 +357,8 @@ class JoinTemplates {
     if (validate && (!templateHostRx.hasMatch(host) || port < 1 || port > 65535)) return null;
     final scr = _screen(chk);
     final qp = qport > 0 ? qport : port;
-    final okMod = mod.isNotEmpty && (!validate || templateModRx.hasMatch(mod)) && !isBaseFolder(d, mod);
+    final isDefMod = defMod.isNotEmpty && mod.toLowerCase() == defMod.toLowerCase();
+    final okMod = mod.isNotEmpty && (!validate || templateModRx.hasMatch(mod)) && (isDefMod || !isBaseFolder(d, mod));
     final isUrlTpl = _s(g, 'type') == 'URL';
     final pwTpl = _v(g, 'password') ?? const <String>[];
     final scriptForm = connect.any((t) => t.contains('<PASSWORD>') && t.contains(' ')) ||

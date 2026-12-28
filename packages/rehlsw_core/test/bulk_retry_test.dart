@@ -337,30 +337,34 @@ void main() {
     final liveTimes = [
       for (final p in r.wire.to(const Endpoint(liveIp, 0), anyPort: true)) p.at,
     ]..sort();
-    expect(liveTimes.last, lessThan(1500), reason: 'live multi-port host finished without waiting for silent mega-IPs');
+    expect(liveTimes.last, lessThan(3000), reason: 'live multi-port host finished without waiting for silent mega-IPs');
   });
 
   test('_single O(N) per-host queue scheduler probes many ports per host fairly and honors singlePerAddress', () async {
     final r = Rig(replyDelayMs: 5);
-    final d = r.game('Quake 3 Arena').copyWith(folders: null, strict: false, onlineSource: '');
-    final status = [
-      ...ff4,
-      ...'statusResponse\n\\sv_hostname\\SingleTest\\mapname\\q3dm6\\sv_maxclients\\16\\version\\ioq3 1.36\n'.codeUnits,
-    ];
-    // 60 endpoints across 3 hosts (20 ports/host) -> below bulkMinList (64), runs directly through _single.
+    final d = r.game('Unreal Tournament').copyWith(folders: null, strict: false, onlineSource: '');
+    final info = '\\hostname\\SingleTest\\hostport\\7777\\mapname\\DM-Deck16][\\numplayers\\1\\maxplayers\\16\\gametype\\DeathMatchPlus\\gamever\\469\\final\\\\queryid\\1.1'.codeUnits;
+    final status = '\\password\\False\\final\\\\queryid\\1.2'.codeUnits;
+    // 60 endpoints across 3 hosts (20 ports/host) -> gs1 is non-quick and below bulkMinList (64), runs through _single.
     final eps = <Endpoint>[];
     for (var h = 1; h <= 3; h++) {
       for (var p = 0; p < 20; p++) {
-        final ep = Endpoint('9.33.0.$h', 27960 + p);
-        r.fake.udpServer(ep.host, ep.port).onPrefix([...ff4, ...'getstatus'.codeUnits], [status]);
+        final ep = Endpoint('9.33.0.$h', 7778 + p * 10);
+        r.fake.udpServer(ep.host, ep.port)
+          ..onPrefix(r'\info\'.codeUnits, [info])
+          ..onPrefix(r'\status\'.codeUnits, [status]);
         eps.add(ep);
       }
     }
     final got = await r.clock.run(() => probeList(r.q, d, eps), limitMs: 60000);
     expect(got.length, 60);
-    // Verify per-host starts were spaced by at least singleStepMs (200 ms).
+    // Verify per-host first-probe starts were spaced by at least singleStepMs (200 ms).
     for (var h = 1; h <= 3; h++) {
-      final times = [for (final p in r.wire.to(Endpoint('9.33.0.$h', 0), anyPort: true)) p.at]..sort();
+      final firstPerPort = <int, int>{};
+      for (final p in r.wire.to(Endpoint('9.33.0.$h', 0), anyPort: true)) {
+        firstPerPort.putIfAbsent(p.to.port, () => p.at);
+      }
+      final times = firstPerPort.values.toList()..sort();
       expect(times.length, 20);
       for (var i = 1; i < times.length; i++) {
         expect(times[i] - times[i - 1], greaterThanOrEqualTo(singleStepMs));

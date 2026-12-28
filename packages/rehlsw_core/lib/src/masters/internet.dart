@@ -51,6 +51,7 @@ class InternetResult {
     this.steamPlayers = const {},
     this.playerSnaps = const [],
     this.feedUsed = false,
+    this.unprobedKeys = const {},
   });
 
   /// 02 rule 11: the follow ups of the pass, started when it ended: [rows] with their results, same order; null = none.
@@ -76,6 +77,9 @@ class InternetResult {
 
   /// True when the static CDN feed delivered the list (false on Steam Web API or community master fallback).
   final bool feedUsed;
+
+  /// Lowercased `host:port` keys of mega-feed rows intentionally skipped during the initial probe pass.
+  final Set<String> unprobedKeys;
 }
 
 /// The source kinds [internetList] reads.
@@ -109,9 +113,10 @@ Future<InternetResult> internetList(QueryEnv env, GameDef d,
     ProbeProgress? progress,
     SourcesSink? sources,
     Set<String> off = const {},
+    bool Function(String host)? probeHost,
     bool Function()? cancelled}) {
   return InternetLists(env, cache: cache, blacklists: blacklists, steamKey: steamKey, feedUrl: feedUrl, feed: feed, feedGames: feedGames)
-      .list(d, status: status, progress: progress, sources: sources, off: off, cancelled: cancelled);
+      .list(d, status: status, progress: progress, sources: sources, off: off, probeHost: probeHost, cancelled: cancelled);
 }
 
 /// The switched off sources of a game from its setting text (names split by commas, 50 at most).
@@ -157,6 +162,7 @@ class InternetLists {
       ListSink? listed,
       RowSink? found,
       SourcesSink? sources,
+      bool Function(String host)? probeHost,
       bool Function()? cancelled,
       bool runFollowUps = true}) async {
     final gen = ++_scanGen;
@@ -271,8 +277,17 @@ class InternetLists {
           found: toRow,
           cancelled: cancelled,
         );
-        final feedRes = await _nonSteamStaticFeed(d, normFeed, status, feedRun, scan, keptByRow: keptByRow);
+        final feedRes = await _nonSteamStaticFeed(
+          d,
+          normFeed,
+          status,
+          feedRun,
+          scan,
+          keptByRow: keptByRow,
+          probeHost: probeHost,
+        );
         if (feedRes != null) {
+          final feedUnprobed = feedRes.unprobedKeys;
           final kept = [
             for (final f in feedRes.rows)
               if (keptByRow.contains(f) || (!droppedByRow.contains(f) && listKeeps(catalog, d, f)))
@@ -283,11 +298,14 @@ class InternetLists {
           if (!stopped && kept.isNotEmpty) {
             judgeLiveRows(kept, [for (final f in kept) fakeItemOf(f, family: d.family)]);
           }
+          scan.closed = true;
           if (DebugLog.enabled) {
             final srcSummary = [for (final s in book.finalList) '${s.name}:${s.count}(${s.provider})'].join(',');
+            final listedCount = book.listedCount > feedRes.rows.length ? book.listedCount : feedRes.rows.length;
+            final summaryAnswered = answeredKeys.isNotEmpty ? answeredKeys.length : (d.family.isEmpty ? kept.length : 0);
             DebugLog.log(
               'master',
-              'summary game=${d.key} sources=[$srcSummary] listed=${feedRes.rows.length} answered=${answeredKeys.length} kept=${kept.length} leftOut=${feedRes.leftOut} feedUsed=${feedRes.feedUsed}',
+              'summary game=${d.key} sources=[$srcSummary] listed=$listedCount answered=$summaryAnswered kept=${kept.length} leftOut=${feedRes.leftOut} feedUsed=${feedRes.feedUsed}',
             );
           }
           return InternetResult(
@@ -299,6 +317,7 @@ class InternetLists {
             sources: book.finalList,
             playerSnaps: snaps,
             feedUsed: feedRes.feedUsed,
+            unprobedKeys: feedUnprobed,
           );
         }
       }
@@ -311,9 +330,14 @@ class InternetLists {
         };
     final results = await Future.wait([
       for (var i = 0; i < parts.length; i++)
-        _part(parts.length == 1 && parts[i] == d.onlineSource ? d : d.copyWith(onlineSource: parts[i]), status,
-                MasterRun(progress: per(i), listed: toList, found: toRow, cancelled: cancelled), scan, ownSlot: ownSlot)
-            .catchError((Object e) => InternetResult(const [], note: plainFailure(e))),
+        _part(
+          parts.length == 1 && parts[i] == d.onlineSource ? d : d.copyWith(onlineSource: parts[i]),
+          status,
+          MasterRun(progress: per(i), listed: toList, found: toRow, cancelled: cancelled),
+          scan,
+          ownSlot: ownSlot,
+          probeHost: probeHost,
+        ).catchError((Object e) => InternetResult(const [], note: plainFailure(e))),
     ]);
     final seen = <String>{};
     final rows = <ServerRecord>[];
@@ -323,9 +347,18 @@ class InternetLists {
         if (seen.add(f.invite.isNotEmpty ? f.invite : '${f.host.toLowerCase()}:${f.port}')) rows.add(f);
       }
     }
+    final unprobedKeys = <String>{for (final r in results) ...r.unprobedKeys};
+    bool isBareUnprobed(ServerRecord f) =>
+        unprobedKeys.isNotEmpty &&
+        f.invite.isEmpty &&
+        f.name.isEmpty &&
+        f.folder.isEmpty &&
+        f.appId == 0 &&
+        f.raw == null &&
+        unprobedKeys.contains('${f.host.toLowerCase()}:${f.port}');
     final kept = [
       for (final f in rows)
-        if (keptByRow.contains(f) || (!droppedByRow.contains(f) && listKeeps(catalog, d, f)))
+        if (keptByRow.contains(f) || isBareUnprobed(f) || (!droppedByRow.contains(f) && listKeeps(catalog, d, f)))
           f.game == d.name ? f : f.copyWith(game: d.name)
     ];
     final keptKeys = <String>{
@@ -357,11 +390,14 @@ class InternetLists {
     if (!stopped && kept.isNotEmpty) {
       judgeLiveRows(kept, [for (final f in kept) fakeItemOf(f, family: d.family)]);
     }
+    scan.closed = true;
     if (DebugLog.enabled) {
       final srcSummary = [for (final s in book.finalList) '${s.name}:${s.count}(${s.provider})'].join(',');
+      final listedCount = book.listedCount > rows.length ? book.listedCount : rows.length;
+      final summaryAnswered = answeredKeys.isNotEmpty ? answeredKeys.length : (d.family.isEmpty ? kept.length : 0);
       DebugLog.log(
         'master',
-        'summary game=${d.key} sources=[$srcSummary] listed=${rows.length} answered=${answeredKeys.length} kept=${kept.length} leftOut=$leftOut feedUsed=$feedUsed',
+        'summary game=${d.key} sources=[$srcSummary] listed=$listedCount answered=$summaryAnswered kept=${kept.length} leftOut=$leftOut feedUsed=$feedUsed',
       );
     }
     return InternetResult(kept,
@@ -374,7 +410,8 @@ class InternetLists {
         sources: book.finalList,
         steamPlayers: steamPlayers,
         playerSnaps: snaps,
-        feedUsed: feedUsed);
+        feedUsed: feedUsed,
+        unprobedKeys: unprobedKeys);
   }
 
   static bool _isHttpsJsonSource(List<String> parts) => parts.any((p) {
@@ -403,6 +440,7 @@ class InternetLists {
     MasterRun run,
     _ScanCache scan, {
     required Set<ServerRecord> keptByRow,
+    bool Function(String host)? probeHost,
   }) async {
     final reader = feed ?? StaticFeed(env, wallNow: wallNow);
     final feedHost = Uri.tryParse(normFeed)?.host ?? '';
@@ -448,7 +486,23 @@ class InternetLists {
     }
 
     run.listed?.call(cleanRows);
-    status?.call('Asking ${counted(cleanRows.length, 'server')}');
+    final List<ServerRecord> toProbe;
+    final Set<String> unprobedKeys;
+    if (probeHost == null) {
+      toProbe = cleanRows;
+      unprobedKeys = const <String>{};
+    } else {
+      toProbe = <ServerRecord>[];
+      unprobedKeys = <String>{};
+      for (final f in cleanRows) {
+        if (probeHost(f.host)) {
+          toProbe.add(f);
+        } else {
+          unprobedKeys.add('${f.host.toLowerCase()}:${f.port}');
+        }
+      }
+    }
+    status?.call('Asking ${counted(toProbe.length, 'server')}');
 
     final snapByQuery = <String, ServerRecord>{};
     for (final f in cleanRows) {
@@ -467,12 +521,12 @@ class InternetLists {
 
     final liveByQuery = <String, ServerRecord>{};
     final liveByGame = <String, ServerRecord>{};
-    final probed = d.family.isEmpty
+    final probed = (d.family.isEmpty || toProbe.isEmpty)
         ? const <ServerRecord>[]
         : await probeListed(
             env,
             d,
-            [for (final f in cleanRows) Endpoint(f.host, f.queryPort > 0 ? f.queryPort : f.port)],
+            [for (final f in toProbe) Endpoint(f.host, f.queryPort > 0 ? f.queryPort : f.port)],
             MasterRun(
               collect: run.collect,
               limit: run.limit,
@@ -486,7 +540,7 @@ class InternetLists {
                 run.found?.call(aligned);
               },
             ),
-            emptyEps: {for (final f in cleanRows) if (f.players <= 0) Endpoint(f.host, f.queryPort > 0 ? f.queryPort : f.port)},
+            emptyEps: {for (final f in toProbe) if (f.players <= 0) Endpoint(f.host, f.queryPort > 0 ? f.queryPort : f.port)},
           );
     if (run.cancelled?.call() ?? false) return InternetResult(const []);
 
@@ -513,7 +567,7 @@ class InternetLists {
         merged.add(snap);
       }
     }
-    return InternetResult(merged, leftOut: fakeLog.length, fakeLog: fakeLog, feedUsed: true);
+    return InternetResult(merged, leftOut: fakeLog.length, fakeLog: fakeLog, feedUsed: true, unprobedKeys: unprobedKeys);
   }
 
   /// Refresh all (05 L26): master answers older than a minute are asked again (rules 54, 68).
@@ -715,25 +769,95 @@ class InternetLists {
     }
   }
 
-  Future<InternetResult> _probe(GameDef d, Iterable<Endpoint> eps, String none, void Function(String)? status, MasterRun run) async {
+  Future<InternetResult> _probe(
+    GameDef d,
+    Iterable<Endpoint> eps,
+    String none,
+    void Function(String)? status,
+    MasterRun run, {
+    bool Function(String host)? probeHost,
+    bool keepSkipped = true,
+  }) async {
     if (run.cancelled?.call() ?? false) return InternetResult(const []);
     final all = targets(eps.toSet()).toList();
     if (all.isEmpty) return InternetResult(const [], note: none);
-    status?.call('Asking ${counted(all.length, 'server')}');
+    final List<Endpoint> toProbe;
+    final List<Endpoint> skipped;
+    if (probeHost == null) {
+      toProbe = all;
+      skipped = const <Endpoint>[];
+    } else {
+      toProbe = <Endpoint>[];
+      skipped = <Endpoint>[];
+      for (final e in all) {
+        if (probeHost(e.host)) {
+          toProbe.add(e);
+        } else {
+          skipped.add(e);
+        }
+      }
+    }
+    status?.call('Asking ${counted(toProbe.length, 'server')}');
     run.listed?.call(pendingRows(d, all));
-    final rows = await probeList(Queries(env), d, all, progress: run.progress, found: run.found, cancelled: run.cancelled);
+    final rows = toProbe.isEmpty
+        ? <ServerRecord>[]
+        : await probeList(Queries(env), d, toProbe, progress: run.progress, found: run.found, cancelled: run.cancelled);
+    if (skipped.isNotEmpty && keepSkipped) {
+      final unprobedKeys = <String>{};
+      final haveKeys = {for (final f in rows) '${f.host.toLowerCase()}:${f.port}'};
+      final out = List<ServerRecord>.of(rows);
+      for (final e in skipped) {
+        final k = '${e.host.toLowerCase()}:${e.port}';
+        if (haveKeys.add(k)) {
+          out.add(ServerRecord(name: '', game: d.name, players: 0, max: 0, map: '', pingMs: 0, host: e.host, port: e.port, queryPort: e.port));
+          unprobedKeys.add(k);
+        }
+      }
+      return InternetResult(out, unprobedKeys: unprobedKeys);
+    }
     return InternetResult(rows, note: rows.isEmpty ? 'The master servers listed servers but none answered.' : '');
   }
 
   /// 03 rule 11b: each master answer of a source goes to the queries as it arrives (05 L0), one pass at a time as Valve
   /// lists do (rule 11a); a pass takes every address that came in meanwhile, an address listed twice is asked once.
   /// [none] is the note when nothing was listed.
-  Future<InternetResult> _stream(GameDef d, List<Future<List<Endpoint>>> lists, String Function() none, void Function(String)? status,
-      MasterRun run) async {
+  Future<InternetResult> _stream(
+    GameDef d,
+    List<Future<List<Endpoint>>> lists,
+    String Function() none,
+    void Function(String)? status,
+    MasterRun run, {
+    bool Function(String host)? probeHost,
+  }) =>
+      _streamFed(
+        d,
+        [
+          for (final f in lists)
+            (emit) async {
+              emit(await f);
+            },
+        ],
+        none,
+        status,
+        run,
+        probeHost: probeHost,
+      );
+
+  /// Streaming master runner where each master producer may emit multiple lists incrementally (for example per protocol or per GS1 pair)
+  /// while still short-circuiting dead masters within the same producer.
+  Future<InternetResult> _streamFed(
+    GameDef d,
+    List<Future<void> Function(void Function(List<Endpoint>) emit)> producers,
+    String Function() none,
+    void Function(String)? status,
+    MasterRun run, {
+    bool Function(String host)? probeHost,
+  }) async {
     final set = TargetSet();
     final pending = <Endpoint>[];
+    final skipped = <Endpoint>[];
     final rows = <ServerRecord>[];
-    var open = lists.length, listed = 0;
+    var open = producers.length, listed = 0, probeListedCount = 0;
     Completer<void>? wake;
     void poke() {
       final w = wake;
@@ -741,15 +865,35 @@ class InternetLists {
       w?.complete();
     }
 
-    for (final f in lists) {
-      unawaited(f.then((l) {
-        if (run.cancelled?.call() ?? false) return;
-        final fresh = set.add(l);
-        if (fresh.isEmpty) return;
-        listed += fresh.length;
-        run.listed?.call(pendingRows(d, fresh));
+    void emit(List<Endpoint> l) {
+      if (run.cancelled?.call() ?? false) return;
+      final fresh = set.add(l);
+      if (fresh.isEmpty) return;
+      listed += fresh.length;
+      run.listed?.call(pendingRows(d, fresh));
+      if (probeHost == null) {
+        probeListedCount += fresh.length;
         pending.addAll(fresh);
-      }, onError: (Object _) {}).whenComplete(() {
+        poke();
+      } else {
+        var added = false;
+        for (final e in fresh) {
+          if (probeHost(e.host)) {
+            probeListedCount++;
+            pending.add(e);
+            added = true;
+          } else {
+            skipped.add(e);
+          }
+        }
+        if (added) {
+          poke();
+        }
+      }
+    }
+
+    for (final p in producers) {
+      unawaited(p(emit).catchError((Object _) {}).whenComplete(() {
         open--;
         poke();
       }));
@@ -762,9 +906,19 @@ class InternetLists {
         await (wake = Completer<void>()).future;
         continue;
       }
+      // Coalesce fast masters for up to 250 ms before launching the first probe batch when multiple independent masters are running.
+      if (asked == 0 && open > 1) {
+        final coalesceUntil = env.clock.nowMs() + 250;
+        while (open > 1 && !(run.cancelled?.call() ?? false)) {
+          final left = coalesceUntil - env.clock.nowMs();
+          if (left <= 0) break;
+          await env.clock.delay(left < 50 ? left : 50);
+        }
+        if (run.cancelled?.call() ?? false) break;
+      }
       final batch = List.of(pending);
       pending.clear();
-      status?.call('Asking $listed servers');
+      status?.call('Asking $probeListedCount servers');
       final a0 = asked, n0 = answered;
       final got = await probeList(Queries(env), d, batch,
           progress: p == null ? null : (a, n) => p(a0 + a, n0 + n), found: run.found, cancelled: run.cancelled);
@@ -774,10 +928,30 @@ class InternetLists {
     }
     if (run.cancelled?.call() ?? false) return InternetResult(rows);
     if (listed == 0) return InternetResult(const [], note: none());
+    if (skipped.isNotEmpty) {
+      final unprobedKeys = <String>{};
+      final haveKeys = {for (final f in rows) '${f.host.toLowerCase()}:${f.port}'};
+      for (final e in skipped) {
+        final k = '${e.host.toLowerCase()}:${e.port}';
+        if (haveKeys.add(k)) {
+          rows.add(ServerRecord(name: '', game: d.name, players: 0, max: 0, map: '', pingMs: 0, host: e.host, port: e.port, queryPort: e.port));
+          unprobedKeys.add(k);
+        }
+      }
+      return InternetResult(rows, unprobedKeys: unprobedKeys);
+    }
     return InternetResult(rows, note: rows.isEmpty ? 'The master servers listed servers but none answered.' : '');
   }
 
-  Future<InternetResult> _part(GameDef d, void Function(String)? status, MasterRun run, _ScanCache scan, {bool ownSlot = false}) async {
+  Future<InternetResult> _part(
+    GameDef d,
+    void Function(String)? status,
+    MasterRun run,
+    _ScanCache scan, {
+    bool ownSlot = false,
+    bool Function(String host)? probeHost,
+  }) async {
+    if (run.cancelled?.call() ?? false) return InternetResult(const []);
     Future<List<Endpoint>> cached(String key, Future<List<Endpoint>> Function() ask) => scan.list<Endpoint>(key, ask);
     final src = d.onlineSource;
     final i = src.indexOf(':');
@@ -799,16 +973,21 @@ class InternetLists {
       final unique = hosts.toSet();
       final ips = await Future.wait([
         for (final h in unique)
-          scan.book.isOff(h) ? Future<String?>.value() : env.masters.resolve(env.net, h),
+          (run.cancelled?.call() ?? false) || scan.book.isOff(h)
+              ? Future<String?>.value()
+              : env.masters.resolve(env.net, h),
       ]);
       return {for (final (i, h) in unique.indexed) h: ips[i]};
     }
+
+    final deadMasters = <String>{};
 
     switch (kind) {
       case 'won2':
         final ms = slot(catalog.masterLists['won2'] ?? const <String>[]);
         final parsed = [for (final m in ms) (m, splitHostPort(m.replaceAll('/', ':'), 27010))];
         final ips = await resolveHosts([for (final (_, hp) in parsed) hp.$1]);
+        if (run.cancelled?.call() ?? false) return InternetResult(const []);
         final seen = <String>{};
         final lists = <Future<List<Endpoint>>>[];
         for (final (m, (host, port)) in parsed) {
@@ -816,65 +995,130 @@ class InternetLists {
           final ip = ips[host];
           if (!scan.isOff(key) && ip != null && !seen.add('$ip:$port')) continue;
           asking(m);
-          lists.add(cached(key, () => wonList(env, m.replaceAll('/', ':'))));
+          lists.add(cached(key, () => wonList(env, m.replaceAll('/', ':'), cancelled: run.cancelled)));
         }
-        return _stream(d, lists, () => 'No WON master server answered.', status, run);
+        return _stream(d, lists, () => 'No WON master server answered.', status, run, probeHost: probeHost);
       case 'dpmaster':
         final ms = slot(catalog.masterLists['dpmaster'] ?? const <String>[]);
         final parsed = [for (final m in ms) (m, splitHostPort(m.replaceAll('/', ':'), 27950))];
         final ips = await resolveHosts([for (final (_, hp) in parsed) hp.$1]);
+        if (run.cancelled?.call() ?? false) return InternetResult(const []);
         final seen = <String>{};
-        final lists = <Future<List<Endpoint>>>[];
+        final byMaster = <String, List<(String, String, String)>>{};
         for (final (m, (host, port)) in parsed) {
           final ip = ips[host];
+          final mKey = ip != null ? '$ip:$port' : m;
           for (final pr in dpmasterProtocols) {
             final key = 'dp:$m:$pr';
             if (!scan.isOff(key) && ip != null && !seen.add('$ip:$port:$pr')) continue;
-            lists.add(cached(key, () {
-              asking(m);
-              return dpmasterList(env, m.replaceAll('/', ':'), pr);
-            }));
+            (byMaster[mKey] ??= []).add((m, pr, key));
           }
         }
-        return _stream(d, lists, () => 'No Quake 3 master server answered.', status, run);
+        final producers = <Future<void> Function(void Function(List<Endpoint>))>[
+          for (final entry in byMaster.entries)
+            (emit) async {
+              for (final (m, pr, key) in entry.value) {
+                if ((run.cancelled?.call() ?? false) || deadMasters.contains(entry.key)) break;
+                var heard = false;
+                var askedLive = false;
+                final got = await cached(key, () {
+                  askedLive = true;
+                  asking(m);
+                  return dpmasterList(env, m.replaceAll('/', ':'), pr,
+                      answered: () => heard = true, cancelled: run.cancelled);
+                });
+                emit(got);
+                if (askedLive && !heard && got.isEmpty && !(run.cancelled?.call() ?? false)) {
+                  deadMasters.add(entry.key);
+                }
+              }
+            },
+        ];
+        return _streamFed(d, producers, () => 'No Quake 3 master server answered.', status, run, probeHost: probeHost);
       case 'dp':
         final ms = _entries(slot([arg], parts: 3).join(',')).where((e) => e.length == 3).toList();
         final ips = await resolveHosts([for (final m in ms) m[0]]);
+        if (run.cancelled?.call() ?? false) return InternetResult(const []);
         final seen = <String>{};
-        final lists = <Future<List<Endpoint>>>[];
+        final byMaster = <String, List<(List<String>, String)>>{};
         for (final m in ms) {
           final port = int.tryParse(m[1]) ?? 27950;
           final key = 'dp:${m[0]}:${m[1]}:${m[2]}';
           final ip = ips[m[0]];
           if (!scan.isOff(key) && ip != null && !seen.add('$ip:$port:${m[2].trim().toLowerCase()}')) continue;
-          lists.add(cached(key, () {
-            asking(m[0]);
-            return dpmasterList(env, '${m[0]}:${m[1]}', m[2]);
-          }));
+          final mKey = ip != null ? '$ip:$port' : '${m[0]}:$port';
+          (byMaster[mKey] ??= []).add((m, key));
         }
-        return _stream(d, lists, () => 'No master server answered.', status, run);
+        final producers = <Future<void> Function(void Function(List<Endpoint>))>[
+          for (final entry in byMaster.entries)
+            (emit) async {
+              for (final (m, key) in entry.value) {
+                if ((run.cancelled?.call() ?? false) || deadMasters.contains(entry.key)) break;
+                var heard = false;
+                var askedLive = false;
+                final got = await cached(key, () {
+                  askedLive = true;
+                  asking(m[0]);
+                  return dpmasterList(env, '${m[0]}:${m[1]}', m[2],
+                      answered: () => heard = true, cancelled: run.cancelled);
+                });
+                emit(got);
+                if (askedLive && !heard && got.isEmpty && !(run.cancelled?.call() ?? false)) {
+                  deadMasters.add(entry.key);
+                }
+              }
+            },
+        ];
+        return _streamFed(d, producers, () => 'No master server answered.', status, run, probeHost: probeHost);
       case 'qwm' || 'q2m' || 'd3m' || 'cubem' || 'zanm' || 'odamexm':
         final dflt = const {'qwm': 27000, 'q2m': 27900, 'd3m': 27650, 'cubem': 28787, 'zanm': 15300, 'odamexm': 15000}[kind]!;
-        final read = switch (kind) {
-          'qwm' => qwList,
-          'q2m' => q2List,
-          'd3m' => d3List,
-          'cubem' => cubeList,
-          'zanm' => zandronumList,
-          _ => odamexList,
-        };
         final asks = [
           for (final m in _entries(slot([arg]).join(',')))
             cached('$kind:${m.join('/')}', () {
               asking(m[0]);
-              return read(env, m[0], _port(m, dflt));
+              final p = _port(m, dflt);
+              return switch (kind) {
+                'qwm' => qwList(env, m[0], p, cancelled: run.cancelled),
+                'q2m' => q2List(env, m[0], p, cancelled: run.cancelled),
+                'd3m' => d3List(env, m[0], p, cancelled: run.cancelled),
+                'cubem' => cubeList(env, m[0], p, cancelled: run.cancelled),
+                'zanm' => zandronumList(env, m[0], p, cancelled: run.cancelled),
+                _ => odamexList(env, m[0], p, cancelled: run.cancelled),
+              };
             }),
         ];
-        if (kind != 'odamexm' && kind != 'zanm') return _stream(d, asks, () => 'The master server did not answer.', status, run);
+        if (kind != 'odamexm' && kind != 'zanm') {
+          return _stream(d, asks, () => 'The master server did not answer.', status, run, probeHost: probeHost);
+        }
         final lists = await Future.wait(asks);
+        if (run.cancelled?.call() ?? false) return InternetResult(const []);
         final family = kind == 'odamexm' ? 'odamex' : 'zandronum';
-        final r = await _probe(doomProbeDef(catalog, d, family), lists.expand((x) => x), 'The master server did not answer.', status, run);
-        return InternetResult(doomShape(d, family, r.rows), note: r.note);
+        final doomRun = d.family == family
+            ? run
+            : MasterRun(
+                collect: run.collect,
+                limit: run.limit,
+                progress: run.progress,
+                listed: null,
+                found: run.found == null
+                    ? null
+                    : (f) {
+                        for (final shaped in doomShape(d, family, [f])) {
+                          run.found!(shaped);
+                        }
+                      },
+                cancelled: run.cancelled,
+              );
+        final r = await _probe(
+          doomProbeDef(catalog, d, family),
+          lists.expand((x) => x),
+          'The master server did not answer.',
+          status,
+          doomRun,
+          probeHost: probeHost,
+          keepSkipped: d.family == family,
+        );
+        return InternetResult(doomShape(d, family, r.rows), note: r.note, unprobedKeys: r.unprobedKeys);
       case 'gs1' || 'gsm':
         final pairs = kind == 'gsm' ? [for (final p in arg.split(';')) if (p.split(':').length == 2) p.split(':')] : [arg.split(':')];
         if (pairs.isEmpty || pairs.first.length < 2) return InternetResult(const [], note: 'No game key.');
@@ -884,32 +1128,43 @@ class InternetLists {
         var answered = false;
         // Unreal Engine 2 games answer on game port + 10
         final ue2 = pairs.any((p) => const {'ut2', 'ut2d', 'unreal2', 'unreal2d', 'unreal2demo'}.contains(p[0]));
-        final lists = [
-          for (final pr in pairs)
-            for (final m in ms)
-              if (!skip.contains('${m.split('/').first.toLowerCase()}/${pr[0].toLowerCase()}'))
-                cached('gs1:$m:${pr[0]}', () async {
+        final producers = <Future<void> Function(void Function(List<Endpoint>))>[
+          for (final m in ms)
+            (emit) async {
+              for (final pr in pairs) {
+                if ((run.cancelled?.call() ?? false) || deadMasters.contains(m)) break;
+                if (skip.contains('${m.split('/').first.toLowerCase()}/${pr[0].toLowerCase()}')) continue;
+                final got = await cached('gs1:$m:${pr[0]}', () async {
                   asking(m);
-                  final r = await gamespyQuery(env, m.replaceAll('/', ':'), pr[0], pr[1]);
+                  final r = await gamespyQuery(
+                    env,
+                    m.replaceAll('/', ':'),
+                    pr[0],
+                    pr[1],
+                    cancelled: run.cancelled,
+                    onUnreachable: () => deadMasters.add(m),
+                  );
                   if (r.answered) answered = true;
                   return r.servers;
-                }).then((l) => ue2 ? [for (final e in l) if (e.port <= 65525) Endpoint(e.host, e.port + 10)] : l),
+                });
+                emit(ue2 ? [for (final e in got) if (e.port <= 65525) Endpoint(e.host, e.port + 10)] : got);
+              }
+            },
           // the names one after the other at the one JSON list
-          () async {
-            final all = <Endpoint>[];
+          (emit) async {
             for (final pr in pairs) {
+              if (run.cancelled?.call() ?? false) break;
               asking('master.333networks.com');
-              final json = await _direct(scan, 'master.333networks.com', () async {
-                final r = await json333Query(env, d, pr[0], const MasterRun(collect: true));
+              final eps = await _direct(scan, 'master.333networks.com', () async {
+                final r = await json333Query(env, d, pr[0], MasterRun(collect: true, cancelled: run.cancelled));
                 if (r.answered) answered = true;
-                return r.rows;
-              }).catchError((Object _) => <ServerRecord>[]);
-              all.addAll([for (final f in json) Endpoint(f.host, f.queryPort > 0 ? f.queryPort : f.port + 1)]);
+                return [for (final f in r.rows) Endpoint(f.host, f.queryPort > 0 ? f.queryPort : f.port + 1)];
+              }).catchError((Object _) => <Endpoint>[]);
+              emit(eps);
             }
-            return all;
-          }(),
+          },
         ];
-        return _stream(d, lists, () => answered ? 'No servers listed for ${d.name}.' : 'No master server answered.', status, run);
+        return _streamFed(d, producers, () => answered ? noServersListedNote(d.name) : 'No master server answered.', status, run, probeHost: probeHost);
       case 'gs2':
         final g2 = arg.split(':');
         final bool hasHost = g2.length == 3 && g2[0].isNotEmpty && g2[1].isNotEmpty && g2[2].isNotEmpty;
@@ -928,7 +1183,7 @@ class InternetLists {
               return r.servers;
             }),
         ];
-        return _stream(d, g2Lists, () => g2Answered ? 'No servers listed for ${d.name}.' : 'No master server answered.', status, run);
+        return _stream(d, g2Lists, () => g2Answered ? noServersListedNote(d.name) : 'No master server answered.', status, run, probeHost: probeHost);
       case 'pws':
         final pr = arg.split(':');
         if (pr.length != 2 || pr[0].isEmpty || pr[1].isEmpty) return InternetResult(const [], note: 'No game key.');
@@ -938,24 +1193,24 @@ class InternetLists {
           for (final m in ms)
             cached('pws:$m:${pr[0]}', () async {
               asking(m);
-              final r = await powerServerQuery(env, m.replaceAll('/', ':'), pr[0], pr[1]);
+              final r = await powerServerQuery(env, m.replaceAll('/', ':'), pr[0], pr[1], cancelled: run.cancelled);
               if (r.answered) pwsAnswered = true;
               return r.servers;
             }),
         ];
-        return _stream(d, pwsLists, () => pwsAnswered ? 'No servers listed for ${d.name}.' : 'No master server answered.', status, run);
+        return _stream(d, pwsLists, () => pwsAnswered ? noServersListedNote(d.name) : 'No master server answered.', status, run, probeHost: probeHost);
       case 'avp2m':
         var avpAnswered = false;
         final avpLists = [
           for (final m in _entries(arg))
             cached('avp2:${m[0]}:${_port(m, 28900)}', () async {
               asking(m[0]);
-              final r = await avp2Query(env, m[0], _port(m, 28900));
+              final r = await avp2Query(env, m[0], _port(m, 28900), cancelled: run.cancelled);
               if (r.answered) avpAnswered = true;
               return r.servers;
             }),
         ];
-        return _stream(d, avpLists, () => avpAnswered ? 'No servers listed for ${d.name}.' : 'No master server answered.', status, run);
+        return _stream(d, avpLists, () => avpAnswered ? noServersListedNote(d.name) : 'No master server answered.', status, run, probeHost: probeHost);
       case 'w3d':
         final url = (catalog.masterLists['w3dhub'] ?? const <String>[]).firstWhere((u) => u.startsWith('https://'), orElse: () => w3dUrl);
         final host = Uri.tryParse(url)?.host ?? '';
@@ -984,35 +1239,55 @@ class InternetLists {
         final lists = await Future.wait([
           for (final m in ms)
             () async {
+              if (run.cancelled?.call() ?? false) return <UtRecord>[];
               asking(m);
               final (h, p) = splitHostPort(m.replaceAll('/', ':'), 28902);
               return _direct(scan, h, () async {
-                final r = await ut2004Query(env, h, p);
+                final r = await ut2004Query(env, h, p, cancelled: run.cancelled);
                 if (r.answered) answered = true;
                 return r.servers;
               });
             }(),
         ]);
+        if (run.cancelled?.call() ?? false) return InternetResult(const []);
         // rule 30a: listed with the game port, so an answer on either port lands on one row
         final byQuery = <Endpoint, UtRecord>{
           for (final r in lists.expand((x) => x))
             if (ut2004GroupKeeps(src, r.group)) Endpoint(r.ip, r.queryPort > 0 ? r.queryPort : r.port + 1): r,
         };
         final eps = targets(byQuery.keys.toSet()).toList();
-        if (eps.isEmpty) return InternetResult(const [], note: answered ? 'No servers listed for ${d.name}.' : 'No UT2004 master server answered.');
+        if (eps.isEmpty) return InternetResult(const [], note: answered ? noServersListedNote(d.name) : 'No UT2004 master server answered.');
         run.listed?.call([
           for (final e in eps)
             ServerRecord(name: '', game: d.name, players: 0, max: 0, map: '', pingMs: 0, host: e.host, port: byQuery[e]!.port, queryPort: e.port),
         ]);
-        status?.call('Asking ${counted(eps.length, 'server')}');
+        final List<Endpoint> utToProbe;
+        final List<Endpoint> utSkipped;
+        if (probeHost == null) {
+          utToProbe = eps;
+          utSkipped = const <Endpoint>[];
+        } else {
+          utToProbe = <Endpoint>[];
+          utSkipped = <Endpoint>[];
+          for (final e in eps) {
+            if (probeHost(e.host)) {
+              utToProbe.add(e);
+            } else {
+              utSkipped.add(e);
+            }
+          }
+        }
+        status?.call('Asking ${counted(utToProbe.length, 'server')}');
         final q = Queries(env);
-        final first = await probeList(q, d, eps, progress: run.progress, found: run.found, cancelled: run.cancelled);
+        final first = utToProbe.isEmpty
+            ? const <ServerRecord>[]
+            : await probeList(q, d, utToProbe, progress: run.progress, found: run.found, cancelled: run.cancelled);
         if (run.cancelled?.call() ?? false) return InternetResult(first);
         final got = {for (final f in first) '${f.host}:${f.port}'};
         // answered on the query port asked: the row's own port may differ from the listed game port
         final asked = {for (final f in first) Endpoint(f.host, f.queryPort)};
         final gameOf = <Endpoint, int>{
-          for (final e in eps)
+          for (final e in utToProbe)
             if (!asked.contains(e) && !got.contains('${e.host}:${byQuery[e]!.port}') && byQuery[e]!.port > 0 && byQuery[e]!.port + 10 <= 65535 && byQuery[e]!.port + 10 != e.port)
               Endpoint(e.host, byQuery[e]!.port + 10): byQuery[e]!.port,
         };
@@ -1028,7 +1303,7 @@ class InternetLists {
             : [
                 for (final f in await probeList(q, d, second,
                     cancelled: run.cancelled,
-                    progress: run.progress == null ? null : (a, n) => run.progress!(eps.length, first.length + n),
+                    progress: run.progress == null ? null : (a, n) => run.progress!(utToProbe.length, first.length + n),
                     found: run.found == null
                         ? null
                         : (f) {
@@ -1038,26 +1313,39 @@ class InternetLists {
                   listedPort(f),
               ];
         final rows = [...first, for (final f in more) if (got.add('${f.host}:${f.port}')) f];
+        if (utSkipped.isNotEmpty) {
+          final unprobedKeys = <String>{};
+          for (final e in utSkipped) {
+            final gp = byQuery[e]!.port;
+            final k = '${e.host.toLowerCase()}:$gp';
+            if (got.add('${e.host}:$gp')) {
+              rows.add(ServerRecord(name: '', game: d.name, players: 0, max: 0, map: '', pingMs: 0, host: e.host, port: gp, queryPort: e.port));
+              unprobedKeys.add(k);
+            }
+          }
+          return InternetResult(rows, unprobedKeys: unprobedKeys);
+        }
         return InternetResult(rows, note: rows.isEmpty ? 'The master servers listed servers but none answered.' : '');
       case 'ottd':
         final out = <ServerRecord>[];
         final eps = <Endpoint>[];
         for (final m in _entries(slot([arg]).join(','))) {
+          if (run.cancelled?.call() ?? false) break;
           asking(m[0]);
           if (scan.book.isOff(m[0])) {
             scan.book.note(m[0], 0, 'off');
             continue;
           }
           scan.book.begin(m[0]);
-          final l = await openTtdCoordinator(env, m[0], _port(m, 3976));
+          final l = await openTtdCoordinator(env, m[0], _port(m, 3976), cancelled: run.cancelled);
           scan.book.recordTargets(m[0], l.direct);
           scan.book.recordTargets(m[0], l.invites);
           scan.book.note(m[0], l.direct.length + l.invites.length, 'direct');
           eps.addAll(l.direct);
           out.addAll(l.invites);
         }
-        final r = await _probe(d, eps, 'The OpenTTD coordinator did not answer.', status, run);
-        return InternetResult([...r.rows, ...out], note: out.isEmpty ? r.note : '');
+        final r = await _probe(d, eps, 'The OpenTTD coordinator did not answer.', status, run, probeHost: probeHost);
+        return InternetResult([...r.rows, ...out], note: out.isEmpty ? r.note : '', unprobedKeys: r.unprobedKeys);
       case 'valve':
         final normFeed = normalizeFeedUrl(feedUrl, allowLocal: feed?.allowLocal ?? false) ?? '';
         final feedHost = normFeed.isEmpty ? '' : (Uri.tryParse(normFeed)?.host ?? '');
@@ -1099,6 +1387,7 @@ class InternetLists {
             }
           },
           onDiscardTargets: scan.book.discardEndpoints,
+          probeHost: probeHost,
         );
         final r = await valveMaster(ctx, d, src, run);
         // rule 65: a key the API did not take or a failed feed is said (refused key, no answer), never left blank
@@ -1116,7 +1405,8 @@ class InternetLists {
             leftOut: ctx.fakeLog.length,
             fakeLog: List.of(ctx.fakeLog),
             steamPlayers: ctx.steamPlayers,
-            feedUsed: ctx.feedUsed);
+            feedUsed: ctx.feedUsed,
+            unprobedKeys: r.unprobedKeys);
       case 'steam':
         return InternetResult(const [], note: 'Steam lists no servers of this game.');
       case '333':
@@ -1132,7 +1422,7 @@ class InternetLists {
         if (t == null) return InternetResult(const [], note: 'This game has no query template.');
         asking(Uri.tryParse(t.masterUrl)?.host ?? 'the master');
         final host = Uri.tryParse(t.masterUrl)?.host ?? 'tpl';
-        return _probe(d, await _direct(scan, host.isEmpty ? 'tpl' : host, () => templateMaster(env, t)), 'The master server did not answer.', status, run);
+        return _probe(d, await _direct(scan, host.isEmpty ? 'tpl' : host, () => templateMaster(env, t)), 'The master server did not answer.', status, run, probeHost: probeHost);
       case 'mta' || 'nwnm' || 'plutonium' || 'openra' || 'xash' || 'openmp' || 'soldat' || 'quakeone' || 'swat4' || 'bflist' || 'iw4x' || 'wardogs' || 'ss14' || 'luanti' || 'openrct2':
         asking(switch (kind) {
           'nwnm' => 'api.nwn.beamdog.net',
@@ -1239,6 +1529,7 @@ class _ScanCache extends MasterCache {
   /// 'dns blocked' for an empty answer of a master whose DNS answer was blocked (rule 67), else 'direct'.
   String direct(String name, int count) => count == 0 && masters.blockedOf(name) != null ? 'dns blocked' : 'direct';
   final SourceBook book;
+  bool closed = false;
 
   @override
   bool isOff(String key) => book.isOff(sourceNameOf(key));
@@ -1248,6 +1539,7 @@ class _ScanCache extends MasterCache {
     final name = sourceNameOf(key);
     final isFeed = key.startsWith('feed:') || key.startsWith('nfeed:');
     final api = key.startsWith('api:') || isFeed;
+    if (closed) return (api ? null : <Never>[]) as T;
     if (book.isOff(name)) {
       book.note(name, 0, 'off');
       return (api ? null : <Never>[]) as T;
@@ -1256,6 +1548,7 @@ class _ScanCache extends MasterCache {
     book.begin(name);
     try {
       final r = await inner.get<T>(key, ask, worthKeeping);
+      if (closed) return r;
       final ms = clock.nowMs() - startMs;
       if (r is List) {
         book.recordTargets(name, r);
@@ -1280,9 +1573,11 @@ class _ScanCache extends MasterCache {
       }
       return r;
     } on Object catch (e) {
-      book.note(name, 0, isFeed ? 'no answer' : 'direct');
-      if (DebugLog.enabled) {
-        DebugLog.log('master', 'query game=$gameKey source=$name rows=0 ms=${clock.nowMs() - startMs} err=$e');
+      if (!closed) {
+        book.note(name, 0, isFeed ? 'no answer' : 'direct');
+        if (DebugLog.enabled) {
+          DebugLog.log('master', 'query game=$gameKey source=$name rows=0 ms=${clock.nowMs() - startMs} err=$e');
+        }
       }
       rethrow;
     }

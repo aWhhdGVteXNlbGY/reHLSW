@@ -36,10 +36,10 @@ double bandMax(double room, List<double> heights, int i) {
 }
 
 /// Widths of the Preview band's columns (06 S0): info, Players, Cvars, and optional desktop Map preview.
-/// A hidden panel gives its width to the others. [info] and [playersW] are the dragged widths (null: the design's,
-/// growing proportionally when the window is wider than the compact reference frame); Cvars takes the rest.
-/// Minimums: info 240, Players 200, Cvars 220 (180 when Map preview is shown); with less room the minimums win from
-/// the right. When [mapPreview] is true, the right-hand Map slot is shown whenever the band can satisfy all visible
+/// A hidden panel gives its width to the others. [info], [playersW], and [cvarsW] are the dragged widths (null: the
+/// design's, growing proportionally when the window is wider than the compact reference frame); Cvars or Map takes the
+/// rest. Minimums: info 240, Players 240 (200 when Map preview is shown), Cvars 220 (180 when Map preview is shown); with less room the minimums win
+/// from the right. When [mapPreview] is true, the right-hand Map slot is shown whenever the band can satisfy all visible
 /// column minimums; during grip drags, Map and un-dragged columns yield down to their minimums without collapsing Map.
 ({double info, double players, double cvars, double mapPreview}) bandColumns(
   double width, {
@@ -48,11 +48,12 @@ double bandMax(double room, List<double> heights, int i) {
   bool mapPreview = false,
   double? info,
   double? playersW,
+  double? cvarsW,
   double gap = 18,
   double infoDesign = 316,
   double playersDesign = 300,
   double infoMin = 240,
-  double playersMin = 200,
+  double playersMin = 240,
   double cvarsMin = 220,
   double mapPreviewMin = 200,
   double mapPreviewDesign = 212,
@@ -63,8 +64,9 @@ double bandMax(double room, List<double> heights, int i) {
   if (mapPreview) {
     final previewParts = 2 + (players ? 1 : 0) + (cvars ? 1 : 0);
     final previewAvail = width - gap * (previewParts - 1);
+    final slimmerPlayersMin = math.min(playersMin, (200.0 * scale).roundToDouble());
     final slimmerCvarsMin = math.min(cvarsMin, (180.0 * scale).roundToDouble());
-    final neededMin = infoMin + (players ? playersMin : 0.0) + (cvars ? slimmerCvarsMin : 0.0) + mapPreviewMin;
+    final neededMin = infoMin + (players ? slimmerPlayersMin : 0.0) + (cvars ? slimmerCvarsMin : 0.0) + mapPreviewMin;
     if (previewAvail >= neededMin) {
       if (!players && !cvars) {
         final maxMp = math.min(mapPreviewMax, previewAvail - infoMin);
@@ -80,15 +82,23 @@ double bandMax(double room, List<double> heights, int i) {
         }
       } else if (!players || !cvars) {
         // Three columns: Info plus equal-width table (Players or Cvars) and Map preview.
-        final restMin = players ? playersMin : slimmerCvarsMin;
+        final restMin = players ? slimmerPlayersMin : slimmerCvarsMin;
         final maxMp = math.min(mapPreviewMax, previewAvail - infoMin - restMin);
         if (maxMp >= mapPreviewMin) {
           final refDesign = infoDesign + restMin + mapPreviewMin;
           final extra = math.max(0.0, previewAvail - refDesign);
           final maxIw = math.max(infoMin, previewAvail - restMin - mapPreviewMin);
-          final iw = (info ?? math.min(infoMax, (infoDesign + extra * 0.15).roundToDouble())).clamp(infoMin, maxIw);
+          final draggedTbl = players ? playersW : cvarsW;
+          var iw = info ?? math.min(infoMax, (infoDesign + extra * 0.15).roundToDouble());
+          if (info == null && draggedTbl != null) {
+            final wantTbl = draggedTbl.clamp(restMin, math.max(restMin, previewAvail - infoMin - mapPreviewMin));
+            iw = math.min(iw, previewAvail - wantTbl - mapPreviewMin);
+          }
+          iw = iw.clamp(infoMin, maxIw);
           final rem = previewAvail - iw;
-          var tbl = (rem / 2.0).floorToDouble();
+          var tbl = draggedTbl != null
+              ? draggedTbl.clamp(restMin, math.max(restMin, rem - mapPreviewMin)).toDouble()
+              : (rem / 2.0).floorToDouble();
           var mp = rem - tbl;
           if (mp > maxMp) {
             mp = maxMp;
@@ -106,23 +116,42 @@ double bandMax(double room, List<double> heights, int i) {
         }
       } else {
         // Four columns: Info, then Players, Cvars, and Map preview sharing remaining space equally (flex 1 each).
-        final maxMp = math.min(mapPreviewMax, previewAvail - infoMin - playersMin - slimmerCvarsMin);
+        final maxMp = math.min(mapPreviewMax, previewAvail - infoMin - slimmerPlayersMin - slimmerCvarsMin);
         if (maxMp >= mapPreviewMin) {
           final infoSlimDesign = (264.0 * scale).roundToDouble();
-          final refTotal = infoSlimDesign + playersMin + slimmerCvarsMin + mapPreviewMin;
+          final refTotal = infoSlimDesign + slimmerPlayersMin + slimmerCvarsMin + mapPreviewMin;
           final extra = math.max(0.0, previewAvail - refTotal);
-          final maxIw = math.max(infoMin, previewAvail - playersMin - slimmerCvarsMin - mapPreviewMin);
+          final maxIw = math.max(infoMin, previewAvail - slimmerPlayersMin - slimmerCvarsMin - mapPreviewMin);
           var iw = info ?? math.min(infoMax, (infoSlimDesign + extra * 0.14).roundToDouble());
           if (info == null && playersW != null) {
             // Yield un-dragged info down toward infoMin when the user widens Players.
-            final wantPw = playersW.clamp(playersMin, math.max(playersMin, previewAvail - infoMin - slimmerCvarsMin - mapPreviewMin));
+            final wantPw = playersW.clamp(slimmerPlayersMin, math.max(slimmerPlayersMin, previewAvail - infoMin - slimmerCvarsMin - mapPreviewMin));
             iw = math.min(iw, previewAvail - wantPw - slimmerCvarsMin - mapPreviewMin);
+          }
+          if (info == null && cvarsW != null) {
+            final basePw = playersW != null
+                ? playersW.clamp(slimmerPlayersMin, math.max(slimmerPlayersMin, previewAvail - infoMin - slimmerCvarsMin - mapPreviewMin))
+                : slimmerPlayersMin;
+            final wantCw = cvarsW.clamp(slimmerCvarsMin, math.max(slimmerCvarsMin, previewAvail - infoMin - basePw - mapPreviewMin));
+            iw = math.min(iw, previewAvail - basePw - wantCw - mapPreviewMin);
           }
           iw = iw.clamp(infoMin, maxIw);
           final rem = previewAvail - iw;
           double pw, cw, mp;
-          if (playersW != null) {
-            pw = playersW.clamp(playersMin, math.max(playersMin, rem - slimmerCvarsMin - mapPreviewMin));
+          if (playersW != null && cvarsW != null) {
+            pw = playersW.clamp(slimmerPlayersMin, math.max(slimmerPlayersMin, rem - slimmerCvarsMin - mapPreviewMin));
+            final rem2 = rem - pw;
+            cw = cvarsW.clamp(slimmerCvarsMin, math.max(slimmerCvarsMin, rem2 - mapPreviewMin));
+            mp = rem2 - cw;
+            if (mp > maxMp) {
+              mp = maxMp;
+              cw = rem2 - mp;
+            } else if (mp < mapPreviewMin) {
+              mp = mapPreviewMin;
+              cw = rem2 - mp;
+            }
+          } else if (playersW != null) {
+            pw = playersW.clamp(slimmerPlayersMin, math.max(slimmerPlayersMin, rem - slimmerCvarsMin - mapPreviewMin));
             final rem2 = rem - pw;
             cw = (rem2 / 2.0).floorToDouble();
             mp = rem2 - cw;
@@ -136,16 +165,29 @@ double bandMax(double room, List<double> heights, int i) {
               cw = slimmerCvarsMin;
               mp = rem2 - cw;
             }
+          } else if (cvarsW != null) {
+            final each = (rem / 3.0).floorToDouble();
+            cw = cvarsW.clamp(slimmerCvarsMin, math.max(slimmerCvarsMin, rem - slimmerPlayersMin - mapPreviewMin));
+            pw = each.clamp(slimmerPlayersMin, math.max(slimmerPlayersMin, rem - cw - mapPreviewMin));
+            mp = rem - pw - cw;
+            if (mp > maxMp) {
+              mp = maxMp;
+              pw = math.max(slimmerPlayersMin, rem - cw - mp);
+            } else if (mp < mapPreviewMin) {
+              mp = mapPreviewMin;
+              pw = math.max(slimmerPlayersMin, rem - cw - mp);
+              cw = rem - pw - mp;
+            }
           } else {
             final each = (rem / 3.0).floorToDouble();
-            if (each >= playersMin && each >= slimmerCvarsMin && each >= mapPreviewMin && (rem - each * 2) <= maxMp) {
+            if (each >= slimmerPlayersMin && each >= slimmerCvarsMin && each >= mapPreviewMin && (rem - each * 2) <= maxMp) {
               pw = each;
               cw = each;
               mp = rem - pw - cw;
             } else {
               mp = each.clamp(mapPreviewMin, maxMp);
               final rem2 = rem - mp;
-              pw = math.max(playersMin, (rem2 / 2.0).floorToDouble());
+              pw = math.max(slimmerPlayersMin, (rem2 / 2.0).floorToDouble());
               cw = rem2 - pw;
               if (cw < slimmerCvarsMin) {
                 cw = slimmerCvarsMin;
@@ -153,7 +195,7 @@ double bandMax(double room, List<double> heights, int i) {
               }
             }
           }
-          if (pw >= playersMin && cw >= slimmerCvarsMin && mp >= mapPreviewMin) {
+          if (pw >= slimmerPlayersMin && cw >= slimmerCvarsMin && mp >= mapPreviewMin) {
             return (info: iw, players: pw, cvars: cw, mapPreview: mp);
           }
         }

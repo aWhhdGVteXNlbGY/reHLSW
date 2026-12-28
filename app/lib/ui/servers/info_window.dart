@@ -22,6 +22,7 @@ import '../widgets/scroll_lane.dart';
 import '../widgets/two_lines.dart';
 import '../window/native_window.dart';
 import '../window/window_frame.dart';
+import '../window/window_views.dart';
 import 'details_band.dart';
 import 'info_window_2003.dart';
 import 'server_list.dart' show nameRuns;
@@ -61,6 +62,7 @@ class ServerInfoWindow extends StatefulWidget {
     this.paused,
     this.autoRetry,
     this.setAutoRetry,
+    this.isRetrying,
     this.onCvars,
     this.queries = hostHasQueries,
     this.hasGames = hostHasGames,
@@ -77,6 +79,7 @@ class ServerInfoWindow extends StatefulWidget {
   final bool Function(ListRow row)? paused;
   final bool Function()? autoRetry;
   final void Function(bool on)? setAutoRetry;
+  final bool Function(ListRow row)? isRetrying;
   final bool queries;
   final bool hasGames;
 
@@ -227,7 +230,7 @@ class _ServerInfoWindowState extends State<ServerInfoWindow> {
       key: const ValueKey<String>('info-window'),
       color: c.frame,
       child: ListenableBuilder(
-        listenable: Listenable.merge(<Listenable>[_details, widget.ui]),
+        listenable: Listenable.merge(<Listenable>[_details, widget.ui, WindowViews.instance]),
         builder: (context, _) => Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: <Widget>[
@@ -257,6 +260,7 @@ class _ServerInfoWindowState extends State<ServerInfoWindow> {
     bool wardogs,
     bool hasLiveRules,
     bool showLatency,
+    bool withTime,
     String gameLabel,
     String latency,
     List<(String, String)> lines,
@@ -269,10 +273,10 @@ class _ServerInfoWindowState extends State<ServerInfoWindow> {
     final live = _details.live;
     final wardogs = widget.model.isWardogsRow(r);
     final hasLiveRules = _details.queries || wardogs;
-    final showLatency = _details.queries && !wardogs;
+    final showLatency = _details.queries && !wardogs && (d == null || widget.model.hasUdpQuery(d));
     final details = d != null && hasLiveRules && live != null && live.info != null
         ? detailLines(widget.model.catalog, d, live)
-        : (live?.info != null || (r.asked && r.online)
+        : (live?.info != null || (r.asked && r.online) || f.version.isNotEmpty || f.rehldsWon != null
             ? baselineDetailLines(widget.model.catalog, d, live?.info ?? f)
             : const <(String, String)>[]);
     String detail(String k) => details.where((x) => x.$1 == k).map((x) => x.$2).firstOrNull ?? '';
@@ -302,12 +306,14 @@ class _ServerInfoWindowState extends State<ServerInfoWindow> {
             if (detail('Clients').isNotEmpty) ('Clients', detail('Clients')),
             if (ac.isNotEmpty) ('Anticheat Tool', ac),
           ];
+    final family = d?.family ?? '';
     final players = live?.players ?? const <PlayerInfo>[];
-    final cells = playerCells(d?.family ?? '', players, times: _details.times);
+    final cells = playerCells(family, players, times: _details.times);
     return (
       wardogs: wardogs,
       hasLiveRules: hasLiveRules,
       showLatency: showLatency,
+      withTime: ownPlayTime(family),
       gameLabel: gameLabel,
       latency: latency,
       lines: lines,
@@ -323,6 +329,7 @@ class _ServerInfoWindowState extends State<ServerInfoWindow> {
     final d = _details.game;
     final live = _details.live;
     final data = _infoData();
+    final retryingNow = (widget.isRetrying ?? WindowViews.instance.isRetrying)?.call(r) ?? false;
     return InfoBody2003(
       look: oldLook(context) ?? '2003',
       width: box.maxWidth,
@@ -337,12 +344,16 @@ class _ServerInfoWindowState extends State<ServerInfoWindow> {
       locked: f.password,
       pings: data.showLatency ? r.pings : const <int>[],
       lines: data.lines,
-      playerRows: <(String, String, String)>[for (final x in data.cells) (x.name, x.score, x.ping)],
+      playerRows: <(String, String, String)>[
+        for (final x in data.cells) (x.name, x.score, data.withTime ? x.time : x.ping),
+      ],
+      playerLastHeader: data.withTime ? 'Time' : 'Ping',
       playersHint: data.players.isEmpty ? _details.playersHint(f.players) ?? '' : '',
       cvarsOpen: _cvarsOpen,
       cvars: cvarRows(d?.family ?? '', live?.rules ?? const <(String, String)>[]),
       cvarsHint: _details.cvarsHint() ?? '',
       autoRetry: widget.autoRetry?.call() ?? false,
+      retrying: retryingNow,
       onAutoRetry: widget.setAutoRetry == null ? null : (v) => setState(() => widget.setAutoRetry!(v)),
       showLatency: data.showLatency,
       showAutoRetry: widget.hasGames && _details.queries,
@@ -555,18 +566,18 @@ class _ServerInfoWindowState extends State<ServerInfoWindow> {
                         // Player takes what the others leave in the table (the old window's layout)
                         BandColumn(
                           'Player',
-                          math.max(lx(80), leftW - m.px(48) - lx(23) - lx(70) - lx(66) - scrollLaneOf(context)),
+                          math.max(lx(80), leftW - m.px(48) - lx(23) - lx(70) - lx(data.withTime ? 68 : 66) - scrollLaneOf(context)),
                         ),
                         BandColumn('Score', lx(70), right: true),
-                        BandColumn('Ping', lx(66), right: true),
+                        BandColumn(data.withTime ? 'Time' : 'Ping', lx(data.withTime ? 68 : 66), right: true, tip: data.withTime ? timeTip : null),
                       ],
                       rows: <List<(String, bool, bool)>>[
                         for (var i = 0; i < cells.length; i++)
                           <(String, bool, bool)>[
                             ('${i + 1}', false, false),
-                            (cells[i].name, false, true),
+                            (cells[i].name, cells[i].unnamed, !cells[i].unnamed),
                             (cells[i].score, false, false),
-                            (cells[i].ping, false, false),
+                            (data.withTime ? cells[i].time : cells[i].ping, false, false),
                           ],
                       ],
                       hint: players.isEmpty ? _details.playersHint(f.players) : null,
@@ -581,12 +592,36 @@ class _ServerInfoWindowState extends State<ServerInfoWindow> {
               ),
             ],
           );
+    final retryingNow = (widget.isRetrying ?? WindowViews.instance.isRetrying)?.call(r) ?? false;
     final Widget? autoRetryCheck = showAutoRetry
-        ? CheckLabel(
-            'Auto-retry when the server is full',
-            key: const ValueKey<String>('info:auto-retry'),
-            checked: widget.autoRetry?.call() ?? false,
-            onChanged: widget.setAutoRetry == null ? null : (v) => setState(() => widget.setAutoRetry!(v)),
+        ? Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              SizedBox(
+                height: m.px(17),
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  child: CheckLabel(
+                    'Auto-retry when the server is full',
+                    key: const ValueKey<String>('info:auto-retry'),
+                    checked: widget.autoRetry?.call() ?? false,
+                    onChanged: widget.setAutoRetry == null ? null : (v) => setState(() => widget.setAutoRetry!(v)),
+                  ),
+                ),
+              ),
+              if (retryingNow)
+                Padding(
+                  padding: EdgeInsets.only(top: m.px(2)),
+                  child: Label(
+                    'Server is full - joining when a slot is free',
+                    key: const ValueKey<String>('info:retrying'),
+                    style: t.secondary,
+                    color: c.textMuted,
+                    ellipsis: true,
+                  ),
+                ),
+            ],
           )
         : null;
     final footerButtons = Padding(
@@ -678,13 +713,13 @@ class _ServerInfoWindowState extends State<ServerInfoWindow> {
               ),
               SizedBox(height: m.px(9)),
               if (autoRetryCheck != null)
-                SizedBox(
-                  height: buttonsTop - checkTop,
+                ConstrainedBox(
+                  constraints: BoxConstraints(minHeight: buttonsTop - checkTop),
                   child: Padding(
-                    padding: EdgeInsets.only(left: m.px(20)),
+                    padding: EdgeInsets.only(left: m.px(20), right: m.px(28)),
                     child: Align(
                       alignment: Alignment.topLeft,
-                      child: SizedBox(height: m.px(17), child: autoRetryCheck),
+                      child: autoRetryCheck,
                     ),
                   ),
                 ),

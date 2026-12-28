@@ -16,9 +16,12 @@ final RegExp _slotsRx = RegExp(r'^\s*(-?\d+)(?:\s*\((\d+)\))?\s*/\s*(\d+)');
 }
 
 int refHumans(String players, bool bots) {
-  if (!bots) return refSlots(players).$1;
   final m = _slotsRx.firstMatch(players);
-  return m == null ? 0 : tryInt(m.group(1)) ?? 0;
+  if (m == null) return bots ? 0 : refSlots(players).$1;
+  final first = tryInt(m.group(1)) ?? 0;
+  if (bots) return first;
+  if (m.group(2) != null && first > 0) return first;
+  return refSlots(players).$1;
 }
 
 bool _surrogate(int c) => c >= 0xD800 && c <= 0xDFFF;

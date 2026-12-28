@@ -1,9 +1,11 @@
 import 'dart:convert';
 
+import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:rehlsw/core/desktop.dart';
+import 'package:rehlsw/core/lang.dart';
 import 'package:rehlsw/core/servers_model.dart';
 import 'package:rehlsw/core/settings_controller.dart';
 import 'package:rehlsw/core/ui_settings.dart';
@@ -27,6 +29,7 @@ import 'package:rehlsw_core/rehlsw_core.dart';
 import 'package:rehlsw_platform/rehlsw_platform.dart' as plat;
 
 import 'model_test.dart' show q3Net;
+import 'qa_fonts.dart' show loadRealFonts;
 import 'support.dart';
 
 void main() {
@@ -770,6 +773,38 @@ void main() {
     await t.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
     expect(hits, 1);
     focus.dispose();
+  });
+
+  testWidgets('Interface tab German buttons measure widths so Importieren... does not clip (Nr. 65)', (t) async {
+    await t.runAsync(loadRealFonts);
+    Lang.use('German', const <String, String>{
+      'Customize theme...': 'Theme anpassen...',
+      'Import...': 'Importieren...',
+      'Check for updates': 'Nach Updates suchen',
+      'Credits...': 'Mitwirkende...',
+    });
+    addTearDown(() => Lang.use('English', const <String, String>{}));
+    final fs = plat.MemFs();
+    final s = plat.Settings();
+    final ui = UiSettings(s);
+    final ctl = SettingsController(ui: ui, catalog: catalog, fs: fs, userDir: '/user');
+    addTearDown(ctl.dispose);
+    await t.pumpWidget(
+      RehlswHost(
+        colors: ui.colors,
+        child: SizedBox(
+          width: SettingsWindow.defaultSize.width,
+          height: SettingsWindow.defaultSize.height,
+          child: SettingsWindow(ctl: ctl, iconOf: (_) => 'quake3', onClose: () {}),
+        ),
+      ),
+    );
+    await t.pumpAndSettle();
+    expect(t.takeException(), isNull);
+    final importBtn = find.byKey(const ValueKey<String>('settings:theme-import'));
+    expect(importBtn, findsOneWidget);
+    final text = t.renderObject<RenderParagraph>(find.descendant(of: importBtn, matching: find.byType(RichText)));
+    expect(text.didExceedMaxLines, isFalse, reason: 'Importieren... must not clip with ellipsis');
   });
 }
 

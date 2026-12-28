@@ -11,12 +11,16 @@ import '../common/ip.dart' show isOwnNetwork;
 import '../common/json_bounded.dart';
 import '../common/text.dart';
 import '../filter/ban_list.dart' show banListV3Version, banListVersion;
+import '../query/arma3.dart' show dayzQueueFromKeywords;
+import '../query/desc_mode.dart';
 import '../query/fake_net.dart' show FakeClock;
 import '../query/family.dart';
+import '../query/goldsrc.dart' show rustCountsFromKeywords;
 import '../query/hll.dart';
 import '../query/l4d2.dart';
 import '../query/record.dart';
 import '../query/transport.dart' show CancelToken, CancellableClock, CancellableHttp, HttpAnswer;
+import '../servers/server_info.dart' show isEacGame;
 import 'lists.dart';
 import 'quake_masters.dart' show goldSrcEngineApps;
 import 'static_feed_web.dart' if (dart.library.io) 'static_feed_io.dart';
@@ -172,7 +176,7 @@ Map<String, Object?>? encodeFeedRow(ServerRecord r) {
     ver = ver.substring(0, ver.length - 6);
   }
   final raw = r.raw;
-  final secure = raw != null && (raw['secure'] == '1' || raw['secure'] == 'true' || raw['vac'] == '1');
+  final secure = raw != null && (raw['secure'] == '1' || raw['secure'] == 'true' || raw['vac'] == '1' || raw['eac'] == '1');
   final os = raw?['os'] ?? '';
   final keywords = raw?['keywords'] ?? '';
   return <String, Object?>{
@@ -337,7 +341,7 @@ Uint8List encodeStaticFeedGzipBytes({
       ver = ver.substring(0, ver.length - 6);
     }
     final raw = r.raw;
-    final secure = raw != null && (raw['secure'] == '1' || raw['secure'] == 'true' || raw['vac'] == '1');
+    final secure = raw != null && (raw['secure'] == '1' || raw['secure'] == 'true' || raw['vac'] == '1' || raw['eac'] == '1');
     final os = raw?['os'] ?? '';
     final keywords = raw?['keywords'] ?? '';
 
@@ -452,13 +456,53 @@ ServerRecord? decodeFeedRow(GameDef d, Object? rawRow) {
   final secure = sRaw == 1 || sRaw == true || sRaw == '1' || sRaw == 'true';
   final os = _cleanField(rawRow['o'], 16);
   final keywords = _cleanField(rawRow['k'], 256);
+  var players = _clampInt(rawRow['p'], 0, 10000);
+  var max = _clampInt(rawRow['x'], 0, 10000);
+  var bots = _clampInt(rawRow['b'], 0, 10000);
+  var queue = (d.key == 'dayz' || app == 221100) && keywords.isNotEmpty ? dayzQueueFromKeywords(keywords) : 0;
+  var region = '';
+  if ((d.key == 'rust' || app == 252490) && keywords.isNotEmpty) {
+    final rc = rustCountsFromKeywords(keywords, players: players, max: max);
+    players = rc.players;
+    max = rc.max;
+    queue = rc.queue;
+    region = rc.region;
+  }
+  if (d.key == 'killingfloor2' || app == 232090) {
+    if (bots > players) players = bots;
+    bots = 0;
+  }
   if (isL4d2Server(game: d.key, folder: folder, appId: app)) {
     if (mode.isNotEmpty) {
       final canon = l4d2CanonicalMode(mode);
-      if (canon.isNotEmpty) mode = canon;
+      if (canon.isNotEmpty) {
+        mode = canon;
+      } else {
+        final kwMode = keywords.isNotEmpty ? l4d2ModeFromKeywords(keywords) : '';
+        if (kwMode.isNotEmpty) {
+          mode = kwMode;
+        } else if (mode.codeUnits.any((c) => c > 0x7E)) {
+          mode = '';
+        }
+      }
     } else if (keywords.isNotEmpty) {
       mode = l4d2ModeFromKeywords(keywords);
     }
+  } else if (d.key == 'killingfloor2' || app == 232090) {
+    final kwMode = kf2ModeFromKeywords(keywords);
+    mode = kwMode;
+  } else if (d.key == 'nmrih' || app == 224260) {
+    mode = nmrihNormalizeMode(mode.isNotEmpty ? mode : desc);
+  } else if (d.key == 'spaceengineers' || app == 244850) {
+    if (mode.isEmpty) mode = spaceEngineersModeFromKeywords(keywords);
+  } else if (d.key == 'left4dead' || app == 500) {
+    if (mode.isEmpty) mode = l4d1ModeFromKeywords(keywords);
+  } else if (d.key == 'dinodday' || app == 70000) {
+    mode = dinoDDayMode(d, mode.isNotEmpty ? mode : desc, keywords);
+  } else if (d.key == 'risingstorm2' || app == 418460) {
+    mode = risingStorm2Mode(mode.isNotEmpty ? mode : desc);
+  } else if (d.key == 'blackmesa' || app == 362890) {
+    mode = blackMesaMode(mode.isNotEmpty ? mode : desc);
   } else if (mode.isEmpty && map.isNotEmpty && isHllServer(d.key, gamedir: folder, appId: app)) {
     mode = hllModeFromMap(map);
   }
@@ -468,9 +512,13 @@ ServerRecord? decodeFeedRow(GameDef d, Object? rawRow) {
     ..['desc'] = desc
     ..['version'] = rawVer;
   if (secure) {
-    raw['secure'] = '1';
-    if (d.hasValveMaster) {
-      raw['vac'] = '1';
+    if (isEacGame(d.key, appId: app)) {
+      raw['eac'] = '1';
+    } else {
+      raw['secure'] = '1';
+      if (d.hasValveMaster) {
+        raw['vac'] = '1';
+      }
     }
   }
   if (os.isNotEmpty) raw['os'] = os;
@@ -479,8 +527,8 @@ ServerRecord? decodeFeedRow(GameDef d, Object? rawRow) {
   return ServerRecord(
     name: rawRow['n'] is String ? TextSafe.cleanName(rawRow['n'] as String, 100) : '',
     game: d.name,
-    players: _clampInt(rawRow['p'], 0, 10000),
-    max: _clampInt(rawRow['x'], 0, 10000),
+    players: players,
+    max: max,
     map: map,
     pingMs: 0,
     host: host,
@@ -489,8 +537,10 @@ ServerRecord? decodeFeedRow(GameDef d, Object? rawRow) {
     folder: folder,
     proto: proto,
     mode: mode,
+    region: region,
+    queue: queue,
     queryPort: queryPort,
-    bots: _clampInt(rawRow['b'], 0, 10000),
+    bots: bots,
     version: ver,
     desc: desc,
     appId: app,

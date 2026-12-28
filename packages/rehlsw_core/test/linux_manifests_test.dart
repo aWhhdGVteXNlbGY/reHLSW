@@ -137,17 +137,22 @@ void main() {
     expect(clientsFor(linux, 'xonotic').single.exe, 'xonotic-linux64-sdl');
     expect(clientsFor(linux, 'nexuiz').single.exe, 'nexuiz-linux-x86_64-sdl');
 
-    // Xash3D FWGS: manual GitHub release link on both Windows and Linux (rolling continuous repo)
+    // Xash3D FWGS: rolling GitHub continuous builds on Windows (.7z) and Linux (.tar.gz)
     final xashWin = clientsFor(win, 'halflife_xash3d').single;
-    expect(xashWin.client!.manual, isTrue);
-    expect(xashWin.client!.page, 'https://github.com/FWGS/xash3d-fwgs/releases');
-    expect(xashWin.extras.map((e) => e.name).toList(), ['Xash3D 64-bit game libraries (GitHub releases)', 'Half-Life on Steam']);
+    expect(xashWin.client!.manual, isFalse);
+    expect(xashWin.client!.rolling, isTrue);
+    expect(xashWin.source, 'github:FWGS/xash3d-fwgs/xash3d-fwgs-win32-amd64.7z@continuous');
+    expect(xashWin.client!.page, 'https://github.com/FWGS/xash3d-fwgs/releases/tag/continuous');
+    expect(xashWin.extras.map((e) => e.name).toList(), ['Xash3D 64-bit game libraries', 'Half-Life on Steam']);
 
     final xashLin = clientsFor(linux, 'halflife_xash3d').single;
     expect(xashLin.windowsFallback, isFalse);
     expect(xashLin.exe, 'xash3d');
-    expect(xashLin.client!.manual, isTrue);
-    expect(xashLin.client!.page, 'https://github.com/FWGS/xash3d-fwgs/releases');
+    expect(xashLin.client!.manual, isFalse);
+    expect(xashLin.client!.rolling, isTrue);
+    expect(xashLin.source, 'github:FWGS/xash3d-fwgs/xash3d-fwgs-linux-amd64.tar.gz@continuous');
+    expect(xashLin.client!.strip, 1);
+    expect(xashLin.client!.page, 'https://github.com/FWGS/xash3d-fwgs/releases/tag/continuous');
   });
 
   test('Windows-only clients fall back to Proton/Wine on Linux while native Linux builds take priority', () {

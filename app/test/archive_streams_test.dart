@@ -37,7 +37,7 @@ Uint8List _buildTar(List<({String name, List<int> data, int mode, int type})> en
 }
 
 void main() {
-  test('unpackable and tarKind accept .zip, .tar, .tar.gz, .tgz, .tar.xz, .txz, .tar.bz2, .tbz2, .tbz and reject .7z, .rar, .tar.zst', () {
+  test('unpackable and tarKind accept .zip, .tar, .tar.gz, .tgz, .tar.xz, .txz, .tar.bz2, .tbz2, .tbz, .7z (when allowed) and reject .rar, .tar.zst', () {
     for (final ok in const <String>[
       'app.zip',
       'app.tar',
@@ -48,10 +48,12 @@ void main() {
       'app.tbz',
       'app.tar.xz',
       'app.txz',
+      'app.7z',
     ]) {
       expect(unpackable(ok), isTrue, reason: ok);
     }
-    for (final no in const <String>['app.7z', 'app.rar', 'app.tar.zst']) {
+    expect(unpackable('app.7z', allowSevenZip: false), isFalse, reason: 'app.7z without 7z tool');
+    for (final no in const <String>['app.rar', 'app.tar.zst']) {
       expect(unpackable(no), isFalse, reason: no);
     }
 

@@ -30,6 +30,7 @@ class SampledNet extends CoreNet {
       ListSink? listed,
       RowSink? found,
       SourcesSink? sources,
+      bool Function(String host)? probeHost,
       bool Function()? cancelled}) async {
     // a real hosting address of 70 servers whose names its own answers make look like copies (a judge without the
     // sample would call it a farm), and a sampled farm

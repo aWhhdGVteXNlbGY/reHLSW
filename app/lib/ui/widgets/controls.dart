@@ -441,6 +441,7 @@ class SkinButton extends StatelessWidget {
   const SkinButton({
     super.key,
     this.label,
+    this.suffix,
     this.icon,
     this.kind = ButtonKind.normal,
     this.minWidth,
@@ -471,6 +472,10 @@ class SkinButton extends StatelessWidget {
   final bool defaultAction;
 
   final String? label;
+
+  /// Optional untranslated suffix appended after the translated [label] (for example ` (EU)` or ` (2)`).
+  final String? suffix;
+
   final RehlswIcon? icon;
   final ButtonKind kind;
   final double? minWidth;
@@ -570,12 +575,19 @@ class SkinButton extends StatelessWidget {
                     Flexible(
                       child: off2003
                           ? Label(
-                              label!,
+                              suffix != null && suffix!.isNotEmpty ? '${tr(label!)}$suffix' : label!,
+                              raw: suffix != null && suffix!.isNotEmpty,
                               style: style.copyWith(shadows: <Shadow>[Shadow(color: c.role('frame/dark') ?? c.etchDark, offset: const Offset(1, 1))]),
                               color: c.textDisabled,
                               ellipsis: true,
                             )
-                          : Label(label!, style: style, color: fg, ellipsis: true),
+                          : Label(
+                              suffix != null && suffix!.isNotEmpty ? '${tr(label!)}$suffix' : label!,
+                              raw: suffix != null && suffix!.isNotEmpty,
+                              style: style,
+                              color: fg,
+                              ellipsis: true,
+                            ),
                     ),
                 ],
               ),
@@ -724,7 +736,13 @@ class SkinButton extends StatelessWidget {
               if (icon != null) ...<Widget>[iconW, if (label != null) SizedBox(width: m.spaceIconGap)],
               if (label != null)
                 Flexible(
-                  child: Label(label!, style: bold ? t.bodyBold : t.body, color: fg, ellipsis: true),
+                  child: Label(
+                    suffix != null && suffix!.isNotEmpty ? '${tr(label!)}$suffix' : label!,
+                    raw: suffix != null && suffix!.isNotEmpty,
+                    style: bold ? t.bodyBold : t.body,
+                    color: fg,
+                    ellipsis: true,
+                  ),
                 ),
             ],
           ),
@@ -1137,11 +1155,21 @@ class ToggleSwitch extends StatelessWidget {
       onTap: enabled ? () => onChanged!(!value) : null,
       builder: (context, s) => Row(
         mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
-          _track(context, s),
+          Padding(
+            padding: EdgeInsets.only(top: m.px(1)),
+            child: _track(context, s),
+          ),
           SizedBox(width: m.px(8)),
           Flexible(
-            child: Label(label!, style: t.body, color: enabled ? c.text : c.textDisabled, ellipsis: true),
+            child: PText(
+              label!,
+              style: t.body.copyWith(color: enabled ? c.text : c.textDisabled),
+              softWrap: true,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+            ),
           ),
         ],
       ),
@@ -1459,23 +1487,26 @@ class _CapacityBarPainter extends CustomPainter {
   void paint(Canvas canvas, Size size) {
     final width = size.width;
     final height = size.height;
-    final full = max > 0 && humans + bots >= max;
+    final humansFull = max > 0 && humans >= max;
     double w(int n) => max <= 0 ? 0 : (width * n / max).clamp(0, width).roundToDouble();
     final paint = Paint()
       ..color = track
       ..isAntiAlias = true;
     canvas.drawRRect(RRect.fromLTRBR(0, 0, width, height, _radius), paint);
-    if (bots > 0 && !full) {
+    if (bots > 0 && !humansFull) {
       final bw = w(humans + bots);
       if (bw > 0) {
         paint.color = botsColor;
         canvas.drawRRect(RRect.fromLTRBR(0, 0, bw, height, _radius), paint);
       }
     }
-    if (humans > 0 || full) {
-      final hw = full ? width : w(humans);
+    if (humansFull) {
+      paint.color = caution;
+      canvas.drawRRect(RRect.fromLTRBR(0, 0, width, height, _radius), paint);
+    } else if (humans > 0) {
+      final hw = w(humans);
       if (hw > 0) {
-        paint.color = full ? caution : bar;
+        paint.color = bar;
         canvas.drawRRect(RRect.fromLTRBR(0, 0, hw, height, _radius), paint);
       }
     }

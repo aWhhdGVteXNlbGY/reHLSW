@@ -530,7 +530,20 @@ Future<String?> showOfficialInstall(
 
           // an unticked box needs no check
           final dataCheck = copyData ? checkData() : null;
+          final hasDownloads = plan.chosen.isNotEmpty;
+          final manualOnlyNoCopy = !hasDownloads && !copyData;
+          final downloadPage = resolveReleasePageUrl(
+            page: plan.manifest.client?.page ?? (plan.manifest.steamApp > 0 ? plan.manifest.storePage : null),
+            spec: plan.manifest.source,
+          );
           final canInstall = !copyData || (dataCheck?.valid ?? false);
+
+          void openDownloadPage() {
+            if (downloadPage != null && openPage != null) {
+              openPage(downloadPage);
+              close();
+            }
+          }
 
           ({String text, bool error}) dataStatus() {
             if (dataSpec == null) {
@@ -725,7 +738,7 @@ Future<String?> showOfficialInstall(
                   mainAxisSize: MainAxisSize.min,
                   children: <Widget>[
                     const SizedBox(height: 6),
-                    if (plan.extras.isNotEmpty) ...<Widget>[
+                    if (hasDownloads && plan.extras.isNotEmpty) ...<Widget>[
                       OldLines(plan.downloadLine(), key: const ValueKey<String>('official:download'), look: look, color: k.white, size: 11, maxLines: 2),
                       const SizedBox(height: 2),
                       OldLines(plan.diskLine(), key: const ValueKey<String>('official:disk'), look: look, color: k.white, size: 11, maxLines: 2),
@@ -806,14 +819,24 @@ Future<String?> showOfficialInstall(
                     Row(
                       mainAxisAlignment: MainAxisAlignment.end,
                       children: <Widget>[
-                        SkinButton(
-                          key: const ValueKey<String>('dialog-button:Install'),
-                          label: 'Install',
-                          kind: ButtonKind.primary,
-                          minWidth: 80,
-                          heightPx: 24,
-                          onTap: canInstall ? install : null,
-                        ),
+                        if (manualOnlyNoCopy)
+                          SkinButton(
+                            key: const ValueKey<String>('dialog-button:Open download page'),
+                            label: 'Open download page',
+                            kind: ButtonKind.primary,
+                            minWidth: 140,
+                            heightPx: 24,
+                            onTap: downloadPage != null && openPage != null ? openDownloadPage : null,
+                          )
+                        else
+                          SkinButton(
+                            key: const ValueKey<String>('dialog-button:Install'),
+                            label: 'Install',
+                            kind: ButtonKind.primary,
+                            minWidth: 80,
+                            heightPx: 24,
+                            onTap: canInstall ? install : null,
+                          ),
                         const SizedBox(width: 8),
                         SkinButton(
                           key: const ValueKey<String>('dialog-button:Cancel'),
@@ -1031,10 +1054,12 @@ Future<String?> showOfficialInstall(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 mainAxisSize: MainAxisSize.min,
                 children: <Widget>[
-                  SizedBox(height: m.px(8)),
-                  PText(plan.downloadLine(), key: const ValueKey<String>('official:download'), style: t.body.copyWith(color: c.textSecondary), softWrap: true),
-                  SizedBox(height: m.px(2)),
-                  PText(plan.diskLine(), key: const ValueKey<String>('official:disk'), style: t.body.copyWith(color: c.textSecondary), softWrap: true),
+                  if (hasDownloads) ...<Widget>[
+                    SizedBox(height: m.px(8)),
+                    PText(plan.downloadLine(), key: const ValueKey<String>('official:download'), style: t.body.copyWith(color: c.textSecondary), softWrap: true),
+                    SizedBox(height: m.px(2)),
+                    PText(plan.diskLine(), key: const ValueKey<String>('official:disk'), style: t.body.copyWith(color: c.textSecondary), softWrap: true),
+                  ],
                   if (dataSpec != null) ...<Widget>[
                     SizedBox(height: m.px(6)),
                     CheckLabel(
@@ -1104,14 +1129,24 @@ Future<String?> showOfficialInstall(
                   Row(
                     mainAxisAlignment: MainAxisAlignment.end,
                     children: <Widget>[
-                      SkinButton(
-                        key: const ValueKey<String>('dialog-button:Install'),
-                        label: 'Install',
-                        kind: ButtonKind.primary,
-                        minWidth: 83,
-                        heightPx: m.px(22),
-                        onTap: canInstall ? install : null,
-                      ),
+                      if (manualOnlyNoCopy)
+                        SkinButton(
+                          key: const ValueKey<String>('dialog-button:Open download page'),
+                          label: 'Open download page',
+                          kind: ButtonKind.primary,
+                          minWidth: 140,
+                          heightPx: m.px(22),
+                          onTap: downloadPage != null && openPage != null ? openDownloadPage : null,
+                        )
+                      else
+                        SkinButton(
+                          key: const ValueKey<String>('dialog-button:Install'),
+                          label: 'Install',
+                          kind: ButtonKind.primary,
+                          minWidth: 83,
+                          heightPx: m.px(22),
+                          onTap: canInstall ? install : null,
+                        ),
                       SizedBox(width: m.px(8)),
                       SkinButton(
                         key: const ValueKey<String>('dialog-button:Cancel'),

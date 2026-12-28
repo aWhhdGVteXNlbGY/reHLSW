@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart' show ValueListenable, kIsWeb;
+import 'package:flutter/gestures.dart' show PointerScrollEvent;
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:rehlsw_core/rehlsw_core.dart' show DebugLog, Endpoint, NamedLists, ServerRecord, counted, noAddressTyped, noPortHosts, orderGames, parseAddresses, serverId, withPort;
@@ -449,7 +450,7 @@ void showTextDialog(
 }
 
 /// A short message with OK; text is always selectable/copyable in every skin.
-void showNote(BuildContext context, String title, String text, {bool copy = false}) => showSkinDialog(
+void showNote(BuildContext context, String title, String text, {bool copy = false, String? copyText}) => showSkinDialog(
   context,
   title: title,
   width: 520,
@@ -472,7 +473,7 @@ void showNote(BuildContext context, String title, String text, {bool copy = fals
     );
   },
   buttons: <(String, bool, VoidCallback?)>[
-    if (copy) ('Copy', false, () => unawaited(Clipboard.setData(ClipboardData(text: text)))),
+    if (copy) ('Copy', false, () => unawaited(Clipboard.setData(ClipboardData(text: copyText ?? text)))),
     ('OK', true, null),
   ],
 );
@@ -778,7 +779,194 @@ void _add(ServersModel m, String list, String text, String game) {
 /// Hidden servers (F20): counts per reason, the busiest addresses, every hidden server.
 void showFakeReport(BuildContext context, ServersModel m) {
   final (title, text) = m.fakeReport();
-  showNote(context, title, text, copy: true);
+  final lines = text.split('\n');
+  final summary = <String>[];
+  final rows = <(String, String, String, String)>[];
+  for (final raw in lines) {
+    final line = raw.trimRight();
+    if (line.isEmpty) {
+      continue;
+    }
+    if (line.contains('\t')) {
+      final parts = line.split('\t');
+      rows.add((
+        parts.isNotEmpty ? parts[0] : '',
+        parts.length > 1 ? parts[1] : '',
+        parts.length > 2 ? parts[2] : '',
+        parts.length > 3 ? parts.sublist(3).join(' ') : '',
+      ));
+    } else if (rows.isEmpty) {
+      summary.add(line);
+    }
+  }
+  if (rows.isEmpty) {
+    showNote(context, title, text, copy: true, copyText: text);
+    return;
+  }
+  showSkinDialog(
+    context,
+    title: title,
+    width: 680,
+    body: (ctx, close) => _FakeReportBody(summary: summary, rows: rows),
+    buttons: <(String, bool, VoidCallback?)>[
+      ('Copy', false, () => unawaited(Clipboard.setData(ClipboardData(text: text)))),
+      ('OK', true, null),
+    ],
+  );
+}
+
+class _FakeReportBody extends StatefulWidget {
+  const _FakeReportBody({required this.summary, required this.rows});
+
+  final List<String> summary;
+  final List<(String, String, String, String)> rows;
+
+  @override
+  State<_FakeReportBody> createState() => _FakeReportBodyState();
+}
+
+class _FakeReportBodyState extends State<_FakeReportBody> {
+  int _first = 0;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = RehlswTheme.of(context);
+    final m = RehlswTheme.metricsOf(context);
+    final t = RehlswTheme.textOf(context);
+    final old = oldLook(context);
+    final textColor = old != null ? OldInk.of(context, old).base : c.text;
+    final mutedColor = old != null ? OldInk.of(context, old).dim : c.textMuted;
+    final rowH = math.max(m.rowList, 20.0);
+    final fit = math.min(widget.rows.length, 14);
+    final maxFirst = math.max(0, widget.rows.length - fit);
+    if (_first > maxFirst) {
+      _first = maxFirst;
+    }
+    final lane = maxFirst > 0 ? scrollLaneOf(context) : 0.0;
+    final listH = fit * rowH;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        InfoText(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              for (var i = 0; i < widget.summary.length; i++)
+                Padding(
+                  padding: EdgeInsets.only(bottom: i == 0 ? m.px(4) : m.px(1)),
+                  child: PText(
+                    widget.summary[i],
+                    raw: true,
+                    style: (i == 0 ? t.bodyBold : t.secondary).copyWith(color: i == 0 ? textColor : mutedColor),
+                  ),
+                ),
+            ],
+          ),
+        ),
+        Container(
+          key: const ValueKey<String>('fake-report:separator'),
+          margin: EdgeInsets.symmetric(vertical: m.px(8)),
+          height: 1,
+          color: c.separator,
+        ),
+        SizedBox(
+          key: const ValueKey<String>('fake-report:list'),
+          height: listH,
+          child: Listener(
+            onPointerPanZoomStart: (_) => trackpadReset(this),
+            onPointerPanZoomEnd: (_) => trackpadReset(this),
+            onPointerPanZoomUpdate: (e) {
+              if (maxFirst > 0 && e.panDelta.dy != 0) {
+                final step = trackpadRows(this, -e.panDelta.dy, rowH);
+                if (step != 0) {
+                  setState(() => _first = (_first + step).clamp(0, maxFirst));
+                }
+              }
+            },
+            onPointerSignal: (e) {
+              if (e is PointerScrollEvent && maxFirst > 0) {
+                setState(() => _first = (_first + 3 * e.scrollDelta.dy.sign.toInt()).clamp(0, maxFirst));
+              }
+            },
+            child: Stack(
+              children: <Widget>[
+                Positioned(
+                  left: 0,
+                  right: lane,
+                  top: 0,
+                  bottom: 0,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: <Widget>[
+                      for (var i = 0; i < fit; i++)
+                        SizedBox(
+                          height: rowH,
+                          child: _fakeRow(
+                            widget.rows[_first + i],
+                            style: t.list,
+                            textColor: textColor,
+                            mutedColor: mutedColor,
+                            gap: m.px(8),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+                if (lane > 0)
+                  Positioned(
+                    right: 0,
+                    top: 0,
+                    bottom: 0,
+                    width: lane,
+                    child: LaneBar(
+                      key: const ValueKey<String>('scroll:fake-report'),
+                      extent: widget.rows.length.toDouble(),
+                      view: fit.toDouble(),
+                      offset: _first.toDouble(),
+                      minThumb: 16,
+                      alwaysVisible: true,
+                      onTo: (v) => setState(() => _first = v.round().clamp(0, maxFirst)),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _fakeRow(
+    (String, String, String, String) row, {
+    required TextStyle style,
+    required Color textColor,
+    required Color mutedColor,
+    required double gap,
+  }) => Row(
+    children: <Widget>[
+      SizedBox(
+        width: 144,
+        child: Label(row.$1, style: style, color: textColor, raw: true, ellipsis: true),
+      ),
+      SizedBox(width: gap),
+      SizedBox(
+        width: 48,
+        child: Label(row.$2, style: style, color: mutedColor, align: TextAlign.right, raw: true, ellipsis: true),
+      ),
+      SizedBox(width: gap),
+      Expanded(
+        flex: 3,
+        child: Label(row.$3, style: style, color: textColor, raw: true, ellipsis: true),
+      ),
+      SizedBox(width: gap),
+      Expanded(
+        flex: 2,
+        child: Label(row.$4, style: style, color: mutedColor, raw: true, ellipsis: true),
+      ),
+    ],
+  );
 }
 
 /// Ignored servers (05 L36): every ignored address; Stop ignoring shows the chosen ones again.

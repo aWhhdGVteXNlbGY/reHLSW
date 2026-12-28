@@ -25,18 +25,58 @@ FakeNetwork replay(FakeClock clock, List<dynamic>? links) {
     final ev = [for (final e in (m['ev'] as List).cast<List<dynamic>>()) (e[0] as String, _hex(e[1] as String))];
     final pairs = <(List<int>?, List<int>)>[];
     List<int>? out;
+    final burstOuts = <List<int>>[];
     var ins = <int>[];
     final udpIns = <Uint8List>[];
+    bool isFf4(List<int> b) => b.length >= 5 && b[0] == 0xFF && b[1] == 0xFF && b[2] == 0xFF && b[3] == 0xFF;
+    bool isSplit(List<int> b) => b.length >= 5 && b[0] == 0xFE && b[1] == 0xFF && b[2] == 0xFF && b[3] == 0xFF;
+
     void flush() {
       if (m['kind'] == 'udp') {
-        if (out != null && udpIns.isNotEmpty) {
+        if (burstOuts.isNotEmpty && udpIns.isNotEmpty) {
           final s = net.udpServer(host, port);
-          final o = out;
-          // the Zandronum query carries the time in its last 4 bytes
-          if (o.length == 13 && o[0] == 0xFF && o[1] == 0xC7 && o[2] == 0 && o[3] == 0 && o[4] == 0) {
-            s.onPrefix(o.sublist(0, 9), List.of(udpIns));
+          if (burstOuts.length > 1) {
+            // Recorded live bursts sent multiple requests before replies arrived; map each reply to its protocol request.
+            final isA2sBurst = burstOuts.every((o) => isFf4(o) && (o[4] == 0x54 || o[4] == 0x55 || o[4] == 0x56)) &&
+                burstOuts.map((o) => o[4]).toSet().length > 1;
+            final isGs1LiveBurst = burstOuts.length == 2 &&
+                burstOuts.every((o) => o.length > 2 && o[0] == 0x5C && o.last == 0);
+            if (isA2sBurst) {
+              for (final o in burstOuts) {
+                final type = o[4];
+                final matched = <Uint8List>[
+                  for (final r in udpIns)
+                    if ((type == 0x54 && isFf4(r) && (r[4] == 0x41 || r[4] == 0x49)) ||
+                        (type == 0x55 && isFf4(r) && (r[4] == 0x41 || r[4] == 0x44)) ||
+                        (type == 0x56 && ((isFf4(r) && r[4] == 0x45) || isSplit(r))))
+                      r,
+                ];
+                if (matched.isNotEmpty) {
+                  // Deduplicate duplicate 0x41 challenges recorded from the old parallel burst.
+                  if (matched.every((r) => isFf4(r) && r[4] == 0x41)) {
+                    s.on(o, [matched.first]);
+                  } else {
+                    s.on(o, matched);
+                  }
+                }
+              }
+            } else if (isGs1LiveBurst) {
+              // Real GS1 servers answer \status\ with all info/rules/players packets; also wire NUL-free fallback.
+              s.on(latin1Bytes(r'\status\'), List.of(udpIns));
+              for (final o in burstOuts) {
+                s.on(o.sublist(0, o.length - 1), List.of(udpIns));
+              }
+            } else {
+              s.on(burstOuts.last, List.of(udpIns));
+            }
           } else {
-            s.on(o, List.of(udpIns));
+            final o = burstOuts.single;
+            // the Zandronum query carries the time in its last 4 bytes
+            if (o.length == 13 && o[0] == 0xFF && o[1] == 0xC7 && o[2] == 0 && o[3] == 0 && o[4] == 0) {
+              s.onPrefix(o.sublist(0, 9), List.of(udpIns));
+            } else {
+              s.on(o, List.of(udpIns));
+            }
           }
         }
       } else if (out != null || ins.isNotEmpty) {
@@ -46,10 +86,18 @@ FakeNetwork replay(FakeClock clock, List<dynamic>? links) {
 
     for (final (k, b) in ev) {
       if (k == 'o') {
-        flush();
-        out = b;
-        ins = <int>[];
-        udpIns.clear();
+        if (m['kind'] == 'udp') {
+          if (udpIns.isNotEmpty) {
+            flush();
+            burstOuts.clear();
+            udpIns.clear();
+          }
+          burstOuts.add(b);
+        } else {
+          flush();
+          out = b;
+          ins = <int>[];
+        }
       } else {
         ins = [...ins, ...b];
         udpIns.add(b);

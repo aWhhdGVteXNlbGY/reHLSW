@@ -507,7 +507,10 @@ LiveResult _swat4EntryToLive(Map<dynamic, dynamic> e, GameDef d, String host, in
   final name = _cleanStr(st['hostname_clean'] ?? e['name_clean'] ?? st['hostname'] ?? e['hostname'], 128);
   final gn = _cleanStr(st['gamename'], 24);
   final gv = _cleanStr(st['gamever'], 24);
-  final ver = gn.isNotEmpty && gv.isNotEmpty ? '$gn $gv' : (gv.isNotEmpty ? gv : gn);
+  final gnl = gn.toLowerCase();
+  final ver = (gnl == 'swat 4' || gnl == 'swat4')
+      ? gv
+      : (gn.isNotEmpty && gv.isNotEmpty ? '$gn $gv' : (gv.isNotEmpty ? gv : gn));
   final sport = e['port'];
   final p = sport is int ? sport : port;
   final res = LiveResult()
@@ -1075,7 +1078,7 @@ Future<List<ServerRecord>?> httpsRequerySnapshot(QueryEnv env, GameDef d, List<E
     }
     return out;
   }
-  final want = {for (final e in eps) '${e.host}:${e.port}'};
+  final want = {for (final e in eps) '${e.host.toLowerCase()}:${e.port}'};
   List<ServerRecord> all;
   if (part.startsWith('w3d:')) {
     final body = await _fetchCached(env, _configuredUrl(env, 'w3dhub', w3dUrl), w3dMax);
@@ -1140,5 +1143,5 @@ Future<List<ServerRecord>?> httpsRequerySnapshot(QueryEnv env, GameDef d, List<E
   } else {
     return null;
   }
-  return [for (final r in all) if (want.contains('${r.host}:${r.port}')) r];
+  return [for (final r in all) if (want.contains('${r.host.toLowerCase()}:${r.port}')) r];
 }

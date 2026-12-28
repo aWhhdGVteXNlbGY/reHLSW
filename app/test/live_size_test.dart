@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -95,5 +97,24 @@ void main() {
     expect(w.active.value, isTrue);
     await t.pump(ResizeWatch.settle + const Duration(milliseconds: 10));
     expect(w.active.value, isFalse);
+  });
+
+  testWidgets('a clientSize push during liveSize() is not overwritten by the stale liveSize reply', (t) async {
+    final reply = Completer<Map<String, Object>>();
+    t.binding.defaultBinaryMessenger.setMockMethodCallHandler(_channel, (c) async {
+      if (c.method == 'liveSize') {
+        return reply.future;
+      }
+      return null;
+    });
+    addTearDown(() => t.binding.defaultBinaryMessenger.setMockMethodCallHandler(_channel, null));
+
+    final pending = NativeWindow.instance.liveSize();
+    await _event(t, 'clientSize', <String, Object>{'width': 1320, 'height': 860});
+    expect(NativeWindow.instance.clientSize.value, const Size(1320, 860));
+
+    reply.complete(<String, Object>{'width': 1500, 'height': 1000});
+    await pending;
+    expect(NativeWindow.instance.clientSize.value, const Size(1320, 860));
   });
 }

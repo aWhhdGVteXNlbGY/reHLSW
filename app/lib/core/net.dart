@@ -121,6 +121,7 @@ class CoreNet implements ServerNet {
     RowSink? found,
     SourcesSink? sources,
     bool dropFakes = true,
+    bool Function(String host)? probeHost,
     bool Function()? cancelled,
   }) async {
     final key = steamKeyOf(steamKey?.call());
@@ -139,7 +140,17 @@ class CoreNet implements ServerNet {
             feed: staticFeed,
             feedGames: feed == _feedIndexUrl ? _feedGames : const <String>{},
           );
-    return lists.list(d, status: status, progress: progress, off: off, listed: listed, found: found, sources: sources, cancelled: cancelled);
+    return lists.list(
+      d,
+      status: status,
+      progress: progress,
+      off: off,
+      listed: listed,
+      found: found,
+      sources: sources,
+      probeHost: probeHost,
+      cancelled: cancelled,
+    );
   }
 
   @override

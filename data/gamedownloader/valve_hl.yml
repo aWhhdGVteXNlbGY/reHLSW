@@ -5,7 +5,6 @@ title: Half-Life (Xash3D)
 available: no
 notes:
   - Open-source Xash3D engine only, needs valve/ from your Half-Life install
-  - Download Xash3D FWGS from GitHub releases (rolling build)
 game-data:
   label: Half-Life
   games: [halflife_steam, halflife_won, counterstrike16, halflife_xash3d]
@@ -18,19 +17,26 @@ clients:
     order: 1
     servers: yes
     open-folder: yes
-    info: Manual download from GitHub releases (rolling build)
+    info: Rolling continuous build from GitHub releases
     exe: xash3d.exe
     exe-linux: xash3d
     options: -nointro -console
     about: Joins Xash servers (protocol 49) and GoldSrc WON/Steam servers (protocols 45, 46, and 48)
     items:
-      - name: Xash3D FWGS (GitHub releases)
-        manual: yes
-        page: https://github.com/FWGS/xash3d-fwgs/releases
+      - name: Xash3D FWGS
+        url: https://github.com/FWGS/xash3d-fwgs/releases/download/continuous/xash3d-fwgs-win32-amd64.7z
+        url-linux: https://github.com/FWGS/xash3d-fwgs/releases/download/continuous/xash3d-fwgs-linux-amd64.tar.gz
+        strip-linux: 1
+        rolling: yes
+        page: https://github.com/FWGS/xash3d-fwgs/releases/tag/continuous
         required: yes
-      - name: Xash3D 64-bit game libraries (GitHub releases)
-        manual: yes
-        page: https://github.com/FWGS/hlsdk-mega-build/releases
+      - name: Xash3D 64-bit game libraries
+        url: https://github.com/FWGS/hlsdk-mega-build/releases/download/continuous/valve-win32-amd64.zip
+        url-linux: https://github.com/FWGS/hlsdk-mega-build/releases/download/continuous/valve-linux-amd64.zip
+        rolling: yes
+        libs: yes
+        default: yes
+        page: https://github.com/FWGS/hlsdk-mega-build/releases/tag/continuous
         group: Components
       - name: Half-Life on Steam
         manual: yes

@@ -162,7 +162,7 @@ class ServerRecord {
       map: TextSafe.clean(map, TextLimits.map),
       mode: TextSafe.clean(mode, TextLimits.mode),
       region: TextSafe.clean(region, 48),
-      queue: queue.clamp(0, 999),
+      queue: queue.clamp(0, 10000),
       joinCode: TextSafe.clean(joinCode, 128),
       version: TextSafe.clean(version, TextLimits.version),
       folder: TextSafe.clean(folder, TextLimits.folder),
@@ -258,6 +258,12 @@ class LiveResult {
 
   /// reHLDSWON metadata parsed from `A2S_RULES` / legacy `rules`.
   RehldsWonInfo? rehldsWon;
+
+  /// True when a player-list reply was actually received during this live query.
+  bool playersReceived = false;
+
+  /// True when a Quake 3 family live query fell back to `getinfo` because `getstatus` did not answer.
+  bool infoOnlyFallback = false;
 
   Map<String, String>? _ruleIndex;
   int _ruleIndexLen = -1;

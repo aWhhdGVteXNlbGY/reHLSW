@@ -1,11 +1,11 @@
 {
-  "name": "reHLSW Web Lite",
+  "name": "reHLSW Web",
   "short_name": "reHLSW",
   "start_url": ".",
   "display": "standalone",
   "background_color": "#1e2024",
   "theme_color": "#1e2024",
-  "description": "reHLSW Web Lite server browser",
+  "description": "reHLSW Web server browser",
   "orientation": "any",
   "prefer_related_applications": false,
   "icons": [

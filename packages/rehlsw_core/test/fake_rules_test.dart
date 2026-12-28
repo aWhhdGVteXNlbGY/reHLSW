@@ -1328,5 +1328,115 @@ void main() {
       expect(csRow.hlMod, isFalse);
       expect(judgeSingleFake(csRow), '64 slots (more than GoldSrc can have)');
     });
+
+    test('JK2 dual-protocol P15 and P16 entrypoints on >= 6 port IP stay visible in Layer 3a', () {
+      final roster = ['10 20 "Luke"', '8 25 "Kyle"', '6 30 "Desann"'];
+      final items = <FakeItem>[
+        // 6+ ports on the same IP hosting distinct P15 (1.02) and P16 (1.04) servers with shared roster.
+        fakeItemOf(_q3Status(host: '198.51.100.160', port: 28070, name: 'JK2 Duel 1.02', map: 'ffa_bespin', max: 16, protocol: 15, version: 'JK2MP: v1.02', players: roster)),
+        fakeItemOf(_q3Status(host: '198.51.100.160', port: 28071, name: 'JK2 Duel 1.04', map: 'ffa_bespin', max: 16, protocol: 16, version: 'JK2MP: v1.04', players: roster)),
+        for (var i = 0; i < 5; i++)
+          fakeItemOf(_q3Status(host: '198.51.100.160', port: 28072 + i, name: 'JK2 Other $i', map: 'ffa_ns_streets$i', max: 16, protocol: 16, version: 'JK2MP: v1.04')),
+      ];
+      final why = judgeFakes(items);
+      expect(why[0], isNull, reason: 'P15 entrypoint must not be collapsed into P16');
+      expect(why[1], isNull, reason: 'P16 entrypoint must remain visible');
+      expect(why.sublist(2), everyElement(isNull));
+    });
+
+    test('KF2 MaxPlayersMutator allows up to 64 players on 6 slots and still flags > 64', () {
+      final legit17 = fakeItemOf(const ServerRecord(
+        name: "[BR] Dooner's Domain",
+        game: 'Killing Floor 2',
+        gameKey: 'killingfloor2',
+        players: 17,
+        max: 6,
+        map: 'KF-BioticsLab',
+        pingMs: 45,
+        host: '198.51.100.161',
+        port: 7777,
+        appId: 232090,
+      ));
+      expect(legit17.kf2, isTrue);
+      expect(judgeSingleFake(legit17), isNull);
+      expect(judgeFakes([legit17]), [isNull]);
+
+      final legit64Row = fakeItemOfRow(
+        host: '198.51.100.162',
+        port: 7777,
+        name: 'KF2 64p Mutator',
+        game: 'Killing Floor 2',
+        players: '64 / 6',
+      );
+      expect(legit64Row.kf2, isTrue);
+      expect(judgeSingleFake(legit64Row), isNull);
+
+      final fake99 = fakeItemOf(const ServerRecord(
+        name: 'KF2 Fake 99',
+        game: 'Killing Floor 2',
+        players: 99,
+        max: 6,
+        map: 'KF-BioticsLab',
+        pingMs: 45,
+        host: '198.51.100.163',
+        port: 7777,
+        appId: 232090,
+      ));
+      expect(judgeSingleFake(fake99), '99 players on 6 slots');
+      expect(judgeFakes([fake99]), ['99 players on 6 slots']);
+    });
+
+    test('RtCW stock limit flags > 64 slots or players while allowing 64/64 and TV', () {
+      final boring = fakeItemOf(const ServerRecord(
+        name: 'The Boring Server',
+        game: 'Return to Castle Wolfenstein',
+        gameKey: 'rtcw',
+        players: 198,
+        max: 256,
+        map: 'mp_beach',
+        pingMs: 30,
+        host: '198.51.100.164',
+        port: 27960,
+      ));
+      expect(boring.rtcw, isTrue);
+      expect(judgeSingleFake(boring), '256 slots (more than RtCW can have)');
+      expect(judgeFakes([boring]), ['256 slots (more than RtCW can have)']);
+
+      final over64Players = fakeItemOfRow(
+        host: '198.51.100.165',
+        port: 27960,
+        name: 'RtCW 65p',
+        game: 'Return to Castle Wolfenstein',
+        players: '65 / 64',
+      );
+      expect(judgeSingleFake(over64Players), '65 players (more than RtCW can have)');
+
+      final legit64 = fakeItemOf(const ServerRecord(
+        name: 'RtCW Full 64',
+        game: 'Return to Castle Wolfenstein',
+        players: 64,
+        max: 64,
+        map: 'mp_beach',
+        pingMs: 30,
+        host: '198.51.100.166',
+        port: 27960,
+      ));
+      expect(judgeSingleFake(legit64), isNull);
+      expect(judgeFakes([legit64]), [isNull]);
+
+      final tv256 = fakeItemOf(const ServerRecord(
+        name: 'RtCW TV',
+        game: 'Return to Castle Wolfenstein',
+        players: 198,
+        max: 256,
+        map: 'mp_beach',
+        pingMs: 30,
+        host: '198.51.100.167',
+        port: 27960,
+        tv: true,
+      ));
+      expect(judgeSingleFake(tv256), isNull);
+      expect(judgeFakes([tv256]), [isNull]);
+    });
   });
 }

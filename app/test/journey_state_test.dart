@@ -122,7 +122,7 @@ void main() {
     final (m, _) = p.start(net: bigNet());
     m.chooseGame(q3);
     await p.idle();
-    expect(p.onDisk()['srv.scroll.${ServersTab.internet.id}'], isNull);
+    expect(p.onDisk()['srv.scroll.${ServersTab.internet.id}'], anyOf(isNull, '0'));
     // the list follows the chosen row through a new sort and tells the model where it stands now
     m.setScroll(37);
     expect(p.store.pending, isTrue, reason: 'nothing else changed: the place alone must reach the file');

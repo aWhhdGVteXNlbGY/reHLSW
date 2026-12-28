@@ -18,8 +18,8 @@ import 'ut2004.dart';
 final Uint8List gs1Info = latin1Bytes(r'\info\');
 final Uint8List gs1Basic = latin1Bytes(r'\basic\');
 final Uint8List gs1Status = latin1Bytes(r'\status\');
-final Uint8List gs1LiveInfo = latin1Bytes('\\basic\\\\info\\\\rules\\\x00');
-final Uint8List gs1LivePlayers = latin1Bytes('\\players\\\x00');
+final Uint8List gs1LiveInfo = latin1Bytes(r'\basic\\info\\rules\');
+final Uint8List gs1LivePlayers = latin1Bytes(r'\players\');
 
 final RegExp _modRx = RegExp(r'^[A-Za-z0-9_\-]{1,32}$');
 
@@ -50,7 +50,8 @@ String? gs1BasicVersion(List<int> b) {
 const Set<String> _gsBaseMods = {'bf1942', 'bf2', 'bf2142', 'bfvietnam'};
 
 /// The mod folder: gameId, gamevariant, game_id, else the first of active_mods; only a plain token of 1 to 32.
-String gs1Mod(Map<String, String> kv) {
+String gs1Mod(Map<String, String> kv, {String gameKey = ''}) {
+  if (gameKey == 'halo' || gameKey == 'haloce') return '';
   var m = sOf(kv, 'gameId').trim();
   if (m.isEmpty) m = sOf(kv, 'gamevariant').trim();
   if (m.isEmpty) m = sOf(kv, 'game_id').trim();
@@ -77,17 +78,25 @@ bool _lateProbeAnswer(String t, Uint8List? accepted, Uint8List b) {
 }
 
 final RegExp _perPlayer = RegExp(
-    r'^(player|playername|frags|score|ping|team|teamname|deaths|kills|skill|mesh|skin|face|ngsecret|keyhash|squad)_\d+$',
+    r'^(player|playername|frags|score|ping|team|teamname|deaths|kills|skill|mesh|skin|face|character|ngsecret|keyhash|squad)_\d+$',
     caseSensitive: false);
 final RegExp _playerField = RegExp(r'\\(playername|player|frags|score|kills|ping|team|deaths)_(\d+)\\([^\\]*)', caseSensitive: false);
 final RegExp _queryIdFrag = RegExp(r'\\queryid\\(\d+)\.(\d+)', caseSensitive: false);
+final RegExp _queryIdInt = RegExp(r'\\queryid\\(\d+)(?:\\|$)', caseSensitive: false);
+final RegExp _statusRespFrag = RegExp(r'\\statusresponse\\(\d+)', caseSensitive: false);
 
 int _gs1FragOrder(String text, int fallback) {
   final m = _queryIdFrag.firstMatch(text);
-  return m != null ? (tryInt(m.group(2)) ?? fallback) : fallback;
+  if (m != null) return tryInt(m.group(2)) ?? fallback;
+  final sr = _statusRespFrag.firstMatch(text);
+  if (sr != null) return tryInt(sr.group(1)) ?? fallback;
+  final mi = _queryIdInt.firstMatch(text);
+  if (mi != null) return tryInt(mi.group(1)) ?? fallback;
+  return fallback;
 }
 
 /// Tracks multi-packet GameSpy 1 responses until [need] distinct `\final\` responses have all their fragments.
+/// Supports `queryid\X.N`, integer `queryid\N`, and SWAT 4 AdminMod `statusresponse\0..N ... \queryid\AMv1\final\\eof\`.
 class _Gs1Tracker {
   _Gs1Tracker(this.need);
   final int need;
@@ -121,10 +130,43 @@ class _Gs1Tracker {
           if (prev == null || frag > prev) _totals[qid] = frag;
         }
       }
-    } else if (hasFinal) {
-      if (!_singleFinals.any((p) => bytesEqual(p, b))) {
-        _singleFinals.add(b);
-        _plainFinals++;
+    } else {
+      final sr = _statusRespFrag.firstMatch(t);
+      if (sr != null) {
+        final frag = (tryInt(sr.group(1)) ?? 0) + 1;
+        final set = _frags['sr'] ??= <int>{};
+        set.add(frag);
+        if (hasFinal || t.contains(r'\eof\')) {
+          final prev = _totals['sr'];
+          if (prev == null || frag > prev) _totals['sr'] = frag;
+        }
+      } else {
+        final mi = _queryIdInt.firstMatch(t);
+        if (mi != null) {
+          final frag = tryInt(mi.group(1)) ?? 1;
+          final seen = _frags['int'];
+          if (hasFinal && frag == 1 && seen != null && seen.contains(1) && _totals['int'] == 1) {
+            if (!_singleFinals.any((p) => bytesEqual(p, b))) {
+              _singleFinals.add(b);
+              _plainFinals++;
+            }
+          } else {
+            final set = _frags['int'] ??= <int>{};
+            set.add(frag);
+            if (hasFinal) {
+              if (frag == 1 && !_singleFinals.any((p) => bytesEqual(p, b))) {
+                _singleFinals.add(b);
+              }
+              final prev = _totals['int'];
+              if (prev == null || frag > prev) _totals['int'] = frag;
+            }
+          }
+        } else if (hasFinal) {
+          if (!_singleFinals.any((p) => bytesEqual(p, b))) {
+            _singleFinals.add(b);
+            _plainFinals++;
+          }
+        }
       }
     }
     var done = _plainFinals;
@@ -231,7 +273,7 @@ class Gamespy1Family extends QueryFamily {
       port: port,
       // rule 44a: "True" (UT99, Unreal) or 1
       password: gs1Password(sOf(kv, 'password')),
-      folder: gs1Mod(kv),
+      folder: gs1Mod(kv, gameKey: d.key),
       mode: tableMode(d, sOf(kv, 'gametype')),
       queryPort: from.port,
       version: sOf(kv, 'gamever'),
@@ -241,7 +283,12 @@ class Gamespy1Family extends QueryFamily {
 
   /// \status\ for the password (True or 1), the mod and the version (gamever, also of a late \basic\ answer): up to 6
   /// packets, 0.5 s each, until \final\ (rule 44); the gamename too (UT99 and Unreal send it only here or in \basic\).
-  static Future<(bool, String, String, String)> extra(UdpLink udp, {Uint8List? accepted}) async {
+  static Future<(bool, String, String, String)> extra(
+    UdpLink udp, {
+    Uint8List? accepted,
+    String gameKey = '',
+    void Function(bool hasInfo)? onStatusInfo,
+  }) async {
     final kv = ciMap<String>();
     var lateVer = '', lateName = '';
     await udp.send(gs1Status);
@@ -259,10 +306,11 @@ class Gamespy1Family extends QueryFamily {
       keyVals(t).forEach((k, v) => kv[k] = v);
       if (t.contains(r'\final\')) break;
     }
+    onStatusInfo?.call(kv.containsKey('hostname'));
     final v = sOf(kv, 'password'), ver = sOf(kv, 'gamever'), name = sOf(kv, 'gamename').trim();
     return (
       gs1Password(v),
-      gs1Mod(kv),
+      gs1Mod(kv, gameKey: gameKey),
       ver.isNotEmpty ? ver : lateVer,
       _modRx.hasMatch(name) ? name : lateName,
     );
@@ -327,7 +375,18 @@ class Gamespy1Family extends QueryFamily {
           ).cleaned();
           return listKeeps(env.catalog, d, f) ? f : null;
         }
-        final (pw, mod, ver, gn) = await extra(udp, accepted: buf);
+        var statusHasInfo = true;
+        final (pw, mod, ver, gn) = await extra(
+          udp,
+          accepted: buf,
+          gameKey: d.key,
+          onStatusInfo: (ok) => statusHasInfo = ok,
+        );
+        if (statusHasInfo) {
+          env.gate.clearGs1NoStatus(ep.host, ep.port);
+        } else {
+          env.gate.markGs1NoStatus(ep.host, ep.port);
+        }
         f = f
             .copyWith(
                 password: f.password || pw,
@@ -362,34 +421,33 @@ class Gamespy1Family extends QueryFamily {
     await _gamespyLive(c);
   }
 
-  /// The GameSpy 1 details on the query port: info, rules and players.
-  Future<void> _gamespyLive(LiveContext c) async {
+  void _applyGs1Packets(LiveContext c, List<Uint8List> pk, int ping) {
     final d = c.d, res = c.res;
-    await c.udp.send(gs1LiveInfo);
-    await c.udp.send(gs1LivePlayers);
-    final fa = [0];
-    final tracker = _Gs1Tracker(2);
-    final pk = await collect(c.udp, 700, sw: c.sw, first: fa, cancel: c.cancel, isLast: tracker.add);
+    if (pk.isEmpty) return;
     final indexed = [for (var i = 0; i < pk.length; i++) (i, latin1Of(pk[i]))];
     indexed.sort((a, b) {
-      final c = _gs1FragOrder(a.$2, 1000 + a.$1).compareTo(_gs1FragOrder(b.$2, 1000 + b.$1));
-      return c != 0 ? c : a.$1.compareTo(b.$1);
+      final cmp = _gs1FragOrder(a.$2, 1000 + a.$1).compareTo(_gs1FragOrder(b.$2, 1000 + b.$1));
+      return cmp != 0 ? cmp : a.$1.compareTo(b.$1);
     });
     final texts = [for (final x in indexed) x.$2];
     final all = texts.join();
     for (final t in texts) {
       if (t.contains(r'\hostname\')) {
         // rule 91: the query port it was asked on (the parser sees the game port address)
-        res.info = parseSafe(this, d, latin1Bytes(t), c.ep, fa[0])?.copyWith(queryPort: c.qport);
+        res.info = parseSafe(this, d, latin1Bytes(t), c.ep, ping)?.copyWith(queryPort: c.qport);
         break;
       }
     }
+    var pwFromAny = false;
     final seen = <String>{};
     for (final t in texts) {
       final parts = t.split(r'\');
-      for (var i = 1; i + 1 < parts.length && res.rules.length < 512; i += 2) {
+      for (var i = 1; i + 1 < parts.length; i += 2) {
         final k = parts[i];
-        if (k == 'queryid' || k == 'final' || _perPlayer.hasMatch(k) || !seen.add(k.toLowerCase())) continue;
+        final kl = k.toLowerCase();
+        if (kl == 'password' && gs1Password(gs1Field(parts[i + 1]))) pwFromAny = true;
+        if (!c.rules || res.rules.length >= 512) continue;
+        if (kl == 'queryid' || kl == 'final' || kl == 'statusresponse' || kl == 'eof' || _perPlayer.hasMatch(k) || !seen.add(kl)) continue;
         res.rules.add((k, gs1Field(parts[i + 1])));
       }
     }
@@ -404,7 +462,7 @@ class Gamespy1Family extends QueryFamily {
         'frags' || 'score' || 'kills' => (name: e.name, score: tryInt(v) ?? 0, ping: e.ping, team: e.team, deaths: e.deaths),
         'team' => (name: e.name, score: e.score, ping: e.ping, team: v, deaths: e.deaths),
         'deaths' => (name: e.name, score: e.score, ping: e.ping, team: e.team, deaths: tryInt(v)),
-        _ => (name: e.name, score: e.score, ping: v, team: e.team, deaths: e.deaths),
+        _ => (name: e.name, score: e.score, ping: v.trim(), team: e.team, deaths: e.deaths),
       };
     }
     final keys = dict.keys.toList()..sort();
@@ -413,8 +471,51 @@ class Gamespy1Family extends QueryFamily {
       // 02 rule 45: team as sent (UT: 0 to 3, 255 none; named in the app), deaths a number
       if (p.name.isNotEmpty) res.players.add(PlayerInfo(p.name, p.score, p.ping, team: p.team, deaths: p.deaths));
     }
-    // rule 44a: the password key may come in another packet than the host name
-    if (res.info != null && gs1Password(res.rule('password') ?? '')) res.info = res.info!.copyWith(password: true);
+    if (res.info != null) {
+      res.playersReceived = true;
+      // rule 44a: the password key may come in another packet than the host name
+      if (pwFromAny) res.info = res.info!.copyWith(password: true);
+    }
+  }
+
+  /// Sends NUL-free `\status\` and parses info, rules (when [LiveContext.rules]), and players.
+  Future<void> liveStatus(LiveContext c, {int firstMs = 1800}) async {
+    await c.udp.send(gs1Status);
+    c.sw.restart();
+    final fa = [0];
+    final tracker = _Gs1Tracker(1);
+    final pk = await collect(c.udp, 700, firstMs: firstMs, sw: c.sw, first: fa, cancel: c.cancel, isLast: tracker.add);
+    if (c.isCancelled || pk.isEmpty) return;
+    _applyGs1Packets(c, pk, fa[0]);
+  }
+
+  /// The GameSpy 1 details on the query port: primary NUL-free `\status\`, falling back to `\basic\\info\\rules\` + `\players\`.
+  Future<void> _gamespyLive(LiveContext c) async {
+    final skipStatus = c.env.gate.isGs1NoStatus(c.ip, c.qport);
+    if (!skipStatus) {
+      await liveStatus(c);
+      if (c.isCancelled || c.res.info != null) return;
+      c.res.rules.clear();
+      c.res.players.clear();
+      c.res.playersReceived = false;
+    }
+    await c.udp.send(gs1LiveInfo);
+    await c.udp.send(gs1LivePlayers);
+    c.sw.restart();
+    final fa = [0];
+    final tracker = _Gs1Tracker(2);
+    final pk = await collect(c.udp, 700, sw: c.sw, first: fa, cancel: c.cancel, isLast: tracker.add);
+    if (c.isCancelled) return;
+    if (pk.isEmpty) {
+      if (skipStatus) c.env.gate.clearGs1NoStatus(c.ip, c.qport);
+      return;
+    }
+    _applyGs1Packets(c, pk, fa[0]);
+    if (c.res.info != null) {
+      c.env.gate.markGs1NoStatus(c.ip, c.qport);
+    } else if (skipStatus) {
+      c.env.gate.clearGs1NoStatus(c.ip, c.qport);
+    }
   }
 
   /// UT2004 engine games: native info and rules on game port + 1; GameSpy keys from another given query port.
@@ -436,6 +537,7 @@ class Gamespy1Family extends QueryFamily {
       }
       if (c.isCancelled) return;
       await nat.send(utInfoRequest);
+      c.sw.restart();
       final fa = [0];
       final pk = await collect(
         nat,
@@ -515,7 +617,9 @@ class Gamespy1Family extends QueryFamily {
       // the players (the native answer, several packets)
       await nat.send(utPlayersRequest);
       final seen = <String>{};
-      for (final x in await collect(nat, 600, cancel: c.cancel)) {
+      final plPkts = await collect(nat, 600, cancel: c.cancel);
+      if (plPkts.isNotEmpty) res.playersReceived = true;
+      for (final x in plPkts) {
         for (final p in parseUtPlayers(x)) {
           if (res.players.length < utMaxPlayers && seen.add('${p.$1}|${p.$2}|${p.$3}')) res.players.add(PlayerInfo(p.$1, p.$2, '${p.$3}'));
         }

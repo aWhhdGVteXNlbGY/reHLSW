@@ -33,6 +33,8 @@ class GoldsrcQueryAdapter {
     int port, {
     int queryPort = 0,
     bool rules = true,
+    UdpLink? udp,
+    String? resolvedIp,
     void Function(LiveResult partial)? onPartial,
     void Function(LiveDiag diag)? onDiag,
     CancelToken? cancel,
@@ -40,7 +42,7 @@ class GoldsrcQueryAdapter {
     if (cancel?.isCancelled ?? false) {
       return LiveResult();
     }
-    final ip = await env.net.resolve(host, 4000);
+    final ip = (resolvedIp != null && resolvedIp.isNotEmpty) ? resolvedIp : await env.net.resolve(host, 4000);
     if (ip == null || (cancel?.isCancelled ?? false)) {
       if (ip == null && !(cancel?.isCancelled ?? false) && DebugLog.enabled) {
         final diag = LiveDiag(
@@ -66,17 +68,21 @@ class GoldsrcQueryAdapter {
     final c = LiveContext(env, d, host, ip, port, qport, queryPort, onPartial: onPartial, onDiag: onDiag, cancel: cancel)..rules = rules;
     c.sw = Watch(env.clock);
     try {
-      final udp = await env.net.udp(ip, qport);
-      if (udp != null) {
-        c.udp = udp;
-        final unreg = cancel?.onCancel(udp.close);
+      final owned = udp == null;
+      final link = udp ?? await env.net.udp(ip, qport);
+      if (link != null) {
+        c.udp = link;
+        c.sw.restart();
+        final unreg = cancel?.onCancel(link.close);
         try {
           if (!c.isCancelled) {
             await goldsrcFamily.live(c);
           }
         } finally {
           unreg?.call();
-          udp.close();
+          if (owned) {
+            link.close();
+          }
         }
       } else if (DebugLog.enabled) {
         final diag = LiveDiag(
@@ -231,6 +237,39 @@ class _LiveLogTracker {
   }
 }
 
+int _trackerWaitMs(int silentInRow) => silentInRow == 1 ? 2000 : trackWaitMs(silentInRow);
+
+final RegExp _bareProtoVersionRx = RegExp(r'^\(?P\d+\)?$');
+
+List<(String, String)> _mergeTrackerRules(
+  List<(String, String)> prev,
+  List<(String, String)> updates,
+) {
+  if (prev.isEmpty) return updates;
+  if (updates.isEmpty) return prev;
+  final byLower = <String, (String, String)>{
+    for (final (k, v) in updates) k.toLowerCase(): (k, v),
+  };
+  final seen = <String>{};
+  final merged = <(String, String)>[];
+  for (final (k, v) in prev) {
+    final kl = k.toLowerCase();
+    final upd = byLower[kl];
+    if (upd != null) {
+      merged.add((k, upd.$2));
+      seen.add(kl);
+    } else {
+      merged.add((k, v));
+    }
+  }
+  for (final (k, v) in updates) {
+    if (seen.add(k.toLowerCase())) {
+      merged.add((k, v));
+    }
+  }
+  return merged;
+}
+
 /// Single-server tracker for GoldSrc/Source that reuses A2S challenges and respects `sv_max_queries_sec`.
 class AdaptiveGoldsrcTracker extends ServerTracker {
   AdaptiveGoldsrcTracker(
@@ -249,8 +288,11 @@ class AdaptiveGoldsrcTracker extends ServerTracker {
   final bool Function()? isPaused;
 
   bool _running = false;
+  int _gen = 0;
+  bool _rebindUdp = false;
   int? _rulesAt;
   Endpoint? _ep;
+  UdpLink? _udp;
   _LiveLogTracker? _liveLog;
   Completer<void>? _wake;
   void Function()? _cancelDelay;
@@ -265,15 +307,24 @@ class AdaptiveGoldsrcTracker extends ServerTracker {
 
   Clock get _clock => q.env.clock;
 
+  void _closeUdp() {
+    final u = _udp;
+    _udp = null;
+    u?.close();
+  }
+
   @override
   Future<void> start() async {
     if (_running) {
       return;
     }
     _running = true;
+    final gen = ++_gen;
     final ep = await q.queryAddress(d, host, port, queryPort: queryPort);
-    if (ep == null || !_running) {
-      _running = false;
+    if (ep == null || !_running || gen != _gen) {
+      if (gen == _gen) {
+        _running = false;
+      }
       return;
     }
     _ep = ep;
@@ -283,15 +334,18 @@ class AdaptiveGoldsrcTracker extends ServerTracker {
     }
     q.env.gate.track(ep.host, ep.port);
     q.env.wire.track(ep.host, ep.port, true, game: d.key);
-    unawaited(_loop());
+    unawaited(_loop(gen));
   }
 
   @override
   void stop() {
     _running = false;
+    _gen++;
+    _rebindUdp = false;
     final tc = _tickCancel;
     _tickCancel = null;
     tc?.cancel();
+    _closeUdp();
     final ep = _ep;
     _ep = null;
     final ll = _liveLog;
@@ -313,6 +367,11 @@ class AdaptiveGoldsrcTracker extends ServerTracker {
   @override
   void now() {
     _rulesAt = null;
+    if (_tickCancel == null) {
+      _closeUdp();
+    } else {
+      _rebindUdp = true;
+    }
     _cancelDelay?.call();
     _cancelDelay = null;
     final w = _wake;
@@ -322,8 +381,45 @@ class AdaptiveGoldsrcTracker extends ServerTracker {
     }
   }
 
-  Future<void> _loop() async {
-    while (_running) {
+  Future<UdpLink?> _prepareUdp(int gen) async {
+    if (!_running || gen != _gen) {
+      return null;
+    }
+    final fam = q.families.of(d);
+    final ep = _ep;
+    if (fam == null || !fam.usesUdp || ep == null) {
+      return null;
+    }
+    if (_rebindUdp) {
+      _rebindUdp = false;
+      _closeUdp();
+    }
+    var u = _udp;
+    if (u != null) {
+      if (u is ReusableUdpLink) {
+        final ru = u as ReusableUdpLink;
+        if (!ru.isAlive) {
+          u.close();
+          _udp = null;
+          u = null;
+        } else {
+          ru.drain();
+        }
+      }
+    }
+    if (u == null && _running && gen == _gen) {
+      u = await q.env.net.udp(ep.host, ep.port);
+      if (!_running || gen != _gen) {
+        u?.close();
+        return null;
+      }
+      _udp = u;
+    }
+    return u;
+  }
+
+  Future<void> _loop(int gen) async {
+    while (_running && gen == _gen) {
       if (isPaused?.call() == true) {
         await _sleep(1000);
         continue;
@@ -332,30 +428,43 @@ class AdaptiveGoldsrcTracker extends ServerTracker {
       final rules = trackRulesDue(_rulesAt, at);
       final tickCancel = CancelToken();
       _tickCancel = tickCancel;
+      final udp = await _prepareUdp(gen);
+      if (!_running || gen != _gen || tickCancel.isCancelled) {
+        return;
+      }
       final targetHost = _ep?.host ?? host;
       LiveResult res;
       try {
         res = await adapter.queryLive(
           q.env,
           d,
-          targetHost,
+          host,
           port,
           queryPort: queryPort,
           rules: rules,
+          udp: udp,
+          resolvedIp: _ep?.host,
           cancel: tickCancel,
           onDiag: (diag) {
-            if (_running && !tickCancel.isCancelled) {
+            if (_running && gen == _gen && !tickCancel.isCancelled) {
               _liveLog?.record(diag, _clock.nowMs());
             }
           },
           onPartial: onPartial == null
               ? null
               : (partial) {
-                  if (!_running || tickCancel.isCancelled) return;
+                  if (!_running || gen != _gen || tickCancel.isCancelled) return;
                   final cb = onPartial;
                   if (cb == null) return;
                   if (partial.rules.isEmpty && last != null && last!.rules.isNotEmpty) {
                     partial.rules = last!.rules;
+                  }
+                  if (!partial.playersReceived &&
+                      partial.players.isEmpty &&
+                      last != null &&
+                      last!.players.isNotEmpty &&
+                      (partial.info?.players ?? 0) > 0) {
+                    partial.players = last!.players;
                   }
                   if (partial.players.isNotEmpty) {
                     times.see(partial.players);
@@ -372,7 +481,7 @@ class AdaptiveGoldsrcTracker extends ServerTracker {
       if (identical(_tickCancel, tickCancel)) {
         _tickCancel = null;
       }
-      if (!_running || tickCancel.isCancelled) {
+      if (!_running || gen != _gen || tickCancel.isCancelled) {
         return;
       }
       final ep = _ep;
@@ -388,15 +497,26 @@ class AdaptiveGoldsrcTracker extends ServerTracker {
         } else if (res.rules.isEmpty && last != null) {
           res.rules = last!.rules;
         }
+        if (!res.playersReceived &&
+            res.players.isEmpty &&
+            last != null &&
+            last!.players.isNotEmpty &&
+            (res.info?.players ?? 0) > 0) {
+          res.players = last!.players;
+        }
         times.see(res.players);
         last = res;
       } else {
         silentInRow++;
+        _closeUdp();
       }
-      final baseWait = trackWaitMs(silentInRow);
+      final baseWait = _trackerWaitMs(silentInRow);
       final activeRules = res.rules.isNotEmpty ? res.rules : (last?.rules ?? const <(String, String)>[]);
       _lastPollMs = adapter.pollIntervalMs(activeRules, requestedMs: baseWait);
       onAnswer?.call(res, ok);
+      if (!_running || gen != _gen) {
+        return;
+      }
       await _sleep(_lastPollMs);
     }
   }
@@ -436,8 +556,13 @@ class PausableServerTracker extends ServerTracker {
   final bool Function()? isPaused;
 
   bool _running = false;
+  int _gen = 0;
+  bool _rebindUdp = false;
   int? _rulesAt;
   Endpoint? _ep;
+  UdpLink? _udp;
+  bool _q3BackedOff = false;
+  int _q3CleanStreak = 0;
   _LiveLogTracker? _liveLog;
   Completer<void>? _wake;
   void Function()? _cancelDelay;
@@ -448,15 +573,24 @@ class PausableServerTracker extends ServerTracker {
 
   Clock get _clock => q.env.clock;
 
+  void _closeUdp() {
+    final u = _udp;
+    _udp = null;
+    u?.close();
+  }
+
   @override
   Future<void> start() async {
     if (_running) {
       return;
     }
     _running = true;
+    final gen = ++_gen;
     final ep = await q.queryAddress(d, host, port, queryPort: queryPort);
-    if (ep == null || !_running) {
-      _running = false;
+    if (ep == null || !_running || gen != _gen) {
+      if (gen == _gen) {
+        _running = false;
+      }
       return;
     }
     _ep = ep;
@@ -466,15 +600,20 @@ class PausableServerTracker extends ServerTracker {
     }
     q.env.gate.track(ep.host, ep.port);
     q.env.wire.track(ep.host, ep.port, true, game: d.key);
-    unawaited(_loop());
+    unawaited(_loop(gen));
   }
 
   @override
   void stop() {
     _running = false;
+    _gen++;
+    _rebindUdp = false;
+    _q3BackedOff = false;
+    _q3CleanStreak = 0;
     final tc = _tickCancel;
     _tickCancel = null;
     tc?.cancel();
+    _closeUdp();
     final ep = _ep;
     _ep = null;
     final ll = _liveLog;
@@ -496,6 +635,11 @@ class PausableServerTracker extends ServerTracker {
   @override
   void now() {
     _rulesAt = null;
+    if (_tickCancel == null) {
+      _closeUdp();
+    } else {
+      _rebindUdp = true;
+    }
     _cancelDelay?.call();
     _cancelDelay = null;
     final w = _wake;
@@ -505,8 +649,45 @@ class PausableServerTracker extends ServerTracker {
     }
   }
 
-  Future<void> _loop() async {
-    while (_running) {
+  Future<UdpLink?> _prepareUdp(int gen) async {
+    if (!_running || gen != _gen) {
+      return null;
+    }
+    final fam = q.families.of(d);
+    final ep = _ep;
+    if (fam == null || !fam.usesUdp || ep == null) {
+      return null;
+    }
+    if (_rebindUdp) {
+      _rebindUdp = false;
+      _closeUdp();
+    }
+    var u = _udp;
+    if (u != null) {
+      if (u is ReusableUdpLink) {
+        final ru = u as ReusableUdpLink;
+        if (!ru.isAlive) {
+          u.close();
+          _udp = null;
+          u = null;
+        } else {
+          ru.drain();
+        }
+      }
+    }
+    if (u == null && _running && gen == _gen) {
+      u = await q.env.net.udp(ep.host, ep.port);
+      if (!_running || gen != _gen) {
+        u?.close();
+        return null;
+      }
+      _udp = u;
+    }
+    return u;
+  }
+
+  Future<void> _loop(int gen) async {
+    while (_running && gen == _gen) {
       if (isPaused?.call() == true) {
         await _sleep(1000);
         continue;
@@ -515,24 +696,38 @@ class PausableServerTracker extends ServerTracker {
       final rules = trackRulesDue(_rulesAt, at);
       final tickCancel = CancelToken();
       _tickCancel = tickCancel;
-      final targetHost = _ep?.host ?? host;
+      final udp = await _prepareUdp(gen);
+      if (!_running || gen != _gen || tickCancel.isCancelled) {
+        return;
+      }
+      final resolvedIp = _ep?.host;
+      final targetHost = resolvedIp ?? host;
       LiveResult res;
       try {
         res = await q.track(
           d,
-          targetHost,
+          host,
           port,
           queryPort: queryPort,
           rules: rules,
+          udp: udp,
+          resolvedIp: resolvedIp,
           cancel: tickCancel,
           onPartial: onPartial == null
               ? null
               : (partial) {
-                  if (!_running || tickCancel.isCancelled) return;
+                  if (!_running || gen != _gen || tickCancel.isCancelled) return;
                   final cb = onPartial;
                   if (cb == null) return;
                   if (partial.rules.isEmpty && last != null && last!.rules.isNotEmpty) {
                     partial.rules = last!.rules;
+                  }
+                  if (!partial.playersReceived &&
+                      partial.players.isEmpty &&
+                      last != null &&
+                      last!.players.isNotEmpty &&
+                      (partial.info?.players ?? 0) > 0) {
+                    partial.players = last!.players;
                   }
                   if (partial.players.isNotEmpty) {
                     times.see(partial.players);
@@ -549,7 +744,7 @@ class PausableServerTracker extends ServerTracker {
       if (identical(_tickCancel, tickCancel)) {
         _tickCancel = null;
       }
-      if (!_running || tickCancel.isCancelled) {
+      if (!_running || gen != _gen || tickCancel.isCancelled) {
         return;
       }
       ticks++;
@@ -589,18 +784,81 @@ class PausableServerTracker extends ServerTracker {
       }
       if (ok) {
         silentInRow = 0;
-        if (rules) {
-          _rulesAt = at;
-        } else if (res.rules.isEmpty && last != null) {
-          res.rules = last!.rules;
+        if (d.family == 'q3' && res.infoOnlyFallback) {
+          _q3BackedOff = true;
+          _q3CleanStreak = 0;
+          final incomingRules = res.rules;
+          final prev = last;
+          if (prev != null && prev.playersReceived) {
+            if (res.players.isEmpty && prev.players.isNotEmpty) {
+              res.players = prev.players;
+            }
+            res.playersReceived = true;
+            if (prev.rules.isNotEmpty) {
+              res.rules = _mergeTrackerRules(prev.rules, incomingRules);
+            }
+            final prevInfo = prev.info;
+            final curInfo = res.info!;
+            if (prevInfo != null) {
+              final newVer = curInfo.version.trim();
+              final keepPrevVer = prevInfo.version.isNotEmpty &&
+                  (newVer.isEmpty || _bareProtoVersionRx.hasMatch(newVer));
+              final hasHumanPlayers = (curInfo.raw?.containsKey('g_humanplayers') ?? false) ||
+                  incomingRules.any((kv) => kv.$1.toLowerCase() == 'g_humanplayers');
+              final keepPrevBots = !hasHumanPlayers &&
+                  curInfo.bots == 0 &&
+                  !curInfo.botsByServer &&
+                  prevInfo.bots > 0;
+              res.info = curInfo.copyWith(
+                version: keepPrevVer ? prevInfo.version : curInfo.version,
+                bots: keepPrevBots ? prevInfo.bots : curInfo.bots,
+                botsByServer: keepPrevBots ? prevInfo.botsByServer : curInfo.botsByServer,
+                rosterHash: curInfo.rosterHash.isEmpty ? prevInfo.rosterHash : curInfo.rosterHash,
+              );
+            }
+          } else if (prev != null && prev.rules.isNotEmpty) {
+            res.rules = _mergeTrackerRules(prev.rules, incomingRules);
+          }
+        } else {
+          if (rules) {
+            _rulesAt = at;
+          } else if (res.rules.isEmpty && last != null) {
+            res.rules = last!.rules;
+          }
+          if (d.family == 'q3' && _q3BackedOff) {
+            _q3CleanStreak++;
+            if (_q3CleanStreak >= 3) {
+              _q3BackedOff = false;
+              _q3CleanStreak = 0;
+            }
+          }
+          if (!res.playersReceived &&
+              res.players.isEmpty &&
+              last != null &&
+              last!.players.isNotEmpty &&
+              (res.info?.players ?? 0) > 0) {
+            res.players = last!.players;
+          }
         }
         times.see(res.players);
         last = res;
       } else {
         silentInRow++;
+        _closeUdp();
+        if (d.family == 'q3') {
+          _q3BackedOff = true;
+          _q3CleanStreak = 0;
+        }
       }
       onAnswer?.call(res, ok);
-      await _sleep(trackWaitMs(silentInRow));
+      if (!_running || gen != _gen) {
+        return;
+      }
+      var wait = _trackerWaitMs(silentInRow);
+      if (d.family == 'q3' && _q3BackedOff && wait < 4500) {
+        wait = 4500;
+      }
+      await _sleep(wait);
     }
   }
 
@@ -758,6 +1016,7 @@ class ChallengeReusingServerNet implements ServerNet {
     RowSink? found,
     SourcesSink? sources,
     bool dropFakes = true,
+    bool Function(String host)? probeHost,
     bool Function()? cancelled,
   }) => inner.scan(
     d,
@@ -768,6 +1027,7 @@ class ChallengeReusingServerNet implements ServerNet {
     found: found,
     sources: sources,
     dropFakes: dropFakes,
+    probeHost: probeHost,
     cancelled: cancelled,
   );
 

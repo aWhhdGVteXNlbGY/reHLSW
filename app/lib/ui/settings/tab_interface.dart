@@ -7,6 +7,7 @@ import 'package:rehlsw_platform/pure.dart' as plat;
 import '../../core/desktop.dart';
 import '../../core/geo_service.dart';
 import '../../core/host_caps.dart';
+import '../../core/lang.dart';
 import '../../core/settings_controller.dart';
 import '../../theme/theme.dart';
 import '../games/dialog_frame.dart';
@@ -17,6 +18,33 @@ import '../widgets/kit_box.dart';
 import '../widgets/list_keys.dart';
 import '../widgets/scroll_lane.dart';
 import 'theme_editor_dialog.dart';
+
+/// Measures two button labels and allocates [avail] width so neither clips when both fit.
+(double, double) _pairWidths(String a, String b, double avail, double defaultLeft, {required double pad, required TextStyle style}) {
+  double measure(String label) {
+    final tp = TextPainter(
+      text: TextSpan(text: tr(label), style: PixelFont.resolve(style)),
+      textDirection: TextDirection.ltr,
+      maxLines: 1,
+    )..layout();
+    // 2 * pad + 2 px border + 2 px rounding slack so SkinButton never ellipsizes.
+    final w = tp.width.ceilToDouble() + 2 * pad + 4;
+    tp.dispose();
+    return w;
+  }
+
+  final needA = measure(a);
+  final needB = measure(b);
+  if (avail <= 0) {
+    return (0, 0);
+  }
+  if (needA + needB <= avail) {
+    final wa = defaultLeft.clamp(needA, avail - needB).floorToDouble();
+    return (wa, math.max(0.0, avail - wa));
+  }
+  final wa = (avail * needA / (needA + needB)).floorToDouble().clamp(0.0, avail);
+  return (wa, math.max(0.0, avail - wa));
+}
 
 /// Confirmation dialog for Web Lite's Reset to defaults action.
 Future<void> confirmWebResetDefaults(BuildContext context, SettingsController ctl) async {
@@ -349,8 +377,10 @@ class _SettingsInterfaceTabState extends State<SettingsInterfaceTab> {
                             );
                           }
                           final avail = math.max(0.0, box.maxWidth.floorToDouble() - gap);
-                          final leftW = (avail * 3 / 5).floorToDouble();
-                          final rightW = math.max(0.0, avail - leftW);
+                          final checkLabel = ctl.checkingUpdates ? 'Checking...' : 'Check for updates';
+                          final (leftW, rightW) = desktop
+                              ? _pairWidths(checkLabel, 'Credits...', avail, (avail * 3 / 5).floorToDouble(), pad: m.spaceButtonPad, style: t.body)
+                              : (0.0, box.maxWidth.floorToDouble());
                           return Row(
                             children: <Widget>[
                               if (desktop) ...<Widget>[
@@ -358,7 +388,7 @@ class _SettingsInterfaceTabState extends State<SettingsInterfaceTab> {
                                   width: leftW,
                                   child: SkinButton(
                                     key: const ValueKey<String>('settings:check-updates'),
-                                    label: ctl.checkingUpdates ? 'Checking...' : 'Check for updates',
+                                    label: checkLabel,
                                     onTap: ctl.checkingUpdates ? null : () => unawaited(ctl.runUpdateCheck()),
                                   ),
                                 ),
@@ -496,8 +526,14 @@ class _SettingsInterfaceTabState extends State<SettingsInterfaceTab> {
                                 );
                               }
                               final avail = math.max(0.0, w.floorToDouble() - gap);
-                              final leftW = (avail * 3 / 5).floorToDouble();
-                              final rightW = math.max(0.0, avail - leftW);
+                              final (leftW, rightW) = _pairWidths(
+                                'Customize theme...',
+                                'Import...',
+                                avail,
+                                (avail * 3 / 5).floorToDouble(),
+                                pad: m.spaceButtonPad,
+                                style: t.body,
+                              );
                               return Row(
                                 children: <Widget>[
                                   SizedBox(

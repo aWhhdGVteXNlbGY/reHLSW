@@ -99,6 +99,36 @@ class QueryGate {
 
   void clearLegacyGoldSrc(String host, int port) => _legacyGoldSrc.remove('$host:$port');
 
+  static const int _swat4Gs1Cap = 512;
+  final Set<String> _swat4Gs1 = <String>{};
+
+  /// True when SWAT 4 server [host]:[port] answered GS1 `\status\` instead of GS3.
+  bool isSwat4Gs1(String host, int port) => _swat4Gs1.contains('$host:$port');
+
+  void markSwat4Gs1(String host, int port) {
+    final key = '$host:$port';
+    if (_swat4Gs1.contains(key)) return;
+    if (_swat4Gs1.length >= _swat4Gs1Cap) _swat4Gs1.remove(_swat4Gs1.first);
+    _swat4Gs1.add(key);
+  }
+
+  void clearSwat4Gs1(String host, int port) => _swat4Gs1.remove('$host:$port');
+
+  static const int _gs1NoStatusCap = 512;
+  final Set<String> _gs1NoStatus = <String>{};
+
+  /// True when GS1 server [host]:[port] did not return server info on `\status\` and answered `\basic\\info\\rules\` + `\players\` instead.
+  bool isGs1NoStatus(String host, int port) => _gs1NoStatus.contains('$host:$port');
+
+  void markGs1NoStatus(String host, int port) {
+    final key = '$host:$port';
+    if (_gs1NoStatus.contains(key)) return;
+    if (_gs1NoStatus.length >= _gs1NoStatusCap) _gs1NoStatus.remove(_gs1NoStatus.first);
+    _gs1NoStatus.add(key);
+  }
+
+  void clearGs1NoStatus(String host, int port) => _gs1NoStatus.remove('$host:$port');
+
   final Map<String, (int, Object?)> _tracked = {};
 
   /// A server tracked by the details band (06 S13): its pace is the tracker's; the tracker's answers stand in for other queries.
@@ -340,21 +370,28 @@ class MasterGate {
   }
 
   /// A request to a master: its address, then its slot (requests to one master address start [gapMs] apart).
-  Future<String?> open(Network net, String host, int port) async {
+  Future<String?> open(Network net, String host, int port, {bool Function()? cancelled}) async {
+    if (cancelled?.call() ?? false) return null;
     final ip = await resolve(net, host);
-    if (ip == null) return null;
+    if (ip == null || (cancelled?.call() ?? false)) return null;
     if (!_own.contains(host.toLowerCase())) wire.master(ip, port);
-    final now = clock.nowMs();
-    if (_next.length > _nextAt) {
-      _next.removeWhere((_, v) => v < now);
-      _nextAt = _next.length * 2 < 400 ? 400 : _next.length * 2;
-    }
     final key = '$ip:$port';
-    final n = _next[key];
-    final at = n != null && n > now ? n : now;
-    _next[key] = at + gapMs;
-    if (at > now) await clock.delay(at - now);
-    return ip;
+    while (true) {
+      if (cancelled?.call() ?? false) return null;
+      final now = clock.nowMs();
+      final nextAt = _next[key] ?? 0;
+      if (now >= nextAt) {
+        if (_next.length > _nextAt) {
+          _next.removeWhere((_, v) => v < now);
+          _nextAt = _next.length * 2 < 400 ? 400 : _next.length * 2;
+        }
+        _next[key] = now + gapMs;
+        return ip;
+      }
+      final left = nextAt - now;
+      final step = left < 50 ? left : 50;
+      await delayCancellable(clock, step);
+    }
   }
 
   /// The blocked DNS answer of a master name, if any.
@@ -481,7 +518,7 @@ class GatedNetwork implements Network, PinnedHttp, CancellableHttp {
   }
 }
 
-class _GatedUdp implements UdpLink, LocalPortUdp, GatedUdpMetrics {
+class _GatedUdp implements UdpLink, LocalPortUdp, GatedUdpMetrics, TimedUdpLink, ReusableUdpLink {
   _GatedUdp(this.l, this.wire, this.traffic, this.host, this.port);
   final UdpLink l;
   final WireGate wire;
@@ -497,6 +534,14 @@ class _GatedUdp implements UdpLink, LocalPortUdp, GatedUdpMetrics {
   int get gateWaitMs => _gateWaitMs;
 
   @override
+  bool get isAlive => l is ReusableUdpLink ? (l as ReusableUdpLink).isAlive : true;
+
+  @override
+  void drain() {
+    if (l is ReusableUdpLink) (l as ReusableUdpLink).drain();
+  }
+
+  @override
   Future<void> send(List<int> b) async {
     _gateWaitMs += await wire.takeTimed(host, port);
     traffic.sent(b.length);
@@ -509,6 +554,21 @@ class _GatedUdp implements UdpLink, LocalPortUdp, GatedUdpMetrics {
     if (b != null) traffic.received(b.length);
     return b;
   }
+
+  @override
+  Future<(Uint8List, int)?> receiveTimed(int timeoutMs) async {
+    final inner = l;
+    if (inner is TimedUdpLink) {
+      final m = await (inner as TimedUdpLink).receiveTimed(timeoutMs);
+      if (m != null) traffic.received(m.$1.length);
+      return m;
+    }
+    final b = await l.receive(timeoutMs);
+    if (b == null) return null;
+    traffic.received(b.length);
+    return (b, wire.clock.nowMs());
+  }
+
   @override
   void close() => l.close();
 }

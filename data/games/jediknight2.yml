@@ -21,6 +21,16 @@ games:
       priority: 106
       match:
         - version: JK2MP:.*
+    modes:
+      0: Free For All
+      1: Holocron
+      2: Jedi Master
+      3: Duel
+      4: Single Player
+      5: Team FFA
+      6: Saga
+      7: Capture the Flag
+      8: Capture the Ysalamiri
 
 join-templates:
   games:

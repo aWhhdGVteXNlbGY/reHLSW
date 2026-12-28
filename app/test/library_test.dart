@@ -49,7 +49,7 @@ Future<void> pumpWith(WidgetTester t, AppLibrary lib, FakeNet net, {FakeLauncher
 Finder sub(String game) => find.descendant(of: find.byKey(ValueKey<String>('game:$game')), matching: find.text('free'));
 
 void main() {
-  testWidgets('sidebar: "free" only for a free client that is not installed (L29)', (t) async {
+  testWidgets('sidebar: no "free" sub-label; free games stay un-dimmed while uninstalled paid games dim', (t) async {
     final lib = library(entries: [
       LibraryEntry(id: 'quake3-1')
         ..title = q3
@@ -58,8 +58,13 @@ void main() {
     ]);
     await pumpWith(t, lib, FakeNet());
     expect(sub(q3), findsNothing);
-    expect(sub('Xonotic'), findsOneWidget);
+    expect(sub('Xonotic'), findsNothing);
     expect(sub('Counter-Strike 2'), findsNothing);
+    final q3Color = t.widget<Text>(find.descendant(of: find.byKey(const ValueKey<String>('game:$q3')), matching: find.text(q3))).style?.color;
+    final xonColor = t.widget<Text>(find.descendant(of: find.byKey(const ValueKey<String>('game:Xonotic')), matching: find.text('Xonotic'))).style?.color;
+    final cs2Color = t.widget<Text>(find.descendant(of: find.byKey(const ValueKey<String>('game:Counter-Strike 2')), matching: find.text('Counter-Strike 2'))).style?.color;
+    expect(xonColor, q3Color);
+    expect(cs2Color, isNot(q3Color));
     await t.pumpWidget(const SizedBox());
   });
 

@@ -114,4 +114,35 @@ void main() {
     g.answered = 420;
     expect(g.statusLine, 'Scanning: 420 of 1,800 servers');
   });
+
+  testWidgets('Preview stays bound to the selected server while refreshAll purges and streams rows back', (t) async {
+    final net = streamNet(20);
+    final m = model(net: net);
+    final ui = UiSettings(m.settings)..setInfo(true);
+    await pumpApp(t, m, ui: ui);
+    m.chooseGame(q3);
+    await t.pump(const Duration(milliseconds: 300));
+    net.hold!.complete();
+    await t.pump(const Duration(milliseconds: 300));
+    await t.pump(const Duration(milliseconds: 300));
+
+    final pick = m.view.first;
+    m.select(pick);
+    await t.pump();
+    expect(find.text('Choose a server in the list.'), findsNothing);
+
+    // Start a fresh streaming refreshAll that purges rows and streams them back while held.
+    net.hold = Completer<void>();
+    unawaited(m.refreshAll());
+    await t.pump();
+    expect(find.text('Choose a server in the list.'), findsNothing, reason: 'Preview stays bound while refreshAll purges');
+    await t.pump(const Duration(milliseconds: 300));
+    expect(find.text('Choose a server in the list.'), findsNothing, reason: 'Preview rebinds immediately on streamed rows');
+
+    net.hold!.complete();
+    await t.pump(const Duration(milliseconds: 300));
+    await t.pump(const Duration(milliseconds: 300));
+    expect(find.text('Choose a server in the list.'), findsNothing);
+    await t.pumpWidget(const SizedBox());
+  });
 }

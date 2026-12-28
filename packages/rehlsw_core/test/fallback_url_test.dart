@@ -240,16 +240,16 @@ void main() {
       );
       expect(checkManifest(badLinux, 'bad-linux.yml'), isNotNull);
 
-      final bad7zFallback = _baseManifest(
+      final badRarFallback = _baseManifest(
         exeLinux: '',
         itemExtra: '''
-    fallback-url: https://github.com/org/repo/releases/download/v1.0/app-win64.7z
+    fallback-url: https://github.com/org/repo/releases/download/v1.0/app-win64.rar
     fallback-sha256: $_shaA
     required: yes
 ''',
       );
       expect(
-        () => parseManifests(bad7zFallback, 'bad-7z.yml', 'windows'),
+        () => parseManifests(badRarFallback, 'bad-rar.yml', 'windows'),
         throwsA(isA<ManifestError>()),
       );
 
@@ -335,7 +335,7 @@ items:
         throwsA(isA<ManifestError>()),
       );
 
-      const own7zFallback = '''
+      const ownRarFallback = '''
 game: mygame
 name: MyClient
 exe: mygame.exe
@@ -343,27 +343,27 @@ items:
   - name: MyClient
     url: https://cdn.mygame.example/client-v2.zip
     sha256: $_shaA
-    fallback-url: https://mirror.mygame.example/client-v1.7z
+    fallback-url: https://mirror.mygame.example/client-v1.rar
     fallback-sha256: $_shaB
     required: yes
 ''';
       expect(
-        () => parseManifests(own7zFallback, 'own-mygame.yml', 'windows', own: true),
+        () => parseManifests(ownRarFallback, 'own-mygame.yml', 'windows', own: true),
         throwsA(isA<ManifestError>()),
       );
 
-      const own7zPrimary = '''
+      const ownRarPrimary = '''
 game: mygame
 name: MyClient
 exe: mygame.exe
 items:
   - name: MyClient
-    url: https://cdn.mygame.example/client-v2.7z
+    url: https://cdn.mygame.example/client-v2.rar
     sha256: $_shaA
     required: yes
 ''';
       expect(
-        () => parseManifests(own7zPrimary, 'own-mygame.yml', 'windows', own: true),
+        () => parseManifests(ownRarPrimary, 'own-mygame.yml', 'windows', own: true),
         throwsA(isA<ManifestError>()),
       );
     });

@@ -166,6 +166,9 @@ class FakeNet implements ServerNet {
   /// Cancellation predicate of the last [scan] call (for tests verifying Stop refresh).
   bool Function()? lastScanCancelled;
 
+  /// Host filter predicate of the last [scan] call (for tests verifying region-filtered probing).
+  bool Function(String host)? lastProbeHost;
+
   @override
   Future<InternetResult> scan(
     GameDef d, {
@@ -176,12 +179,14 @@ class FakeNet implements ServerNet {
     RowSink? found,
     SourcesSink? sources,
     bool dropFakes = true,
+    bool Function(String host)? probeHost,
     bool Function()? cancelled,
   }) async {
     scans++;
     lastOff = off;
     lastSource = d.onlineSource;
     lastScanCancelled = cancelled;
+    lastProbeHost = probeHost;
     _sourcesSink = sources;
     _progressSink = progress;
     status?.call('Asking master.example.org');

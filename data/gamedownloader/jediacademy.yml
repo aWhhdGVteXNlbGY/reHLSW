@@ -20,11 +20,13 @@ clients:
     exe-linux: openjk.x86_64
     connect: +connect <ADDRPORT>
     about: Community-maintained open-source engine for Jedi Academy
-    info: Manual download from GitHub releases (rolling build)
+    info: Rolling build from GitHub releases
     items:
-      - name: OpenJK (GitHub releases)
-        manual: yes
-        page: https://github.com/JACoders/OpenJK/releases
+      - name: OpenJK
+        url: https://github.com/JACoders/OpenJK/releases/download/latest/OpenJK-windows-x86_64.zip
+        url-linux: https://github.com/JACoders/OpenJK/releases/download/latest/OpenJK-linux-x86_64.tar.gz
+        rolling: yes
+        page: https://github.com/JACoders/OpenJK/releases/tag/latest
         required: yes
   - name: TaystJK
     order: 1
@@ -33,11 +35,13 @@ clients:
     exe-linux: taystjk.x86_64
     connect: +connect <ADDRPORT>
     about: OpenJK fork with multiplayer improvements and Vulkan renderer
-    info: Manual download from GitHub releases (rolling build)
+    info: Rolling build from GitHub releases
     items:
-      - name: TaystJK (GitHub releases)
-        manual: yes
-        page: https://github.com/taysta/TaystJK/releases
+      - name: TaystJK
+        url: https://github.com/taysta/TaystJK/releases/download/latest-build/TaystJK-windows-x86_64.zip
+        url-linux: https://github.com/taysta/TaystJK/releases/download/latest-build/TaystJK-linux-x86_64.tar.gz
+        rolling: yes
+        page: https://github.com/taysta/TaystJK/releases/tag/latest-build
         required: yes
 extras:
   - name: 'Jedi Knight: Jedi Academy on Steam'

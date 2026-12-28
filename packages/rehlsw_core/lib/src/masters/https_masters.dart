@@ -26,9 +26,12 @@ import 'udp_master.dart';
 
 /// What a reader gives: the rows and a short note for the user when it got nothing.
 class MasterResult {
-  const MasterResult(this.rows, [this.note = '']);
+  const MasterResult(this.rows, [this.note = '', this.unprobedKeys = const <String>{}]);
   final List<ServerRecord> rows;
   final String note;
+
+  /// Lowercased `host:port` keys of mega-feed rows intentionally not probed during the initial scan.
+  final Set<String> unprobedKeys;
 }
 
 /// How a reader runs: [collect] = backend mode (the master answer only, no server is asked); [limit] rows at most.
@@ -724,7 +727,10 @@ List<ServerRecord> parseSwat4(String json, String gameName) {
     final cleanName = s(st['hostname_clean'] ?? item['name_clean'] ?? st['hostname'] ?? item['hostname'], 128);
     final gn = s(st['gamename'], 24);
     final gv = s(st['gamever'], 24);
-    final ver = gn.isNotEmpty && gv.isNotEmpty ? '$gn $gv' : (gv.isNotEmpty ? gv : gn);
+    final gnl = gn.toLowerCase();
+    final ver = (gnl == 'swat 4' || gnl == 'swat4')
+        ? gv
+        : (gn.isNotEmpty && gv.isNotEmpty ? '$gn $gv' : (gv.isNotEmpty ? gv : gn));
     final qp = port < 65535 ? port + 1 : port;
     out.add(ServerRecord(
       name: cleanName.isNotEmpty ? cleanName : '$ip:$port',
@@ -1869,9 +1875,13 @@ List<ServerRecord> parseSs14(String json, String gameName) {
       'source': 'SS14 Hub (HTTPS)',
       'address': addr,
       if (s(st['preset'], 64).isNotEmpty) 'preset': s(st['preset'], 64),
-      if (tagsList.isNotEmpty) 'tags': tagsList.join(', '),
+      if (st['run_level'] is int) 'run_level': '${st['run_level']}',
       if (st['round_id'] is int) 'round_id': '${st['round_id']}',
+      if (st['soft_max_players'] is int) 'soft_max_players': '${st['soft_max_players']}',
+      if (s(st['round_start_time'], 40).isNotEmpty) 'round_start_time': s(st['round_start_time'], 40),
+      if (tagsList.isNotEmpty) 'tags': tagsList.join(', '),
       if (st['panic_bunker'] is bool) 'panic_bunker': '${st['panic_bunker']}',
+      if (st['baby_jail'] is bool) 'baby_jail': '${st['baby_jail']}',
     };
     out.add(ServerRecord(
       name: name.isNotEmpty ? name : uri.host,

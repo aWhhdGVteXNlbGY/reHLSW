@@ -37,8 +37,13 @@ class SourceBook {
   final SourcesSink? onChange;
   final Map<String, SourceSeen> seen = {};
   final Map<String, Set<String>> _sourcesByKey = {};
+  final Map<String, Set<String>> _uniqueBySource = {};
+  final Set<String> _listedTargets = {};
   final Set<String> _countedFakeKeys = {};
   final Set<String> _interim = {};
+
+  /// Total deduplicated servers listed across all sources in this scan.
+  int get listedCount => _listedTargets.length;
 
   bool isOff(String name) => off.contains(name.toLowerCase());
 
@@ -84,8 +89,10 @@ class SourceBook {
     _interim.remove(k);
     final o = seen[k];
     final silent = count == 0 && provider == 'direct' && !answered;
+    final tracked = _uniqueBySource[k];
     if (o == null || o.provider == 'querying') {
-      seen[k] = SourceSeen(o?.name ?? name, count, silent ? 'no answer' : provider, (o?.fakes ?? 0) + fakes);
+      final nextCount = tracked != null && tracked.isNotEmpty ? tracked.length : count;
+      seen[k] = SourceSeen(o?.name ?? name, nextCount, silent ? 'no answer' : provider, (o?.fakes ?? 0) + fakes);
       _emit();
       return;
     }
@@ -97,7 +104,8 @@ class SourceBook {
     } else if (!(provider == 'direct' && count == 0)) {
       p = 'both';
     }
-    seen[k] = SourceSeen(o.name, o.count + count, p, o.fakes + fakes);
+    final nextCount = tracked != null && tracked.isNotEmpty ? tracked.length : o.count + count;
+    seen[k] = SourceSeen(o.name, nextCount, p, o.fakes + fakes);
     _emit();
   }
 
@@ -105,29 +113,42 @@ class SourceBook {
   void recordTargets(String name, Iterable<Object?> items) {
     final k = name.toLowerCase();
     if (off.contains(k)) return;
+    final uniq = _uniqueBySource[k] ??= <String>{};
     void addKey(String addr) {
       if (_sourcesByKey.length >= 200000 && !_sourcesByKey.containsKey(addr)) return;
       (_sourcesByKey[addr] ??= <String>{}).add(k);
     }
 
+    void addCanonical(String canonical) {
+      if (uniq.length < 200000) uniq.add(canonical);
+      if (_listedTargets.length < 200000) _listedTargets.add(canonical);
+    }
+
     for (final it in items) {
       if (it is Endpoint) {
-        addKey('${it.host.toLowerCase()}:${it.port}');
+        final addr = '${it.host.toLowerCase()}:${it.port}';
+        addKey(addr);
+        addCanonical(addr);
       } else if (it is ServerRecord) {
         if (it.invite.isNotEmpty) {
           addKey(it.invite);
+          addCanonical(it.invite);
         } else {
           final h = it.host.toLowerCase();
-          addKey('$h:${it.port}');
-          if (it.queryPort > 0 && it.queryPort != it.port) {
-            addKey('$h:${it.queryPort}');
-          }
+          final gKey = '$h:${it.port}';
+          addKey(gKey);
+          final qKey = it.queryPort > 0 && it.queryPort != it.port ? '$h:${it.queryPort}' : gKey;
+          if (qKey != gKey) addKey(qKey);
+          addCanonical(qKey);
         }
       } else if (it is UtRecord) {
         final h = it.ip.toLowerCase();
-        addKey('$h:${it.port}');
+        final gKey = '$h:${it.port}';
+        addKey(gKey);
         final qp = it.queryPort > 0 ? it.queryPort : it.port + 1;
-        if (qp != it.port) addKey('$h:$qp');
+        final qKey = qp != it.port ? '$h:$qp' : gKey;
+        if (qKey != gKey) addKey(qKey);
+        addCanonical(qKey);
       }
     }
   }
@@ -175,9 +196,11 @@ class SourceBook {
     for (final ep in eps) {
       final addr = '${ep.host.toLowerCase()}:${ep.port}';
       if (!seenEps.add(addr)) continue;
+      _listedTargets.remove(addr);
       final sources = _sourcesByKey.remove(addr);
       if (sources == null) continue;
       for (final src in sources) {
+        _uniqueBySource[src]?.remove(addr);
         removedBySource[src] = (removedBySource[src] ?? 0) + 1;
       }
     }
@@ -186,7 +209,8 @@ class SourceBook {
     removedBySource.forEach((src, n) {
       final o = seen[src];
       if (o == null || o.count <= 0) return;
-      final next = o.count > n ? o.count - n : 0;
+      final uniq = _uniqueBySource[src];
+      final next = uniq != null ? uniq.length : (o.count > n ? o.count - n : 0);
       if (next != o.count) {
         seen[src] = SourceSeen(o.name, next, o.provider, o.fakes);
         changed = true;
