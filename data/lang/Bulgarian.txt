@@ -1112,6 +1112,7 @@ reHLSW Web: snapshot data. Live queries need the [[desktop app]]. => reHLSW Web:
 reHLSW Web only shows servers from the public snapshot. Direct IP:port queries require the [[desktop app]]. => reHLSW Web показва само сървъри от публичната снимка. Директните заявки по IP:порт изискват [[настолното приложение]].
 Live ping requires the desktop app. => Пингът на живо изисква настолното приложение.
 Auto-refresh visible servers => Автоматично обновяване на видимите сървъри
+Reset filters when switching games => Нулирай филтрите при смяна на игра
 Open download page => Отвори страницата за изтегляне
 ({time} left) => ({time} остават)
 {n} min => {n} мин

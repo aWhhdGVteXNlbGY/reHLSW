@@ -225,6 +225,7 @@ class SettingsInterface2003 extends StatefulWidget {
       check('Smooth Window Rendering'),
       check('Close all windows when a game starts'),
       check('Auto-refresh visible servers') + 6 + 64,
+      check('Reset filters when switching games'),
       check('Offline GeoIP (Country & Region)'),
       check('Split EU region into sub-regions'),
       check('Filter by country instead of region'),
@@ -345,7 +346,7 @@ class _SettingsInterface2003State extends State<SettingsInterface2003> {
         if (desktop)
           Positioned(
             left: 21,
-            top: 468,
+            top: 459,
             width: math.max(40, col - 70),
             child: ClipRect(
               child: Align(
@@ -362,7 +363,7 @@ class _SettingsInterface2003State extends State<SettingsInterface2003> {
         if (desktop)
           Positioned(
             left: 21 + col - 64,
-            top: 464,
+            top: 456,
             child: ChoiceBox(
               key: const ValueKey<String>('settings:auto-refresh-seconds'),
               value: ctl.autoRefreshSeconds,
@@ -374,6 +375,14 @@ class _SettingsInterface2003State extends State<SettingsInterface2003> {
               onChanged: ctl.setAutoRefreshSeconds,
             ),
           ),
+        check(
+          'settings:reset-filters-game-switch',
+          'Reset filters when switching games',
+          21,
+          desktop ? 480 : 394,
+          ctl.resetFiltersOnGameSwitch,
+          ctl.setResetFiltersOnGameSwitch,
+        ),
         if (widget.webLite)
           button(
             'settings:reset-defaults',

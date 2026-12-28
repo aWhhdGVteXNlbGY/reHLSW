@@ -1,6 +1,7 @@
 // 05 L2, L32, 13 S34: the filter band, the button row and the navigation bar at widths where not everything fits.
 import 'dart:io';
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -14,6 +15,7 @@ import 'package:rehlsw/ui/widgets/controls.dart' show ToggleSwitch;
 import 'package:rehlsw_core/rehlsw_core.dart';
 import 'package:rehlsw_platform/rehlsw_platform.dart' as plat;
 
+import 'library_test.dart' show library;
 import 'model_test.dart' show q3Net;
 import 'skins_support.dart' show chooseTab, faces, pumpSkin, settle;
 import 'support.dart';
@@ -407,6 +409,62 @@ void main() {
     expect(t.getRect(key('check:No bots')).bottom, lessThanOrEqualTo(band.bottom));
     expect(reset.bottom, lessThanOrEqualTo(band.bottom));
     expect(key('scroll:filters'), findsNothing);
+    await t.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('bottom Games nav tab tooltip lists games with available updates', (t) async {
+    final lib = library(entries: <LibraryEntry>[
+      LibraryEntry(id: 'jk2-1')
+        ..gameKey = 'jediknight2'
+        ..title = 'Jedi Knight 2'
+        ..exePath = '/mock/games/jk2/jk2mvmp.exe'
+        ..clientName = 'JK2MV (64 bit)',
+      LibraryEntry(id: 'et-1')
+        ..gameKey = 'et'
+        ..title = 'Wolfenstein - Enemy Territory'
+        ..exePath = '/mock/games/et/etl.exe'
+        ..clientName = 'ET: Legacy',
+    ]);
+    lib.clientUpdates.found['jk2-1'] = const ClientOffer(
+      'github:mvdevs/jk2mv',
+      ReleaseAsset(url: 'https://example.org/jk2mv.zip', size: 1, release: '1.4.2', name: 'jk2mv.zip'),
+    );
+    await pumpSkin(t, 'reHLSW', library: lib, size: const Size(1200, 800));
+    await t.pump();
+
+    final gamesNav = key('nav:Games');
+    expect(gamesNav, findsOneWidget);
+    expect(find.descendant(of: gamesNav, matching: find.text('1 update')), findsOneWidget);
+
+    final mouse = await t.createGesture(kind: PointerDeviceKind.mouse);
+    await mouse.addPointer(location: Offset.zero);
+    addTearDown(mouse.removePointer);
+
+    await mouse.moveTo(t.getCenter(gamesNav));
+    await t.pump(const Duration(milliseconds: 550));
+    expect(find.text('1 update: Jedi Knight 2 (JK2MV)'), findsOneWidget);
+
+    await mouse.moveTo(Offset.zero);
+    await t.pump();
+
+    lib.clientUpdates.found['et-1'] = const ClientOffer(
+      'github:etlegacy/etlegacy',
+      ReleaseAsset(url: 'https://example.org/et.zip', size: 1, release: '2.83.1', name: 'et.zip'),
+    );
+    lib.touched();
+    await t.pump();
+    expect(find.descendant(of: gamesNav, matching: find.text('2 updates')), findsOneWidget);
+
+    await mouse.moveTo(t.getCenter(gamesNav));
+    await t.pump(const Duration(milliseconds: 550));
+    expect(
+      find.text('2 updates:\nJedi Knight 2 (JK2MV)\nWolfenstein - Enemy Territory (ET: Legacy)'),
+      findsOneWidget,
+    );
+
+    await mouse.moveTo(Offset.zero);
+    await t.pump();
+    await settle(t);
     await t.pumpWidget(const SizedBox());
   });
 }

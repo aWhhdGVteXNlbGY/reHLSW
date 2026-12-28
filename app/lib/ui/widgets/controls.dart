@@ -1525,7 +1525,16 @@ class _CapacityBarPainter extends CustomPainter {
 
 /// Combo box look (radius 4, input fill, chevron right); [width] in design px.
 class ComboBox extends StatelessWidget {
-  const ComboBox(this.value, {super.key, required this.width, this.gameIcon, this.onTap, this.heightPx});
+  const ComboBox(
+    this.value, {
+    super.key,
+    required this.width,
+    this.gameIcon,
+    this.leading,
+    this.raw = false,
+    this.onTap,
+    this.heightPx,
+  });
 
   /// Height in logical px (a bar's button height, design: the game popup 21 like the buttons); null: the combo height.
   final double? heightPx;
@@ -1533,6 +1542,8 @@ class ComboBox extends StatelessWidget {
   final String value;
   final double width;
   final String? gameIcon;
+  final Widget? leading;
+  final bool raw;
   final VoidCallback? onTap;
 
   @override
@@ -1542,12 +1553,14 @@ class ComboBox extends StatelessWidget {
     final t = RehlswTheme.textOf(context);
     final kit = c.kit;
     final enabled = onTap != null;
+    final lead = leading ?? (gameIcon != null ? GameIcon(gameIcon!) : null);
+    final iconColor = enabled ? c.textSecondary : c.textDisabled;
     if (kit != null && kit['Combo'] != null) {
       final Widget w = Interactive(
         onTap: onTap,
         builder: (context, s) {
           final pick = kit.pick('Combo', <String, String>{
-            'Content': gameIcon != null ? 'Icon' : 'Text',
+            'Content': lead != null ? 'Icon' : 'Text',
             'State': _state(s),
           })!;
           final text = pick.text(c, 'Value') ?? pick.text(c, 'Label');
@@ -1561,16 +1574,22 @@ class ComboBox extends StatelessWidget {
             child: Row(
               children: <Widget>[
                 // 2003: the icon 4 px in (old app)
-                SizedBox(width: gameIcon != null ? (kit.classic == '2003' ? 4 : m.px(3)) : m.px(6)),
-                if (gameIcon != null) ...<Widget>[
-                  GameIcon(gameIcon!),
+                SizedBox(width: lead != null ? (kit.classic == '2003' ? 4 : m.px(3)) : m.px(6)),
+                if (lead != null) ...<Widget>[
+                  IconTheme(data: IconThemeData(color: iconColor), child: lead),
                   SizedBox(width: m.px(4)),
                 ],
                 Expanded(
                   // 2003: the value sits 1 px below the middle (old app)
                   child: Transform.translate(
                     offset: Offset(0, kit.classic == '2003' ? 1 : 0),
-                    child: Label(value, style: style, color: enabled ? (style.color ?? c.text) : c.textDisabled, ellipsis: true),
+                    child: Label(
+                      value,
+                      style: style,
+                      color: enabled ? (style.color ?? c.text) : c.textDisabled,
+                      ellipsis: true,
+                      raw: raw,
+                    ),
                   ),
                 ),
                 SizedBox(width: arrow + 2),
@@ -1594,15 +1613,18 @@ class ComboBox extends StatelessWidget {
         ),
         child: Row(
           children: <Widget>[
-            SizedBox(width: gameIcon != null ? m.px(3) : m.px(6)),
-            if (gameIcon != null) ...<Widget>[GameIcon(gameIcon!), SizedBox(width: m.px(4))],
+            SizedBox(width: leading != null ? m.px(5) : (gameIcon != null ? m.px(3) : m.px(6))),
+            if (lead != null) ...<Widget>[
+              IconTheme(data: IconThemeData(color: iconColor), child: lead),
+              SizedBox(width: leading != null ? m.px(5) : m.px(4)),
+            ],
             Expanded(
-              child: Label(value, style: t.body, color: enabled ? c.text : c.textDisabled, ellipsis: true),
+              child: Label(value, style: t.body, color: enabled ? c.text : c.textDisabled, ellipsis: true, raw: raw),
             ),
             SizedBox(
               width: 12,
               height: 12,
-              child: FittedBox(child: SkinIcon(RehlswIcon.chevronDown, color: enabled ? c.textSecondary : c.textDisabled)),
+              child: FittedBox(child: SkinIcon(RehlswIcon.chevronDown, color: iconColor)),
             ),
             SizedBox(width: m.px(6)),
           ],

@@ -151,7 +151,6 @@ class _MobileDetailsSheetState extends State<MobileDetailsSheet> {
     final wardogs = model.isWardogsRow(r);
     final directEndpoint = f.host.isNotEmpty && f.port > 0;
     final copyTarget = directEndpoint || f.invite.isNotEmpty ? r.address : '';
-    final canLive = ctl.canLiveQuery(r);
     final hasLiveRules = ctl.queries || wardogs;
     final details = d != null && hasLiveRules && live != null && live.info != null
         ? detailLines(model.catalog, d, live)
@@ -311,16 +310,6 @@ class _MobileDetailsSheetState extends State<MobileDetailsSheet> {
                 heightPx: 40,
                 onTap: () => widget.onCopyLink(r),
               ),
-              if (canLive) ...<Widget>[
-                const SizedBox(width: 8),
-                SkinButton(
-                  key: const ValueKey<String>('mobile-details:refresh'),
-                  label: 'Refresh',
-                  icon: RehlswIcon.refresh,
-                  heightPx: 40,
-                  onTap: () => unawaited(ctl.refresh()),
-                ),
-              ],
               if (!isLists) ...<Widget>[
                 const SizedBox(width: 8),
                 SkinButton(

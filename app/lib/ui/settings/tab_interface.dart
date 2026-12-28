@@ -422,8 +422,10 @@ class _SettingsInterfaceTabState extends State<SettingsInterfaceTab> {
                           label: 'Register rehlsw:// links',
                           onChanged: ctl.setRegisterLinks,
                         ),
-                        SizedBox(height: m.px(12)),
-                        heading('Server list'),
+                      ],
+                      SizedBox(height: m.px(12)),
+                      heading('Server list'),
+                      if (desktop) ...<Widget>[
                         ToggleSwitch(
                           key: const ValueKey<String>('settings:auto-refresh-toggle'),
                           value: ctl.autoRefreshSeconds != '0',
@@ -444,7 +446,14 @@ class _SettingsInterfaceTabState extends State<SettingsInterfaceTab> {
                             onChanged: ctl.setAutoRefreshSeconds,
                           ),
                         ),
+                        SizedBox(height: m.px(8)),
                       ],
+                      ToggleSwitch(
+                        key: const ValueKey<String>('settings:reset-filters-game-switch'),
+                        value: ctl.resetFiltersOnGameSwitch,
+                        label: 'Reset filters when switching games',
+                        onChanged: ctl.setResetFiltersOnGameSwitch,
+                      ),
                     ],
                   ),
                 ),

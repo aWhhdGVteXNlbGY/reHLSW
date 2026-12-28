@@ -17,6 +17,7 @@ import '../widgets/two_lines.dart';
 import '../window/window_frame.dart';
 import 'bottom_parts.dart';
 import 'filter_typing.dart';
+import 'region_icon.dart';
 import 'server_list.dart';
 
 /// The width of [text] in [style] (its pixel face in the Original looks).
@@ -777,7 +778,7 @@ class _ClassicFilterBar extends StatelessWidget {
           excess = totalNeeded() - avail;
         }
 
-        shrinkFields(96.0, 82.0, 82.0);
+        shrinkFields(96.0, 82.0, model.geoRegionFilterAvailable ? 96.0 : 82.0);
         if (excess > 0) {
           final cutG = math.min(excess, math.max(0.0, (groupGap - 4.0) * 2));
           groupGap -= cutG / 2;
@@ -953,6 +954,7 @@ class _ClassicFilterBar extends StatelessWidget {
                           width: verFieldW,
                           maxMenuHeight: byCountry ? 320 : null,
                           above: true,
+                          leadingOf: (c) => geoFilterLeading(c, byCountry: byCountry),
                           rawOf: (model.isWardogsGame || byCountry) ? (c) => c != 'All' : null,
                           onChanged: byCountry
                               ? (v) => model.setFilters(geoCountry: v == 'All' ? '' : v)

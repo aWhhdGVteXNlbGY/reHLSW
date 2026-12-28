@@ -515,6 +515,25 @@ class SettingsController extends ChangeNotifier {
   void setAutoRefreshEnabled(bool enabled) =>
       setAutoRefreshSeconds(enabled ? _lastNonZeroAutoRefresh : '0');
 
+  /// Whether switching games resets all server list filters to defaults (`srv.resetFiltersOnGameSwitch`, default false).
+  bool get resetFiltersOnGameSwitch => settings.getBool(ServersModel.resetFiltersOnGameSwitchKey, false);
+
+  void setResetFiltersOnGameSwitch(bool enabled) {
+    if (resetFiltersOnGameSwitch == enabled && settings.ini.containsKey(ServersModel.resetFiltersOnGameSwitchKey)) {
+      return;
+    }
+    if (servers != null) {
+      servers!.setResetFiltersOnGameSwitch(enabled);
+    } else {
+      settings.setBool(ServersModel.resetFiltersOnGameSwitchKey, enabled);
+    }
+    if (DebugLog.enabled) {
+      DebugLog.log('cfg', 'set key=${ServersModel.resetFiltersOnGameSwitchKey} val=$enabled');
+    }
+    saveNow?.call();
+    notifyListeners();
+  }
+
   void setStartWindow(String v) {
     final next = startWindowChoices.contains(v) ? v : 'Servers';
     if (startWindow == next && settings.get('app.startWindow') == next) {

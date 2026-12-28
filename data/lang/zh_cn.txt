@@ -1112,6 +1112,7 @@ reHLSW Web: snapshot data. Live queries need the [[desktop app]]. => reHLSW Web�
 reHLSW Web only shows servers from the public snapshot. Direct IP:port queries require the [[desktop app]]. => reHLSW Web 仅显示公共快照中的服务器。直接 IP:端口 查询需要[[桌面版应用]]。
 Live ping requires the desktop app. => 实时延迟需要桌面版应用。
 Auto-refresh visible servers => 自动刷新可见服务器
+Reset filters when switching games => 切换游戏时重置筛选器
 Open download page => 打开下载页面
 ({time} left) => (剩余 {time})
 {n} min => {n} 分钟

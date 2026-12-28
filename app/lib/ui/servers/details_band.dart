@@ -1066,7 +1066,7 @@ class PreviewTab extends StatelessWidget {
 }
 
 /// Preview band (06 S0, S0b): splitter and header (toggle, Live mark), info column (name link, ping graph,
-/// ping line, Game, Players, Map, Limits, Version, AddOns, Anticheat), Players and Cvars panels with column grips, Refresh.
+/// ping line, Game, Players, Map, Limits, Version, AddOns, Anticheat), Players and Cvars panels with column grips.
 class DetailsBand extends StatelessWidget {
   const DetailsBand({
     super.key,
@@ -1112,7 +1112,7 @@ class DetailsBand extends StatelessWidget {
         builder: (context, _) {
           final r = controller.row;
           final live = r != null && controller.canLiveQuery(r);
-          Widget header({bool iconOnly = false}) => Row(
+          final header = Row(
             mainAxisSize: MainAxisSize.min,
             children: <Widget>[
               BandToggle('Preview', key: const ValueKey<String>('details:toggle'), onTap: onCollapse),
@@ -1126,35 +1126,36 @@ class DetailsBand extends StatelessWidget {
                   ),
                   SizedBox(width: m.px(4)),
                   if (controller.tried && !controller.answered)
-                    Label('No answer', style: t.secondary, color: c.textMuted)
+                    Flexible(child: Label('No answer', style: t.secondary, color: c.textMuted, ellipsis: true))
                   else if (!controller.tried && !controller.answered)
-                    Label(
-                      'Querying...',
-                      key: controller.queryingSlow ? const ValueKey<String>('details:querying') : null,
-                      style: t.secondary,
-                      color: c.textMuted,
+                    Flexible(
+                      child: Label(
+                        'Querying...',
+                        key: controller.queryingSlow ? const ValueKey<String>('details:querying') : null,
+                        style: t.secondary,
+                        color: c.textMuted,
+                        ellipsis: true,
+                      ),
                     )
                   else
-                    Label('Live', style: t.secondary, color: c.textMuted),
-                  SizedBox(width: m.px(10)),
-                  // next to Live, not alone in the corner
-                  SkinButton(
-                    key: const ValueKey<String>('details:refresh'),
-                    label: 'Refresh',
-                    icon: RehlswIcon.refresh,
-                    height: 20,
-                    iconOnly: iconOnly,
-                    onTap: () => unawaited(controller.refresh()),
-                  ),
+                    Flexible(child: Label('Live', style: t.secondary, color: c.textMuted, ellipsis: true)),
                 ] else
-                  Label('Snapshot', key: const ValueKey<String>('details:snapshot'), style: t.secondary, color: c.textMuted),
+                  Flexible(
+                    child: Label(
+                      'Snapshot',
+                      key: const ValueKey<String>('details:snapshot'),
+                      style: t.secondary,
+                      color: c.textMuted,
+                      ellipsis: true,
+                    ),
+                  ),
               ],
             ],
           );
           return Stack(
             children: <Widget>[
               if (r == null) ...<Widget>[
-                Positioned(left: m.px(4), top: m.px(6), child: header()),
+                Positioned(left: m.px(4), top: m.px(6), child: header),
                 Positioned(
                   left: m.px(12),
                   top: m.px(36),
@@ -1172,7 +1173,7 @@ class DetailsBand extends StatelessWidget {
                     onJoin: onJoin,
                     rcon: rcon,
                     gameDirs: gameDirs,
-                    header: FitFirst(key: ValueKey<Object>((live, Lang.changes.value)), wide: header(), narrow: header(iconOnly: true)),
+                    header: header,
                   ),
                 ),
               Positioned(

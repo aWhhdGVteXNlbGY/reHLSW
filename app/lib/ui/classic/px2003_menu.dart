@@ -117,7 +117,19 @@ class Menu2003Row extends StatelessWidget {
                 ),
               ),
             ),
-            if (e.icon != null) Positioned(left: 21 + e.indent, top: 2, child: Opacity(opacity: e.enabled ? 1 : 0.5, child: e.icon)),
+            if (e.icon != null)
+              Positioned(
+                left: 21 + e.indent,
+                top: 0,
+                bottom: 0,
+                width: 16,
+                child: Center(
+                  child: Opacity(
+                    opacity: e.enabled ? 1 : 0.5,
+                    child: IconTheme(data: IconThemeData(color: col), child: e.icon!),
+                  ),
+                ),
+              ),
             if (e.trailing != null) Positioned(right: 8, top: 2, child: e.trailing!),
           ],
         ),

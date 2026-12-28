@@ -1112,6 +1112,7 @@ reHLSW Web: snapshot data. Live queries need the [[desktop app]]. => reHLSW Web:
 reHLSW Web only shows servers from the public snapshot. Direct IP:port queries require the [[desktop app]]. => reHLSW Web rodo tik viešosios momentinės kopijos serverius. Tiesioginėms IP:prievado užklausoms reikia [[kompiuterio programos]].
 Live ping requires the desktop app. => Tiesioginiam pingui reikia kompiuterio programos.
 Auto-refresh visible servers => Automatiškai atnaujinti matomus serverius
+Reset filters when switching games => Atkurti filtrus keičiant žaidimą
 Open download page => Atidaryti atsisiuntimo puslapį
 ({time} left) => (liko {time})
 {n} min => {n} min.

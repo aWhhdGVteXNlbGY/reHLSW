@@ -193,6 +193,109 @@ void main() {
     expect(reloaded.filtersAtReset, isTrue);
   });
 
+  test('resetFiltersOnGameSwitch defaults false and resets all filters including default hideFake when enabled', () {
+    final fs = plat.MemFs();
+    final store = plat.SettingsStore(fs: fs, dir: '/u');
+    final settings = store.load();
+    final m = ServersModel(
+      catalog: catalog,
+      net: FakeNet(),
+      settings: settings,
+      fs: fs,
+      userDir: '/u',
+      save: store.saveNow,
+    );
+    addTearDown(m.dispose);
+
+    expect(m.resetFiltersOnGameSwitch, isFalse);
+    m.chooseGame(_cs16);
+    m.setFilters(
+      name: 'pub',
+      map: 'de_dust2',
+      mode: 'Classic',
+      version: '1.1.2.7',
+      geoRegion: 'EU',
+      latency: 100,
+      notFull: true,
+      hasPlayers: true,
+      noPassword: true,
+      noBots: true,
+      dead: true,
+      fake: false,
+    );
+
+    // Default false: switching games keeps global filters and clears only game-specific fields.
+    m.chooseGame(_q3);
+    expect(m.fGeoRegion, 'EU');
+    expect(m.fLatency, 100);
+    expect(m.fNotFull, isTrue);
+    expect(m.fHasPlayers, isTrue);
+    expect(m.fNoPassword, isTrue);
+    expect(m.fNoBots, isTrue);
+    expect(m.hideDead, isTrue);
+    expect(m.hideFake, isFalse);
+    expect(m.fName, isEmpty);
+    expect(m.fMap, isEmpty);
+    expect(m.fMode, isEmpty);
+    expect(m.fVersion, isEmpty);
+
+    // Enable setting and persist: reload confirms true.
+    m.setResetFiltersOnGameSwitch(true);
+    expect(m.resetFiltersOnGameSwitch, isTrue);
+    final reloaded = ServersModel(
+      catalog: catalog,
+      net: FakeNet(),
+      settings: plat.SettingsStore(fs: fs, dir: '/u').load(),
+      fs: fs,
+      userDir: '/u',
+      save: store.saveNow,
+    );
+    addTearDown(reloaded.dispose);
+    expect(reloaded.resetFiltersOnGameSwitch, isTrue);
+
+    // Set every filter (including hideFake: false and text fields), then switch games: all reset to defaults with hideFake: true.
+    reloaded.setFilters(
+      name: 'arena',
+      map: 'q3dm17',
+      mode: 'FFA',
+      version: '1.32',
+      geoRegion: 'EU',
+      geoCountry: 'Germany',
+      latency: 150,
+      notFull: true,
+      hasPlayers: true,
+      noPassword: true,
+      noBots: true,
+      dead: true,
+      fake: false,
+    );
+    reloaded.chooseGame(_cs16);
+    expect(reloaded.fName, isEmpty);
+    expect(reloaded.fMap, isEmpty);
+    expect(reloaded.fMode, isEmpty);
+    expect(reloaded.fVersion, isEmpty);
+    expect(reloaded.fGeoRegion, isEmpty);
+    expect(reloaded.fGeoCountry, isEmpty);
+    expect(reloaded.fLatency, 0);
+    expect(reloaded.fNotFull, isFalse);
+    expect(reloaded.fHasPlayers, isFalse);
+    expect(reloaded.fNoPassword, isFalse);
+    expect(reloaded.fNoBots, isFalse);
+    expect(reloaded.hideDead, isFalse);
+    expect(reloaded.hideFake, isTrue);
+    expect(reloaded.filtersAtReset, isTrue);
+
+    // On a non-Internet tab, switching games also clears scanInstalledOnly and leaves filtersAtReset true.
+    reloaded.setTab(ServersTab.lan);
+    reloaded.setScanInstalledOnly(true);
+    reloaded.setFilters(hasPlayers: true, latency: 50);
+    reloaded.chooseGame(_q3);
+    expect(reloaded.scanInstalledOnly, isFalse);
+    expect(reloaded.fHasPlayers, isFalse);
+    expect(reloaded.fLatency, 0);
+    expect(reloaded.filtersAtReset, isTrue);
+  });
+
   testWidgets('active filter indicator appears on Filters header and Change filters button when expanded and collapsed', (t) async {
     final m = model(net: FakeNet());
     m.chooseGame(_q3);

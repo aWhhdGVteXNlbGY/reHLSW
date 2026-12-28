@@ -17,6 +17,7 @@ import '../widgets/paint.dart';
 import '../widgets/scroll_lane.dart';
 import 'bands.dart';
 import 'filter_typing.dart';
+import 'region_icon.dart';
 import 'typeahead_dropdown.dart';
 
 /// A combo box that opens its choices below (or above when [above] is true) itself.
@@ -29,6 +30,7 @@ class ChoiceBox extends StatefulWidget {
     required this.width,
     this.gameIcon,
     this.iconOf,
+    this.leadingOf,
     this.labelOf,
     this.shownOf,
     this.indentOf,
@@ -53,6 +55,9 @@ class ChoiceBox extends StatefulWidget {
 
   /// The icon name of a choice: the open list draws it before each entry (05 L14a).
   final String Function(String choice)? iconOf;
+
+  /// Optional leading widget rendered before each choice in both the closed box and the open list.
+  final Widget? Function(String choice)? leadingOf;
 
   final String value;
   final List<String> choices;
@@ -94,6 +99,7 @@ class _ChoiceBoxState extends State<ChoiceBox> {
       return;
     }
     final at = widget.above ? r.localToGlobal(const Offset(0, -2)) : r.localToGlobal(Offset(0, r.size.height + 2));
+    final hasLeading = widget.iconOf != null || widget.leadingOf != null;
     showMenuAt(
       context,
       at,
@@ -104,8 +110,10 @@ class _ChoiceBoxState extends State<ChoiceBox> {
           MenuEntry(
             widget.labelOf?.call(c) ?? c,
             selected: c == widget.value,
-            checked: widget.iconOf == null ? c == widget.value : null,
-            icon: widget.iconOf == null ? null : GameIcon(widget.iconOf!(c)),
+            checked: hasLeading ? null : c == widget.value,
+            icon: widget.leadingOf != null
+                ? widget.leadingOf!(c)
+                : (widget.iconOf == null ? null : GameIcon(widget.iconOf!(c))),
             indent: widget.indentOf?.call(c) ?? 0,
             raw: widget.rawOf?.call(c) ?? false,
             onTap: () => widget.onChanged(c),
@@ -126,6 +134,8 @@ class _ChoiceBoxState extends State<ChoiceBox> {
       key: _box,
       width: widget.width,
       gameIcon: widget.gameIcon,
+      leading: widget.leadingOf?.call(widget.value),
+      raw: widget.rawOf?.call(widget.value) ?? false,
       onTap: widget.enabled ? _open : null,
     );
     if (!widget.enabled) {
@@ -359,7 +369,9 @@ class _FilterBandState extends State<FilterBand> {
                 var tight = false;
                 var nameW = 150.0;
                 var latW = 90.0;
-                var modeW = 92.0;
+                final fullModeW = showGeoRegion ? 114.0 : 92.0;
+                final fullGap1 = showGeoRegion ? 22.0 : 30.0;
+                var modeW = fullModeW;
 
                 if (!stacked) {
                   final nameLblW = labelBoxW(nameLabels, 31);
@@ -379,59 +391,65 @@ class _FilterBandState extends State<FilterBand> {
                       nameLblW +
                       m.px(7) +
                       m.px(150) +
-                      m.px(30) +
+                      m.px(fullGap1) +
                       latLblW +
                       m.px(7) +
                       m.px(90) +
                       m.px(17) +
                       modeLblW +
                       m.px(7) +
-                      m.px(92);
+                      m.px(fullModeW);
                   final fullCheckW = m.px(18) + math.max(m.px(168), col1Natural) + m.px(12) + col2Natural + m.px(4) + resetNatural + 4;
                   final fullFits = fullFieldW + m.px(8) + fullCheckW <= innerW;
                   compact = !fullFits || innerW < m.px(compactBelow) - m.px(16);
                   if (compact) {
-                    nameW = 95.0;
-                    latW = 74.0;
-                    modeW = 74.0;
+                    final compactNameW = showGeoRegion ? 92.0 : 95.0;
+                    final compactLatW = showGeoRegion ? 70.0 : 74.0;
+                    final compactModeW = showGeoRegion ? 92.0 : 74.0;
+                    nameW = compactNameW;
+                    latW = compactLatW;
+                    modeW = compactModeW;
                     final compactFieldW = m.px(14) +
                         nameLblW +
                         m.px(5) +
-                        m.px(95) +
+                        m.px(compactNameW) +
                         m.px(10) +
                         latLblW +
                         m.px(5) +
-                        m.px(74) +
+                        m.px(compactLatW) +
                         m.px(10) +
                         modeLblW +
                         m.px(5) +
-                        m.px(74);
+                        m.px(compactModeW);
                     final compactCheckW = m.px(14) + col1Natural + m.px(8) + col2Natural + m.px(4) + resetNatural + 4;
                     if (compactFieldW + m.px(6) + compactCheckW > innerW) {
                       tight = true;
                       final tightCheckW = m.px(12) + col1Natural + m.px(6) + col2Natural + m.px(4) + resetNatural + 4;
                       final tightOverhead = m.px(12) + nameLblW + latLblW + modeLblW + 3 * m.px(4) + 2 * m.px(6);
                       final availFields = innerW - m.px(5) - tightCheckW - tightOverhead;
-                      final stdFields = m.px(95) + m.px(74) + m.px(74);
+                      final stdFields = m.px(compactNameW) + m.px(compactLatW) + m.px(compactModeW);
                       final deficitPx = math.max(0.0, stdFields - availFields);
                       final scale = math.max(1.0, m.px(100) / 100.0);
                       final deficit = deficitPx / scale;
-                      final cutName0 = math.min(23.0, deficit * 0.45);
+                      final maxCutName = showGeoRegion ? 24.0 : 23.0;
+                      final maxCutLat = showGeoRegion ? 14.0 : 16.0;
+                      final maxCutMode = showGeoRegion ? 22.0 : 16.0;
+                      final cutName0 = math.min(maxCutName, deficit * 0.45);
                       final rem = math.max(0.0, deficit - cutName0);
-                      final cutLat = math.min(16.0, rem * 0.5);
-                      final cutMode = math.min(16.0, math.max(0.0, rem - cutLat));
+                      final cutLat = math.min(maxCutLat, rem * 0.45);
+                      final cutMode = math.min(maxCutMode, math.max(0.0, rem - cutLat));
                       final rem2 = math.max(0.0, deficit - cutName0 - cutLat - cutMode);
-                      final cutName = math.min(23.0, cutName0 + rem2);
-                      nameW = (95.0 - cutName).floorToDouble();
-                      latW = (74.0 - cutLat).floorToDouble();
-                      modeW = (74.0 - cutMode).floorToDouble();
+                      final cutName = math.min(maxCutName, cutName0 + rem2);
+                      nameW = (compactNameW - cutName).floorToDouble();
+                      latW = (compactLatW - cutLat).floorToDouble();
+                      modeW = (compactModeW - cutMode).floorToDouble();
                     }
                   }
                 }
 
                 final wrapChecks = stacked && innerW < m.px(440);
                 final lblGap = m.px(tight ? 4 : (compact ? 5 : 7));
-                final g1 = m.px(tight ? 6 : (compact ? 10 : 30));
+                final g1 = m.px(tight ? 6 : (compact ? 10 : fullGap1));
                 final g2 = m.px(tight ? 6 : (compact ? 10 : 17));
                 final fieldPadL = m.px(tight ? 6 : (compact ? 8 : 10));
                 final fieldPadR = m.px(tight ? 6 : (compact ? 6 : 8));
@@ -524,6 +542,7 @@ class _FilterBandState extends State<FilterBand> {
                           width: modeW,
                           maxMenuHeight: byCountry ? 320 : null,
                           above: true,
+                          leadingOf: (c) => geoFilterLeading(c, byCountry: byCountry),
                           rawOf: (md.isWardogsGame || byCountry) ? (c) => c != 'All' : null,
                           onChanged: byCountry
                               ? (v) => md.setFilters(geoCountry: v == 'All' ? '' : v)
@@ -1101,6 +1120,7 @@ class NavBar extends StatelessWidget {
     this.playing = '',
     this.traffic,
     this.gamesSub = '',
+    this.gamesTip,
     this.built = const <int>{0, 1, 2},
     this.hasGames = hostHasGames,
     this.queries = hostHasQueries,
@@ -1114,6 +1134,9 @@ class NavBar extends StatelessWidget {
 
   /// Second line of Games.
   final String? gamesSub;
+
+  /// Optional raw tooltip for the Games item (for example listing games with available client updates).
+  final String? Function()? gamesTip;
 
   /// The items that open something; the others are dim and take no click.
   final Set<int> built;
@@ -1221,7 +1244,8 @@ class NavBar extends StatelessWidget {
                                 width: itemW,
                                 selected: i == selected,
                                 muted: !hasGames && i == 0,
-                                mutedTip: !hasGames && i == 0 ? 'Only in the desktop app.' : null,
+                                tip: i == 0 ? (!hasGames ? () => 'Only in the desktop app.' : gamesTip) : null,
+                                tipRaw: i == 0 && hasGames,
                                 onTap: () => onSelect(i),
                               ),
                             ),
@@ -1251,7 +1275,8 @@ class _NavItem extends StatelessWidget {
     required this.selected,
     required this.onTap,
     this.muted = false,
-    this.mutedTip,
+    this.tip,
+    this.tipRaw = false,
   });
 
   final RehlswIcon icon;
@@ -1261,7 +1286,8 @@ class _NavItem extends StatelessWidget {
   final bool selected;
   final VoidCallback onTap;
   final bool muted;
-  final String? mutedTip;
+  final String? Function()? tip;
+  final bool tipRaw;
 
   @override
   Widget build(BuildContext context) {
@@ -1339,8 +1365,8 @@ class _NavItem extends StatelessWidget {
         );
       },
     );
-    if (mutedTip != null && mutedTip!.isNotEmpty) {
-      item = HoverTip(message: () => mutedTip, child: item);
+    if (tip != null) {
+      item = HoverTip(message: tip!, raw: tipRaw, child: item);
     }
     return item;
   }

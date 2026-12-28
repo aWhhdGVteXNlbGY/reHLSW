@@ -8,6 +8,7 @@ import '../widgets/menus.dart';
 import '../widgets/paint.dart';
 import 'filter_typing.dart';
 import 'mobile_game_picker.dart' show MobileDragHandle, MobileSheetCloseButton, MobileSheetFrame, compactMutedInk;
+import 'region_icon.dart';
 
 /// Slide-up bottom sheet with touch-friendly filter controls bound to [ServersModel].
 class MobileFilterSheet extends StatefulWidget {
@@ -145,6 +146,7 @@ class _MobileFilterSheetState extends State<MobileFilterSheet> {
                     value: md.geoCountryFilterActive ? md.selectedGeoCountry : md.selectedGeoRegion,
                     choices: md.geoCountryFilterActive ? md.geoCountries : md.geoRegions,
                     rawChoices: md.isWardogsGame || md.geoCountryFilterActive,
+                    leadingOf: (c) => geoFilterLeading(c, byCountry: md.geoCountryFilterActive),
                     onChanged: md.geoCountryFilterActive
                         ? (v) => md.setFilters(geoCountry: v == 'All' ? '' : v)
                         : (v) => md.setFilters(geoRegion: v == 'All' ? '' : v),
@@ -300,6 +302,7 @@ class _TouchChoiceRow extends StatefulWidget {
     required this.choices,
     required this.onChanged,
     this.rawChoices = false,
+    this.leadingOf,
   });
 
   final String label;
@@ -307,6 +310,7 @@ class _TouchChoiceRow extends StatefulWidget {
   final List<String> choices;
   final ValueChanged<String> onChanged;
   final bool rawChoices;
+  final Widget? Function(String choice)? leadingOf;
 
   @override
   State<_TouchChoiceRow> createState() => _TouchChoiceRowState();
@@ -320,6 +324,7 @@ class _TouchChoiceRowState extends State<_TouchChoiceRow> {
     if (box == null) {
       return;
     }
+    final hasLeading = widget.leadingOf != null;
     showMenuAt(
       context,
       box.localToGlobal(Offset(0, box.size.height + 2)),
@@ -328,8 +333,9 @@ class _TouchChoiceRowState extends State<_TouchChoiceRow> {
           MenuEntry(
             ch,
             raw: widget.rawChoices && ch != 'All',
-            checked: ch == widget.value,
+            checked: hasLeading ? null : ch == widget.value,
             selected: ch == widget.value,
+            icon: widget.leadingOf?.call(ch),
             onTap: () => widget.onChanged(ch),
           ),
       ],
@@ -344,6 +350,7 @@ class _TouchChoiceRowState extends State<_TouchChoiceRow> {
   Widget build(BuildContext context) {
     final c = RehlswTheme.of(context);
     final t = RehlswTheme.textOf(context);
+    final leading = widget.leadingOf?.call(widget.value);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
@@ -363,6 +370,10 @@ class _TouchChoiceRowState extends State<_TouchChoiceRow> {
             ),
             child: Row(
               children: <Widget>[
+                if (leading != null) ...<Widget>[
+                  IconTheme(data: IconThemeData(color: c.textSecondary), child: leading),
+                  const SizedBox(width: 8),
+                ],
                 Expanded(
                   child: Label(
                     widget.value,

@@ -187,6 +187,18 @@ class _GamesWindowState extends State<GamesWindow> {
     super.dispose();
   }
 
+  double _measureOnce(String text, TextStyle style) {
+    final resolved = PixelFont.isPixel(style) ? PixelFont.resolve(style) : style;
+    final tp = TextPainter(
+      text: TextSpan(text: text, style: resolved),
+      textDirection: TextDirection.ltr,
+      maxLines: 1,
+    )..layout();
+    final w = tp.width.ceilToDouble();
+    tp.dispose();
+    return w;
+  }
+
   double _measureTitle(String title, TextStyle style) {
     final key = (style.fontFamily, style.fontSize, style.fontWeight);
     if (key != _titleStyleKey) {
@@ -779,10 +791,13 @@ class _GamesWindowState extends State<GamesWindow> {
   /// baselines, rows 20 apart, the chosen row a sunken box.
   Widget _build2003(BuildContext context, List<GameRow> mine, List<GameRow> available) {
     final s = S3.of(context);
+    final c = RehlswTheme.of(context);
     const mineBase = 20.0;
     const availTitle = 'AVAILABLE OPEN-SOURCE CLIENTS';
     final toggleText = _closed ? '[+]' : '[-]';
     final toggleW = Px.measure(toggleText, size: 10);
+    final updateW = Px.measure(tr('Update'), size: 11, raw: true);
+    const updateGap = 6.0;
     // rows as (top of the icon, row) and the section baselines, in the list's own coordinates; a title that does not
     // fit beside its toggle takes a second line and the rows under it move down (13 S65h)
     ({List<(double, GameRow)> places, double? availBase, List<String> titleLines, double toggleX, double contentH}) layout(double pw) {
@@ -915,20 +930,17 @@ class _GamesWindowState extends State<GamesWindow> {
                             }
                             // Classic skin truncation (13 S98n): a name that does not fit ends with "...", the dim note after it
                             // is cut with "..." or, under 24 px of room, left out, never cut at the edge
-                            final end = pw - 6;
+                            final hasUpdate = owned && r.update != null;
+                            final end = pw - 6 - (hasUpdate ? updateW + updateGap : 0);
                             final cut = Px.measure(r.title) > end - 27;
-                            final name = Px.fit(r.title, end - 27);
+                            final name = Px.fit(r.title, math.max(0.0, end - 27));
                             Px.draw(canvas, name, sel || owned ? s.white : s.dimList, 27, t + 13, raw: true);
-                            var nx = 27 + Px.measure(name, raw: true) + 5;
+                            final nx = 27 + Px.measure(name, raw: true) + 5;
                             if (!cut && r.version.isNotEmpty && end - nx >= 24) {
                               final note = Px.fit(r.version, end - nx, size: 11);
                               if (Px.measure(note, size: 11, raw: true) <= end - nx) {
                                 Px.draw(canvas, note, sel || owned ? s.dim : S3.darker(s.dimList, 0.25), nx, t + 13, size: 11, raw: true);
-                                nx += Px.measure(note, size: 11, raw: true) + 6;
                               }
-                            }
-                            if (!cut && owned && r.update != null && end - nx >= 24) {
-                              Px.draw(canvas, Px.fit('update ${r.update}', end - nx, size: 11), s.gold, nx, t + 13, size: 11, raw: true);
                             }
                           }
                         },
@@ -956,6 +968,45 @@ class _GamesWindowState extends State<GamesWindow> {
                           ),
                         ),
                       ),
+                    for (final (t, r) in places)
+                      if (!r.available && !(r.entry?.incomplete ?? false) && !r.incompatible && r.update != null)
+                        Positioned(
+                          right: 6,
+                          top: t - 2,
+                          height: 20,
+                          child: Align(
+                            alignment: Alignment.centerRight,
+                            child: HoverTip(
+                              message: () => 'Update to ${r.update}',
+                              child: Interactive(
+                                key: ValueKey<String>('game-update:${r.title}'),
+                                cursor: r.entry != null ? SystemMouseCursors.click : MouseCursor.defer,
+                                onTap: r.entry == null
+                                    ? null
+                                    : () {
+                                        _lastTap = '';
+                                        _lastDown = null;
+                                        _install(r, existing: r.entry);
+                                      },
+                                builder: (_, st) {
+                                  final hot = r.entry != null && st != Pointer.rest;
+                                  final col = r.entry != null ? c.link : s.dim;
+                                  return PText(
+                                    'Update',
+                                    style: TextStyle(
+                                      fontFamily: PixelFont.marker('2003'),
+                                      fontSize: 11,
+                                      height: 13 / 11,
+                                      color: col,
+                                      decoration: hot ? TextDecoration.underline : TextDecoration.none,
+                                      decorationColor: col,
+                                    ),
+                                  );
+                                },
+                              ),
+                            ),
+                          ),
+                        ),
                     ],
                   ),
                 );
@@ -1046,6 +1097,9 @@ class _GamesWindowState extends State<GamesWindow> {
         final c0 = c;
         final headH = m.px(24);
         final spacerH = m.px(8);
+        final updateStyle = t.listSecondary.copyWith(fontWeight: FontWeight.w600);
+        final updateW = _measureOnce(tr('Update'), updateStyle);
+        final updateGap = m.px(6);
 
         // Flat virtualized item list + exact vertical offsets for instant scrolling of 200+ games
         final items = <Object>[];
@@ -1088,12 +1142,11 @@ class _GamesWindowState extends State<GamesWindow> {
           final c = strong ? onStrongSelection(c0) : c0;
           final nameW = _measureTitle(r.title, t.list);
           // 13 S100m: the name first: the dim note after it is cut and then left out before a letter of the name goes;
-          // only the update mark keeps its room (80, the mark itself about 60)
-          // 13 S100n: that room grows with the mark's text (the list's text step and zoom)
-          final markScale = (t.listSecondary.fontSize ?? 10) / 10;
-          final keep = r.update == null ? 0.0 : (m.px(80) * markScale).roundToDouble();
-          final clampedNameW = nameW.clamp(0.0, (availTextW - keep).clamp(0.0, double.infinity));
-          final noteRoom = availTextW - clampedNameW - m.px(6) - (r.update == null ? 0.0 : (m.px(65) * markScale).roundToDouble());
+          // only the update action keeps its room on the right, scaling with text step and zoom (13 S100n)
+          final updateReserve = r.update == null ? 0.0 : updateW + updateGap;
+          final clampedNameW = nameW.clamp(0.0, (availTextW - updateReserve).clamp(0.0, double.infinity));
+          final noteRoom = availTextW - clampedNameW - m.px(6) - updateReserve;
+          final showVersion = r.version.isNotEmpty && noteRoom >= m.px(24);
 
           Widget buildBackground(bool hovered) {
             final band = kit?.pick('ListRow', <String, String>{'State': listRowState(selected: sel, hover: hovered)});
@@ -1147,9 +1200,9 @@ class _GamesWindowState extends State<GamesWindow> {
                         width: clampedNameW,
                         child: Label(r.title, style: t.list, color: dim ? c.textMuted : c.text, ellipsis: clampedNameW < nameW),
                       ),
-                      if (r.version.isNotEmpty && noteRoom >= m.px(24)) ...<Widget>[
+                      if (showVersion) ...<Widget>[
                         SizedBox(width: m.px(6)),
-                        Flexible(
+                        Expanded(
                           child: PText(
                             r.version,
                             key: ValueKey<String>('game-version:${r.title}'),
@@ -1159,31 +1212,35 @@ class _GamesWindowState extends State<GamesWindow> {
                             style: t.listSecondary.copyWith(color: dim && !strong ? c.textDisabled : c.textMuted),
                           ),
                         ),
-                      ],
+                      ] else if (r.update != null)
+                        const Spacer(),
                       if (r.update != null) ...<Widget>[
-                        SizedBox(width: m.px(5)),
-                        Interactive(
-                          key: ValueKey<String>('game-update:${r.title}'),
-                          cursor: r.entry != null ? SystemMouseCursors.click : MouseCursor.defer,
-                          onTap: r.entry == null
-                              ? null
-                              : () {
-                                  _lastTap = '';
-                                  _lastDown = null;
-                                  _install(r, existing: r.entry);
-                                },
-                          builder: (_, s) {
-                            final hot = r.entry != null && s != Pointer.rest;
-                            final col = hot ? c.link : c.textSecondary;
-                            return PText(
-                              'update',
-                              style: t.listSecondary.copyWith(
-                                color: col,
-                                decoration: TextDecoration.underline,
-                                decorationColor: col,
-                              ),
-                            );
-                          },
+                        SizedBox(width: updateGap),
+                        HoverTip(
+                          message: () => 'Update to ${r.update}',
+                          child: Interactive(
+                            key: ValueKey<String>('game-update:${r.title}'),
+                            cursor: r.entry != null ? SystemMouseCursors.click : MouseCursor.defer,
+                            onTap: r.entry == null
+                                ? null
+                                : () {
+                                    _lastTap = '';
+                                    _lastDown = null;
+                                    _install(r, existing: r.entry);
+                                  },
+                            builder: (_, s) {
+                              final hot = r.entry != null && s != Pointer.rest;
+                              final col = r.entry != null ? c.link : c.textMuted;
+                              return PText(
+                                'Update',
+                                style: updateStyle.copyWith(
+                                  color: col,
+                                  decoration: hot ? TextDecoration.underline : TextDecoration.none,
+                                  decorationColor: col,
+                                ),
+                              );
+                            },
+                          ),
                         ),
                       ],
                     ],

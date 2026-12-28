@@ -533,15 +533,16 @@ void main() {
     m.dispose();
   });
 
-  testWidgets('Preview: Refresh stands over the server fields, never over the player table', (tester) async {
+  testWidgets('Preview: Live status stands over the server fields with no manual Refresh button', (tester) async {
     for (final width in const <double>[1000, 1280]) {
       await pumpSkin(tester, 'reHLSW', size: Size(width, 744), setUp: (ui) => ui.setInfo(true));
       await tester.tap(find.byType(ServerName).first);
       await tester.pump();
       await tester.pump();
-      final refresh = tester.getRect(find.byKey(const ValueKey<String>('details:refresh')));
+      expect(find.byKey(const ValueKey<String>('details:refresh')), findsNothing, reason: '$width');
+      final live = tester.getRect(find.byKey(const ValueKey<String>('details:live')));
       final players = tester.getRect(find.byKey(const ValueKey<String>('table:players')));
-      expect(refresh.right, lessThanOrEqualTo(players.left), reason: '$width');
+      expect(live.right, lessThanOrEqualTo(players.left), reason: '$width');
       await settle(tester);
       await tester.pumpWidget(const SizedBox());
     }
@@ -1237,7 +1238,7 @@ void main() {
     expect(twoMissCtl.answered, isFalse);
   });
 
-  testWidgets('OpenRA, Luanti, and Soldat show Live and Refresh without Snapshot or a fake ping graph', (tester) async {
+  testWidgets('OpenRA, Luanti, and Soldat show Live without Refresh, Snapshot, or a fake ping graph', (tester) async {
     for (final (key, host, port) in const <(String, String, int)>[
       ('openra_ra', '71.187.161.39', 1234),
       ('luanti', '185.104.249.119', 30000),
@@ -1269,7 +1270,7 @@ void main() {
       await tester.pump();
 
       expect(find.byKey(const ValueKey<String>('details:live')), findsOneWidget, reason: key);
-      expect(find.byKey(const ValueKey<String>('details:refresh')), findsOneWidget, reason: key);
+      expect(find.byKey(const ValueKey<String>('details:refresh')), findsNothing, reason: key);
       expect(find.byKey(const ValueKey<String>('details:snapshot')), findsNothing, reason: key);
       expect(find.byType(BandGraph), findsNothing, reason: key);
       expect(find.byKey(const ValueKey<String>('details:ping')), findsNothing, reason: key);

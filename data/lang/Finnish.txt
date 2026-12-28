@@ -1112,6 +1112,7 @@ reHLSW Web: snapshot data. Live queries need the [[desktop app]]. => reHLSW Web:
 reHLSW Web only shows servers from the public snapshot. Direct IP:port queries require the [[desktop app]]. => reHLSW Web näyttää vain julkisen tilannevedoksen palvelimet. Suorat IP:portti-kyselyt vaativat [[työpöytäsovelluksen]].
 Live ping requires the desktop app. => Reaaliaikainen ping vaatii työpöytäsovelluksen.
 Auto-refresh visible servers => Päivitä näkyvät palvelimet automaattisesti
+Reset filters when switching games => Palauta suodattimet peliä vaihdettaessa
 Open download page => Avaa lataussivu
 ({time} left) => ({time} jäljellä)
 {n} min => {n} min

@@ -806,6 +806,85 @@ void main() {
     final text = t.renderObject<RenderParagraph>(find.descendant(of: importBtn, matching: find.byType(RichText)));
     expect(text.didExceedMaxLines, isFalse, reason: 'Importieren... must not clip with ellipsis');
   });
+
+  testWidgets('Reset filters when switching games checkbox toggles and persists in Modern, 2003, and Web Lite', (t) async {
+    for (final (skin, webLite) in const <(String, bool)>[
+      ('reHLSW', false),
+      ('2003', false),
+      ('reHLSW', true),
+      ('2003', true),
+    ]) {
+      final fs = plat.MemFs();
+      final store = plat.SettingsStore(fs: fs, dir: '/user');
+      final s = store.load();
+      final ui = UiSettings(s)..setSkin(skin);
+      final srv = ServersModel(catalog: catalog, net: FakeNet(), settings: s, fs: fs, userDir: '/user', save: store.saveNow);
+      var saves = 0;
+      final ctl = SettingsController(
+        ui: ui,
+        catalog: catalog,
+        fs: fs,
+        userDir: '/user',
+        servers: srv,
+        saveNow: () {
+          saves++;
+          store.saveNow();
+        },
+      );
+      addTearDown(() {
+        ctl.dispose();
+        srv.dispose();
+      });
+
+      final size = skin == '2003' ? SettingsWindow.size2003 : SettingsWindow.defaultSize;
+      await t.binding.setSurfaceSize(Size(size.width + 40, size.height + 40));
+      addTearDown(() => t.binding.setSurfaceSize(null));
+      await t.pumpWidget(
+        RehlswHost(
+          colors: ui.colors,
+          child: SizedBox(
+            width: size.width,
+            height: size.height,
+            child: SettingsWindow(ctl: ctl, iconOf: (_) => 'quake3', onClose: () {}, webLite: webLite),
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+
+      final toggle = find.byKey(const ValueKey<String>('settings:reset-filters-game-switch'));
+      expect(toggle, findsOneWidget, reason: '$skin webLite=$webLite');
+      expect(ctl.resetFiltersOnGameSwitch, isFalse);
+      expect(srv.resetFiltersOnGameSwitch, isFalse);
+
+      if (skin == '2003') {
+        final winRect = t.getRect(find.byKey(const ValueKey<String>('settings-window')));
+        final toggleRect = t.getRect(toggle);
+        expect(toggleRect.bottom, lessThanOrEqualTo(winRect.bottom - 38), reason: '2003 checkbox stays above bottom frame (webLite=$webLite)');
+        if (!webLite) {
+          final autoRect = t.getRect(find.byKey(const ValueKey<String>('settings:auto-refresh-seconds')));
+          expect(toggleRect.top, greaterThanOrEqualTo(autoRect.bottom), reason: '2003 checkbox does not overlap auto-refresh');
+        }
+      } else {
+        await t.ensureVisible(toggle);
+        await t.pumpAndSettle();
+      }
+
+      await t.tap(toggle);
+      await t.pumpAndSettle();
+      expect(ctl.resetFiltersOnGameSwitch, isTrue, reason: '$skin webLite=$webLite');
+      expect(srv.resetFiltersOnGameSwitch, isTrue, reason: '$skin webLite=$webLite');
+      expect(saves, greaterThan(0));
+      expect(plat.SettingsStore(fs: fs, dir: '/user').load().getBool(ServersModel.resetFiltersOnGameSwitchKey, false), isTrue);
+
+      await t.tap(toggle);
+      await t.pumpAndSettle();
+      expect(ctl.resetFiltersOnGameSwitch, isFalse, reason: '$skin webLite=$webLite');
+      expect(srv.resetFiltersOnGameSwitch, isFalse, reason: '$skin webLite=$webLite');
+      expect(plat.SettingsStore(fs: fs, dir: '/user').load().getBool(ServersModel.resetFiltersOnGameSwitchKey, false), isFalse);
+
+      await t.pumpWidget(const SizedBox());
+    }
+  });
 }
 
 class _FailingStore implements ProtectedStore {

@@ -44,6 +44,7 @@ void main() {
       'srv.ip': '1',
       'srv.splitEuRegions': '0',
       'srv.filterByCountry': '0',
+      'srv.resetFiltersOnGameSwitch': '0',
       'srv.f.noBots': '0',
       'srv.f.l4d2Official': '0',
       'gi.cvars': '1',
@@ -66,6 +67,26 @@ void main() {
     expect(Settings().boolOf('srv.hideFake'), isTrue);
     expect(Settings().boolOf('srv.splitEuRegions'), isFalse);
     expect(Settings().boolOf('srv.filterByCountry'), isFalse);
+    expect(Settings().boolOf('srv.resetFiltersOnGameSwitch'), isFalse);
+  });
+
+  test('srv.resetFiltersOnGameSwitch defaults false and round-trips through JSON and SettingsStore', () {
+    final fresh = Settings.fromJson(Settings().toJson());
+    expect(fresh.boolOf('srv.resetFiltersOnGameSwitch'), isFalse);
+    expect(fresh.getBool('srv.resetFiltersOnGameSwitch', false), isFalse);
+
+    final fs = MemFs();
+    final store = SettingsStore(fs: fs, dir: '/d', errorLine: fail);
+    expect(store.load().getBool('srv.resetFiltersOnGameSwitch', false), isFalse);
+    store.current.setBool('srv.resetFiltersOnGameSwitch', true);
+    store.saveNow();
+
+    final raw = jsonDecode(utf8.decode(fs.read('/d/settings.json')!)) as Map<String, Object?>;
+    expect((raw['Ini'] as Map<Object?, Object?>)['srv.resetFiltersOnGameSwitch'], '1');
+
+    final reloaded = SettingsStore(fs: fs, dir: '/d', errorLine: fail).load();
+    expect(reloaded.boolOf('srv.resetFiltersOnGameSwitch'), isTrue);
+    expect(reloaded.getBool('srv.resetFiltersOnGameSwitch', false), isTrue);
   });
 
   test('toolbar icon mode and the band panels (05 L0, 06 S0)', () {

@@ -259,6 +259,7 @@ void main() {
         expect(key('mobile-details:connect'), findsOneWidget, reason: skin);
         expect(key('mobile-details:copy'), findsOneWidget, reason: skin);
         expect(key('mobile-details:favorite'), findsOneWidget, reason: skin);
+        expect(key('mobile-details:refresh'), findsNothing, reason: skin);
         expect(key('mobile-details:tab-info'), findsOneWidget, reason: skin);
         expect(key('mobile-details:tab-players'), findsOneWidget, reason: skin);
         expect(key('mobile-details:tab-cvars'), findsOneWidget, reason: skin);

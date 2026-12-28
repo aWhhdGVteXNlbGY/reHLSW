@@ -259,7 +259,7 @@ void main() {
     expect(r.available.every((x) => !x.version.contains('OldUnreal') && !x.version.contains('bit)')), isTrue);
   });
 
-  testWidgets('clicking the underlined update badge in Modern Games triggers the update flow', (t) async {
+  testWidgets('right-aligned Update action renders in c.link, underlines on hover, and triggers the update flow', (t) async {
     final prevPrep = GamesFlows.preparingTime;
     GamesFlows.preparingTime = const Duration(milliseconds: 20);
     addTearDown(() => GamesFlows.preparingTime = prevPrep);
@@ -269,42 +269,78 @@ void main() {
     t.view.devicePixelRatio = 1;
     addTearDown(t.view.reset);
 
-    final lib = library(entries: entries());
-    final ui = UiSettings.memory();
-    final flows = GamesFlows(lib, ui.settings, sys: GamesSys(windows: true));
-    await t.pumpWidget(
-      Directionality(
-        textDirection: TextDirection.ltr,
-        child: RehlswTheme(
-          colors: RehlswColors.dark,
-          child: Overlay(
-            initialEntries: <OverlayEntry>[
-              OverlayEntry(
-                builder: (_) => GamesWindow(
-                  library: lib,
-                  ui: ui,
-                  flows: flows,
-                  updates: const <String, String>{'et-1': '2.83.1'},
-                  iconOf: (k, [mod = '', entry = '']) => k,
-                  actions: gamesActions(lib, FakeLauncher(), findServers: (_) {}),
+    final themes = <(String, RehlswColors)>[
+      ('dark', RehlswColors.dark),
+      ('bright', RehlswColors.bright),
+      ('2003', classicSkinThemes['2003 Original']!),
+    ];
+
+    for (final (name, colors) in themes) {
+      final lib = library(entries: entries());
+      final ui = UiSettings.memory();
+      final flows = GamesFlows(lib, ui.settings, sys: GamesSys(windows: true));
+      await t.pumpWidget(
+        Directionality(
+          textDirection: TextDirection.ltr,
+          child: RehlswTheme(
+            colors: colors,
+            child: Overlay(
+              key: ValueKey<String>('update-overlay:$name'),
+              initialEntries: <OverlayEntry>[
+                OverlayEntry(
+                  builder: (_) => GamesWindow(
+                    library: lib,
+                    ui: ui,
+                    flows: flows,
+                    updates: const <String, String>{'et-1': '2.83.1'},
+                    iconOf: (k, [mod = '', entry = '']) => k,
+                    actions: gamesActions(lib, FakeLauncher(), findServers: (_) {}),
+                  ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
-      ),
-    );
-    await t.pump();
+      );
+      await t.pump();
 
-    final badge = find.byKey(const ValueKey<String>('game-update:Wolfenstein: Enemy Territory'));
-    expect(badge, findsOneWidget);
-    await t.tap(badge);
-    await t.pump();
-    await t.pump(const Duration(milliseconds: 5));
+      final badge = find.byKey(const ValueKey<String>('game-update:Wolfenstein: Enemy Territory'));
+      expect(badge, findsOneWidget, reason: name);
+      final textFinder = find.descendant(of: badge, matching: find.byType(Text));
+      final restText = t.widget<Text>(textFinder);
+      expect(restText.data, 'Update', reason: name);
+      expect(restText.style?.color, colors.link, reason: '$name: uses c.link');
+      expect(restText.style?.decoration, TextDecoration.none, reason: '$name: no underline at rest');
 
-    expect(find.byKey(const ValueKey<String>('dialog:preparing')), findsOneWidget);
-    await t.tap(find.byKey(const ValueKey<String>('dialog-button:Cancel')));
-    await t.pumpAndSettle();
+      final listRect = t.getRect(find.byKey(const ValueKey<String>('games-list')));
+      final badgeRect = t.getRect(badge);
+      expect(listRect.right - badgeRect.right, lessThanOrEqualTo(name == '2003' ? 28 : 20), reason: '$name: right-aligned');
+      if (name != '2003') {
+        final rowRect = t.getRect(find.byKey(const ValueKey<String>('game-row:Wolfenstein: Enemy Territory')));
+        final verRect = t.getRect(find.byKey(const ValueKey<String>('game-version:Wolfenstein: Enemy Territory')));
+        expect(badgeRect.left, greaterThan(verRect.left), reason: '$name: stands right of version');
+        expect(rowRect.right - badgeRect.right, lessThanOrEqualTo(12), reason: '$name: aligned to row right');
+      }
+
+      final mouse = await t.createGesture(kind: PointerDeviceKind.mouse);
+      await mouse.addPointer(location: Offset.zero);
+      await mouse.moveTo(t.getCenter(badge));
+      await t.pump();
+      final hoverText = t.widget<Text>(textFinder);
+      expect(hoverText.style?.decoration, TextDecoration.underline, reason: '$name: underlined on hover');
+      expect(hoverText.style?.color, colors.link, reason: '$name: stays c.link on hover');
+      await mouse.moveTo(Offset.zero);
+      await mouse.removePointer();
+      await t.pump();
+
+      await t.tap(badge);
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 5));
+
+      expect(find.byKey(const ValueKey<String>('dialog:preparing')), findsOneWidget, reason: name);
+      await t.tap(find.byKey(const ValueKey<String>('dialog-button:Cancel')));
+      await t.pumpAndSettle();
+    }
   });
 
   testWidgets('Games window shows _note above Add a game... button without clipping', (t) async {

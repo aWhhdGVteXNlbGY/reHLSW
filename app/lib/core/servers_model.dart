@@ -1429,6 +1429,21 @@ abstract class _ServersModelBase extends ChangeNotifier {
   /// True when non-WARDOGS Region filter filters by individual country instead of region.
   bool get filterByCountry => settings.getBool(GeoService.filterByCountrySettingKey, false);
 
+  /// Setting key controlling whether switching games resets all filters back to defaults (`0` off by default).
+  static const String resetFiltersOnGameSwitchKey = 'srv.resetFiltersOnGameSwitch';
+
+  /// True when switching to another game resets all server list filters back to defaults.
+  bool get resetFiltersOnGameSwitch => settings.getBool(resetFiltersOnGameSwitchKey, false);
+
+  /// Updates `srv.resetFiltersOnGameSwitch` and persists it immediately.
+  void setResetFiltersOnGameSwitch(bool enabled) {
+    if (resetFiltersOnGameSwitch == enabled && settings.ini.containsKey(resetFiltersOnGameSwitchKey)) {
+      return;
+    }
+    _setting(resetFiltersOnGameSwitchKey, enabled ? '1' : '0');
+    _changed(view: false);
+  }
+
   /// True when the active tab/game uses individual country filtering (never active for WARDOGS or LAN).
   bool get geoCountryFilterActive => geoRegionFilterAvailable && !isWardogsGame && filterByCountry;
 
@@ -2894,18 +2909,38 @@ abstract class _ServersModelBase extends ChangeNotifier {
       fMap = '';
       fName = '';
       filterClears++;
-      final prevWardogs = prevReal.isNotEmpty && catalog.byName(prevReal)?.key == 'wardogs';
-      final nextWardogs = nextReal.isNotEmpty && catalog.byName(nextReal)?.key == 'wardogs';
-      if (switchedGame) {
-        if (prevWardogs || nextWardogs) {
-          fGeoRegion = '';
-          fGeoCountry = '';
-        }
+      if (resetFiltersOnGameSwitch) {
+        fGeoRegion = '';
+        fGeoCountry = '';
+        fLatency = 0;
+        fNotFull = false;
+        fHasPlayers = false;
+        fNoPassword = false;
+        fNoBots = false;
         fWdLimitedGear = false;
         fWdInfantryOnly = false;
         fWdHardcore = false;
-        if (!(prevReal.isEmpty && isL4d2GameName(nextReal))) {
-          fL4d2Official = false;
+        fL4d2Official = false;
+        hideDead = false;
+        if (tab == ServersTab.internet) {
+          hideFake = true;
+        } else if (scanInstalledOnly) {
+          settings.setBool('lan.installedOnly', false);
+        }
+      } else {
+        final prevWardogs = prevReal.isNotEmpty && catalog.byName(prevReal)?.key == 'wardogs';
+        final nextWardogs = nextReal.isNotEmpty && catalog.byName(nextReal)?.key == 'wardogs';
+        if (switchedGame) {
+          if (prevWardogs || nextWardogs) {
+            fGeoRegion = '';
+            fGeoCountry = '';
+          }
+          fWdLimitedGear = false;
+          fWdInfantryOnly = false;
+          fWdHardcore = false;
+          if (!(prevReal.isEmpty && isL4d2GameName(nextReal))) {
+            fL4d2Official = false;
+          }
         }
       }
       _saveFilters();
@@ -4824,6 +4859,7 @@ class ServersModel extends _ServersModelBase with _ServersModelFilter, _ServersM
   static int get viewWork => _ServersModelBase.viewWork;
   static set viewWork(int v) => _ServersModelBase.viewWork = v;
   static const String notKept = _ServersModelBase.notKept;
+  static const String resetFiltersOnGameSwitchKey = _ServersModelBase.resetFiltersOnGameSwitchKey;
   static const int cacheSlice = _ServersModelBase.cacheSlice;
   static List<int>? get cacheTurns => _ServersModelBase.cacheTurns;
   static set cacheTurns(List<int>? v) => _ServersModelBase.cacheTurns = v;

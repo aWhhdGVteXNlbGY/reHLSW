@@ -1653,6 +1653,42 @@ class _ServersWindowState extends State<ServersWindow> with WidgetsBindingObserv
     return n == 0 ? null : (n == 1 ? '1 update' : '$n updates');
   }
 
+  /// Tooltip for the Games nav item listing the games with an available client update.
+  String? _updatesTip() {
+    final lib = widget.library;
+    if (lib == null) {
+      return null;
+    }
+    final updates = lib.updateVersions;
+    if (updates.isEmpty) {
+      return null;
+    }
+    final items = <String>[];
+    for (final r in lib.lib.listRows().take(2000)) {
+      if (r.entry.incomplete || !updates.containsKey(r.entry.id)) {
+        continue;
+      }
+      final note = r.note;
+      items.add(note.isNotEmpty && !r.title.contains(note) ? '${r.title} ($note)' : r.title);
+    }
+    if (items.isEmpty) {
+      for (final id in updates.keys) {
+        final e = lib.lib.byId(id);
+        if (e != null && !e.incomplete) {
+          final title = entryName(lib.lib, e);
+          if (title.isNotEmpty) {
+            items.add(title);
+          }
+        }
+      }
+    }
+    if (items.isEmpty) {
+      return null;
+    }
+    final head = items.length == 1 ? tr('1 update') : tr('${items.length} updates');
+    return items.length == 1 ? '$head: ${items.first}' : '$head:\n${items.join('\n')}';
+  }
+
   void _setFilters(bool on) => _ui.setFilters(on);
 
   void _setRcon(bool on) {
@@ -2928,6 +2964,7 @@ class _ServersWindowState extends State<ServersWindow> with WidgetsBindingObserv
                 playing: _m.playing,
                 traffic: _traffic,
                 gamesSub: widget.hasGames ? (widget.designSample ? '1 update' : _updatesLine()) : 'Desktop',
+                gamesTip: widget.hasGames && !widget.designSample ? _updatesTip : null,
                 hasGames: widget.hasGames,
                 built: const <int>{0, 1, 2},
               ),

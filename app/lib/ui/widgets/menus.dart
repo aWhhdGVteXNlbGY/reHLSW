@@ -1601,6 +1601,9 @@ class _MenuLayerState extends State<_MenuLayer> {
           if (kit != null && kit['MenuItem'] != null) {
             return _kitRow(context, kit, e, hot: hot, checks: checks);
           }
+          final rowFg = e.heading || (e.dim && !hot)
+              ? c.textMuted
+              : (!e.enabled ? c.textDisabled : (hot ? c.onSelection : c.textSecondary));
           return Container(
             height: m.px(19),
             padding: EdgeInsets.only(left: m.px(checks ? 6 : (e.icon != null ? 6 : 10)), right: m.px(8)),
@@ -1617,14 +1620,17 @@ class _MenuLayerState extends State<_MenuLayer> {
                   SizedBox(width: m.px(6)),
                 ],
                 if (e.indent > 0) SizedBox(width: e.indent),
-                if (e.icon != null) ...<Widget>[e.icon!, SizedBox(width: m.px(6))],
+                if (e.icon != null) ...<Widget>[
+                  IconTheme(data: IconThemeData(color: rowFg), child: e.icon!),
+                  SizedBox(width: m.px(6)),
+                ],
                 Expanded(
                   // MenuItem: text-secondary at rest, text when highlighted
                   child: Label(
                     e.label!,
                     raw: e.raw,
                     style: t.body,
-                    color: e.heading || (e.dim && !hot) ? c.textMuted : (!e.enabled ? c.textDisabled : (hot ? c.onSelection : c.textSecondary)),
+                    color: rowFg,
                   ),
                 ),
                 if (e.trailing != null) ...<Widget>[SizedBox(width: m.px(16)), e.trailing!],
@@ -1700,7 +1706,10 @@ class _MenuLayerState extends State<_MenuLayer> {
     final row = Row(
       children: <Widget>[
         if (e.indent > 0) SizedBox(width: e.indent),
-        if (e.icon != null) ...<Widget>[e.icon!, SizedBox(width: m.px(6))],
+        if (e.icon != null) ...<Widget>[
+          IconTheme(data: IconThemeData(color: fg), child: e.icon!),
+          SizedBox(width: m.px(6)),
+        ],
         Expanded(child: Label(e.label!, raw: e.raw, style: style, color: fg)),
         if (e.trailing != null) ...<Widget>[SizedBox(width: m.px(16)), e.trailing!],
         if (e.shortcut != null) ...<Widget>[
