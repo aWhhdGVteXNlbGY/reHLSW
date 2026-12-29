@@ -9,7 +9,7 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/widgets.dart';
 import 'package:rehlsw_core/io.dart' show DirCatalogFiles, IoLibFs, openLogSocket, openUconSocket;
-import 'package:rehlsw_core/rehlsw_core.dart' show arma3Have, BanList, BoundLog, Catalog, counted, DebugLog, LanKnown, DeepLink, ProcessLauncher, ProtectedStore, JoinEntry, MatchStore, RconClient;
+import 'package:rehlsw_core/rehlsw_core.dart' show arma3Have, BanList, BoundLog, Catalog, counted, dayzHave, DebugLog, LanKnown, DeepLink, ProcessLauncher, ProtectedStore, JoinEntry, MatchStore, RconClient;
 import 'package:rehlsw_platform/rehlsw_platform.dart' as plat;
 
 import 'core/ban_store.dart';
@@ -183,6 +183,7 @@ Future<void> _start(List<String> args, ErrorLog log) async {
   PerfProbe.mark('paths');
   final env = AppEnv.load(paths, errorLine: log.add);
   ShutdownHooks.register(env.closeNetwork);
+  MapPreviewLoader.setUserDataDir(paths.user);
   ShutdownHooks.register(MapPreviewLoader.clearCache);
   PerfProbe.mark('env');
   GeoService.instance.setEnabled(env.settings.getBool(GeoService.enabledSettingKey, true));
@@ -546,8 +547,10 @@ Future<void> _start(List<String> args, ErrorLog log) async {
   model.programIconOf = (game, entry) => library.programIcon(game, entry: entry);
   // 08 G23c: a game's "Master servers..." opens Settings, Master Servers, at that game
   openMasterServers = (k) => SettingsHost.openAtMasters(k, () => WindowViews.instance.openSettings?.call());
-  // 02 rule 26: Arma 3 mod lines say installed or missing (Workshop folders, creator DLCs as Steam apps)
-  arma3Have = (m) => m.dlc ? library.steamInstalled(m.id) : library.steam.workshopItem(107410, m.id) != null;
+  // 02 rule 26: Arma 3 and DayZ mod lines share the unified Workshop and Creator DLC resolver
+  final modResolver = SteamModResolver(library);
+  arma3Have = modResolver.haveArma3Mod;
+  dayzHave = modResolver.haveDayzMod;
   PerfProbe.mark('library');
   // Check runs take no input: the shot window may get the focus while someone works on the desktop.
   Widget guard(Widget w) => !check.on ? w : IgnorePointer(child: ExcludeFocus(child: w));

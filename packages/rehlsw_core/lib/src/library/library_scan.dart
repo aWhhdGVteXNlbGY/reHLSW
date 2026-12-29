@@ -9,6 +9,7 @@ import '../catalog/game_def.dart';
 import '../join/join_args.dart' show quoteArgs;
 import '../join/join_templates.dart';
 import 'goldsrc_client_check.dart';
+import 'library_entry.dart' show isXash3DExe;
 import 'library_fs.dart';
 import 'library_steam.dart';
 import 'library_versions.dart';
@@ -205,8 +206,8 @@ class GameFinder {
     if (d.key == 'halflife_steam' || d.key == 'halflife_won') {
       return base == 'hl.exe' || base == 'hl_linux';
     }
-    if (d.key == 'halflife_xash3d' || d.key == 'counterstrike16') {
-      return base == 'xash3d.exe' || base == 'xash3d' || base == 'xash3d.sh';
+    if (d.key == 'halflife_xash3d') {
+      return isXash3DExe(exe);
     }
     return false;
   }
@@ -220,8 +221,12 @@ class GameFinder {
   }
 
   /// "(WON 1.1.1.0)", "(Xash3D)", or "(Steam)": Steam entries carry no version.
-  static String engineSuffix(GameDef d, String version) =>
-      d.key == 'halflife_won' ? '(WON${version.isNotEmpty ? ' $version' : ''})' : d.key == 'halflife_xash3d' ? '(Xash3D)' : '(Steam)';
+  static String engineSuffix(GameDef d, String version, {String exe = ''}) =>
+      d.key == 'halflife_won'
+          ? '(WON${version.isNotEmpty ? ' $version' : ''})'
+          : (d.key == 'halflife_xash3d' || isXash3DExe(exe))
+              ? '(Xash3D)'
+              : '(Steam)';
 
   String goldBaseTitle(GameDef d, String version) => d.key == 'halflife_won' && version.isNotEmpty ? 'Half-Life (WON $version)' : d.name;
 
@@ -386,11 +391,11 @@ class GameFinder {
   /// Inspects `cstrike` binary/metadata on Xash3D and Steam before falling back to protocol 48,
   /// reads real TFC versions from `liblist.gam`, and falls back to reading `liblist.gam` under [hlDir]
   /// when neither `names:` nor mod tables match [folder].
-  String goldModTitle(String folder, GameDef d, String version, {String hlDir = ''}) {
+  String goldModTitle(String folder, GameDef d, String version, {String hlDir = '', String exe = ''}) {
     if (hlDir.isNotEmpty && folder.toLowerCase() == 'cstrike') {
       final resolved = _resolveCstrikeTitle(pjoin(hlDir, folder), d);
       if (resolved.isNotEmpty) {
-        return '$resolved ${engineSuffix(d, version)}';
+        return '$resolved ${engineSuffix(d, version, exe: exe)}';
       }
     }
     var proto = versions.protocolOf(version);
@@ -415,14 +420,14 @@ class GameFinder {
         }
       }
     }
-    return '$n ${engineSuffix(d, version)}';
+    return '$n ${engineSuffix(d, version, exe: exe)}';
   }
 
   /// The entries hl.exe brings: the base game and every mod folder, (title, launch options) (G18).
   List<(String, String)> goldSrcEntries(String exe, GameDef d) {
     final ver = versions.goldVersionOf(exe);
     final dir = pdir(exe);
-    return [(goldBaseTitle(d, ver), ''), for (final m in goldSrcModFolders(exe)) (goldModTitle(m, d, ver, hlDir: dir), modOption('-game', m))];
+    return [(goldBaseTitle(d, ver), ''), for (final m in goldSrcModFolders(exe)) (goldModTitle(m, d, ver, hlDir: dir, exe: exe), modOption('-game', m))];
   }
 
   /// Quake engine mod specifications (G18): game key -> (base folder, archive extension, launch flag).
@@ -491,7 +496,7 @@ class GameFinder {
     if (base == 'hl.exe') return f.def.name;
     final lv = versions.goldVersionOf(f.exe);
     if (lv.isEmpty && base != 'cstrike.exe') return f.def.name;
-    final t = goldModTitle(pstem(f.exe), f.def, lv, hlDir: pdir(f.exe));
+    final t = goldModTitle(pstem(f.exe), f.def, lv, hlDir: pdir(f.exe), exe: f.exe);
     final p = t.lastIndexOf(' (');
     return p > 0 ? '${t.substring(0, p)} retail${t.substring(p)}' : '$t retail';
   }

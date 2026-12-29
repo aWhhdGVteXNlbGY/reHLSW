@@ -20,7 +20,7 @@ clients:
     info: Rolling continuous build from GitHub releases
     exe: xash3d.exe
     exe-linux: xash3d
-    options: -nointro -console
+    options: -nointro -console +http_useragent Half-Life
     about: Joins Xash servers (protocol 49) and GoldSrc WON/Steam servers (protocols 45, 46, and 48)
     items:
       - name: Xash3D FWGS

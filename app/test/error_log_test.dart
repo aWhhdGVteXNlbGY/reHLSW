@@ -59,6 +59,18 @@ void main() {
     expect(logRedactors, isEmpty);
   });
 
+  test('M12: redactAll and JoinLog hide urlQuery password= and ServerPassword= values including stripped forms', () {
+    expect(
+      redactAll('join 198.51.100.8:7777?password=abc123 and unreal://1.2.3.4:7777?a=1&ServerPassword=topSecret'),
+      'join 198.51.100.8:7777?password=**** and unreal://1.2.3.4:7777?a=1&ServerPassword=****',
+    );
+    final jc = JoinController(model: model(), ui: _Ui(), launcher: FakeLauncher(), store: MemStore(), system: FakeSystem());
+    jc.log.hide('abc&123');
+    expect(redactAll('log line with stripped abc123 token'), 'log line with stripped **** token');
+    jc.dispose();
+    expect(logRedactors, isEmpty);
+  });
+
   test('errors.log refuses writing or deleting when target file or parent dir is a symlink', () {
     final dir = Directory.systemTemp.createTempSync('rehlsw-errlog-link');
     addTearDown(() => dir.deleteSync(recursive: true));

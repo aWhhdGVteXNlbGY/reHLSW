@@ -85,6 +85,9 @@ abstract class DesktopPlatform {
   JobObject? jobFor(int pid);
   Set<String> runningNames();
 
+  /// Exact per-AppID running check for Steam games when supported by the OS; null when unavailable.
+  bool? isSteamAppRunning(int appId, {String exePath = '', String modFolder = ''}) => null;
+
   /// Raw font family names of the system (unsorted, may repeat); cleaned by [systemFonts].
   Future<List<String>> fontFamilies();
 

@@ -86,6 +86,7 @@ class WindowViews extends ChangeNotifier {
   /// Dialog windows (kind `dialog:N`, Game Options `options:N`): what each one runs once its view is up.
   final Map<String, Future<void> Function(BuildContext host)> _dialogs = <String, Future<void> Function(BuildContext host)>{};
   final Map<String, Size> _resizableDialogs = <String, Size>{};
+  final Set<String> _uncentredDialogs = <String>{};
 
   /// A window of [kind] shows a dialog run ([DialogHostView]): `dialog:N` and the Game Options windows `options:N`.
   static bool hostsDialog(String? kind) => kind != null && (kind.startsWith('dialog:') || kind.startsWith('options:'));
@@ -93,16 +94,29 @@ class WindowViews extends ChangeNotifier {
   /// Smallest size of a resizable dialog window of [kind]; null when the dialog window has a fixed size.
   Size? dialogMinSize(String kind) => _resizableDialogs[kind];
 
+  /// True when resizing a dialog inside [kind] should re-centre the window on screen (modal dialogs).
+  bool dialogCentres(String kind) => !_uncentredDialogs.contains(kind);
+
   /// What ends the wait of each dialog window's opener ([dialogGone]).
   final Map<String, VoidCallback> _ends = <String, VoidCallback>{};
 
   /// The run of a new dialog window; [kind] given: that kind (a Game Options window), else a new `dialog:N`. [end] ends
   /// the opener's wait when the window goes before its run ends. [minSize] makes the dialog window user-resizable.
-  String addDialog(Future<void> Function(BuildContext host) run, {String? kind, VoidCallback? end, Size? minSize}) {
+  /// [centre] false keeps non-modal staggered windows at their initial or user-moved position across resize steps.
+  String addDialog(
+    Future<void> Function(BuildContext host) run, {
+    String? kind,
+    VoidCallback? end,
+    Size? minSize,
+    bool centre = true,
+  }) {
     final k = kind ?? 'dialog:${_next++}';
     _dialogs[k] = run;
     if (minSize != null) {
       _resizableDialogs[k] = minSize;
+    }
+    if (!centre) {
+      _uncentredDialogs.add(k);
     }
     if (end != null) {
       _ends[k] = end;
@@ -118,14 +132,16 @@ class WindowViews extends ChangeNotifier {
   void dialogGone(String kind) {
     _dialogs.remove(kind);
     _resizableDialogs.remove(kind);
+    _uncentredDialogs.remove(kind);
     _ends.remove(kind)?.call();
     optionsEnded(kind);
   }
 
   /// The open Game Options windows (13 S52i), one per library entry: their kind (new at each opening, so a window
-  /// still closing is never taken for the next one of its entry), its entry, its view (null while the runner makes it)
-  /// and what ends its run.
-  final Map<String, ({String entry, int? view, VoidCallback end})> _options = <String, ({String entry, int? view, VoidCallback end})>{};
+  /// still closing is never taken for the next one of its entry), its entry, its view (null while the runner makes it),
+  /// what ends its run, and its completion future.
+  final Map<String, ({String entry, int? view, VoidCallback end, Future<void>? done})> _options =
+      <String, ({String entry, int? view, VoidCallback end, Future<void>? done})>{};
 
   /// The kind of the open Game Options window of library entry [entryId]; null when there is none.
   String? optionsOf(String entryId) => _options.entries.where((e) => e.value.entry == entryId).map((e) => e.key).firstOrNull;
@@ -133,15 +149,24 @@ class WindowViews extends ChangeNotifier {
   /// The view of the open Game Options window of [kind]; null while it is made or when there is none.
   int? optionsView(String kind) => _options[kind]?.view;
 
+  /// The completion future of the open deduplicated dialog window of [kind], if tracked.
+  Future<void>? optionsDone(String kind) => _options[kind]?.done;
+
   /// The open Game Options windows (tests).
   int get optionsCount => _options.length;
 
-  /// A Game Options window of [entryId] is being made: its new kind. Placed [shift] from the middle: 24 px right and
-  /// down per window open now, 8 steps (13 S52i). [end] runs once when it is gone ([optionsEnded]).
-  ({String kind, Offset shift}) optionsOpening(String entryId, VoidCallback end) {
+  /// A deduplicated dialog window (Game Options or non-modal keyed dialog) of [entryId] is being made: its new kind.
+  /// Placed [shift] from the middle: 24 px right and down per window open now, 8 steps (13 S52i). [end] runs once when
+  /// it is gone ([optionsEnded]).
+  ({String kind, Offset shift}) optionsOpening(
+    String entryId,
+    VoidCallback end, {
+    String prefix = 'options',
+    Future<void>? done,
+  }) {
     final s = (_options.length % 8) * 24.0;
-    final k = 'options:${_next++}';
-    _options[k] = (entry: entryId, view: null, end: end);
+    final k = '$prefix:${_next++}';
+    _options[k] = (entry: entryId, view: null, end: end, done: done);
     return (kind: k, shift: Offset(s, s));
   }
 
@@ -149,7 +174,7 @@ class WindowViews extends ChangeNotifier {
   void optionsMade(String kind, int view) {
     final o = _options[kind];
     if (o != null) {
-      _options[kind] = (entry: o.entry, view: view, end: o.end);
+      _options[kind] = (entry: o.entry, view: view, end: o.end, done: o.done);
     }
   }
 
@@ -157,13 +182,17 @@ class WindowViews extends ChangeNotifier {
   /// later opening of its entry makes a new window. Nothing for another kind or a second time.
   void optionsEnded(String kind) {
     _dialogs.remove(kind);
+    _uncentredDialogs.remove(kind);
     _ends.remove(kind);
     _options.remove(kind)?.end();
   }
 
   /// Tests: no Game Options window open.
   @visibleForTesting
-  void debugForgetOptions() => _options.clear();
+  void debugForgetOptions() {
+    _options.clear();
+    _uncentredDialogs.clear();
+  }
 
   Set<int> _live = <int>{};
 

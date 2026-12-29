@@ -275,10 +275,17 @@ class _ServerInfoWindowState extends State<ServerInfoWindow> {
     final wardogs = widget.model.isWardogsRow(r);
     final hasLiveRules = _details.queries || wardogs;
     final showLatency = _details.queries && !wardogs && (d == null || widget.model.hasUdpQuery(d));
+    final clusterCount = widget.model.l4d2ValveClusterCount(f.host);
     final details = d != null && hasLiveRules && live != null && live.info != null
-        ? detailLines(widget.model.catalog, d, live)
+        ? detailLines(widget.model.catalog, d, live, valveIpClusterCount: clusterCount)
         : (live?.info != null || (r.asked && r.online) || f.version.isNotEmpty || f.rehldsWon != null
-            ? baselineDetailLines(widget.model.catalog, d, live?.info ?? f)
+            ? baselineDetailLines(
+                widget.model.catalog,
+                d,
+                live?.info ?? f,
+                answered: r.asked,
+                valveIpClusterCount: clusterCount,
+              )
             : const <(String, String)>[]);
     String detail(String k) => details.where((x) => x.$1 == k).map((x) => x.$2).firstOrNull ?? '';
     final shown = showLatency ? latencyShown(r.pings) : const <int>[];
@@ -294,6 +301,8 @@ class _ServerInfoWindowState extends State<ServerInfoWindow> {
     final ac = detail('Anticheat');
     final lines = hasLiveRules && !wardogs
         ? <(String, String)>[
+            if (detail('Difficulty').isNotEmpty) ('Difficulty', detail('Difficulty')),
+            if (detail('Server').isNotEmpty) ('Server', detail('Server')),
             ('Limits', detail('Limits')),
             ('Friendly Fire', detail('Friendly Fire')),
             ('Version', ver),
@@ -303,6 +312,8 @@ class _ServerInfoWindowState extends State<ServerInfoWindow> {
             if (ranking.isNotEmpty) ('Ranking', ranking),
           ]
         : <(String, String)>[
+            if (detail('Difficulty').isNotEmpty) ('Difficulty', detail('Difficulty')),
+            if (detail('Server').isNotEmpty) ('Server', detail('Server')),
             if (ver.isNotEmpty) ('Version', ver),
             if (detail('Clients').isNotEmpty) ('Clients', detail('Clients')),
             if (ac.isNotEmpty) ('Anticheat Tool', ac),

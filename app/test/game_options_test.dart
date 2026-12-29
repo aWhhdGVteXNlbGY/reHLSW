@@ -122,17 +122,29 @@ void main() {
     var saved = 0;
     await open(t, 'Arma 3', settings: settings, onSettingsChanged: () => saved++);
     expect(find.text('When joining a server:'), findsOneWidget);
-    expect(find.text('Start the game directly'), findsOneWidget);
+    // Legacy saved 'direct' displays smoothly as 'Automatic' for Arma 3 (no redundant 3rd option).
+    expect(find.text('Automatic'), findsOneWidget);
+    expect(find.text('Start the game directly'), findsNothing);
     await t.ensureVisible(key('options:join-mode'));
     await t.tap(key('options:join-mode'));
     await t.pumpAndSettle();
-    await t.tap(find.text('Ask each time'));
+    expect(find.text('Arma 3 Launcher'), findsOneWidget);
+    expect(find.text('Start the game directly'), findsNothing);
+    await t.tap(find.text('Arma 3 Launcher'));
     await t.pumpAndSettle();
     await t.ensureVisible(key('options:ok'));
     await t.tap(key('options:ok'));
     await t.pump();
-    expect(settings.containsKey('join.mode.arma3'), isFalse);
+    expect(settings['join.mode.arma3'], 'launcher');
     expect(saved, 1);
+
+    // Battlefield 1942 keeps Ask each time / Start the game directly / Open the launcher only.
+    expect(joinModesFor('battlefield1942'), ['', 'direct', 'launcher']);
+    expect(joinModeNamesFor('battlefield1942'), ['Ask each time', 'Start the game directly', 'Open the launcher only']);
+    expect(joinModesFor('arma3'), ['', 'launcher']);
+    expect(joinModeNamesFor('arma3'), ['Automatic', 'Arma 3 Launcher']);
+    expect(joinModesFor('dayz'), ['', 'launcher']);
+    expect(joinModeNamesFor('dayz'), ['Automatic', 'DayZ Launcher']);
   });
 
   testWidgets('base game with mods: title, preset note, all mods with their names, both check boxes, the parameters (08 G23a)', (t) async {

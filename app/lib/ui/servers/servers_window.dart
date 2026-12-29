@@ -7,7 +7,7 @@ import 'package:flutter/scheduler.dart' show SchedulerBinding, SchedulerPhase;
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:rehlsw_core/rehlsw_core.dart'
-    show DebugLog, FileProblem, ProcessLauncher, ProtectedStore, GameAct, GameKeys, counted, JoinEntry, StartPlan, LibraryEntry, JoinRow, chooseRows, gameMenuActs, gameMenuName, rememberChoice, DeepLink, DeepLinkGate, MatchStore, RconError, modOfLaunch;
+    show Arma3JoinDecision, DebugLog, FileProblem, ProcessLauncher, ProtectedStore, GameAct, GameKeys, counted, JoinEntry, StartPlan, LibraryEntry, JoinRow, chooseRows, gameMenuActs, gameMenuName, rememberChoice, DeepLink, DeepLinkGate, MatchStore, RconError, modOfLaunch;
 import 'package:rehlsw_platform/pure.dart' as plat;
 
 import '../../core/bands.dart';
@@ -16,7 +16,7 @@ import '../../core/found_server.dart';
 import '../../core/geo_service.dart';
 import '../../core/host_bridge.dart';
 import '../../core/lang.dart';
-import '../../core/map_preview.dart' show libraryInstallDirsFor;
+import '../../core/map_preview.dart' show MapPreviewLoader, libraryInstallDirsFor;
 import '../../core/mono.dart';
 import '../../core/rows.dart';
 import '../../core/server_net.dart' show feedUrlFrom;
@@ -169,7 +169,21 @@ class _ServersWindowState extends State<ServersWindow> with WidgetsBindingObserv
     entries: widget.entries,
     system: widget.system,
     library: widget.library,
-  )..carrierOf = ((h, p) => widget.model.net.carrierOf(h, p));
+  )
+    ..carrierOf = ((h, p) => widget.model.net.carrierOf(h, p))
+    ..armaModDialog = (row, plan, {required nonStandardQport, required windows}) {
+      if (!mounted) {
+        return Future<Arma3JoinDecision>.value(const Arma3JoinDecision.cancel());
+      }
+      return showArma3ModDialog(
+        context,
+        row: row,
+        plan: plan,
+        nonStandardQport: nonStandardQport,
+        windows: windows,
+        openUrl: (url) async => (await widget.launcher.open(url)) == null,
+      );
+    };
   late final RconController _rcon = RconController(
     catalog: widget.model.catalog,
     store: widget.store,
@@ -280,6 +294,9 @@ class _ServersWindowState extends State<ServersWindow> with WidgetsBindingObserv
   @override
   void initState() {
     super.initState();
+    if (hostHasGames && !kIsWeb && _m.userDir.isNotEmpty) {
+      MapPreviewLoader.setDefaultUserDataDir(_m.userDir);
+    }
     WidgetsBinding.instance.addObserver(this);
     NativeWindow.instance.showCount.addListener(_onWindowRestored);
     GeoService.instance.setEnabled(_m.settings.getBool(GeoService.enabledSettingKey, true));
@@ -368,6 +385,9 @@ class _ServersWindowState extends State<ServersWindow> with WidgetsBindingObserv
         context,
         title: 'Install',
         size: const Size(440, 556),
+        modal: false,
+        windowKey: 'install:${d.key}',
+        awaitExisting: true,
         run: (host) async {
           await flows.install(host, d.key, client: client);
         },
@@ -1822,25 +1842,53 @@ class _ServersWindowState extends State<ServersWindow> with WidgetsBindingObserv
 
     MenuEntry entry(String label, VoidCallback? onTap) => MenuEntry(label, key: ValueKey<String>('game-menu:$label'), enabled: onTap != null, onTap: onTap);
     void install({LibraryEntry? existing}) => unawaited(() async {
-      LibraryEntry? toLaunch;
+      final installedFlows = flows!;
+      final installedLib = lib!;
+      final launcher = widget.launcher;
+      final gameKey = d!.key;
       await runInDialogWindow(
         context,
         title: 'Install',
         size: const Size(440, 556),
+        modal: false,
+        windowKey: existing == null ? 'install:$gameKey' : 'install:$gameKey:${existing.id}',
         run: (host) async {
-          await flows!.install(
+          await installedFlows.install(
             host,
-            d!.key,
+            gameKey,
             existing: existing,
-            onLaunch: (g) {
-              toLaunch = g;
+            onLaunch: (g) async {
+              final missing = installedFlows.checkMissingExecutable(g);
+              if (missing != null) {
+                if (host.mounted) {
+                  await installedFlows.showMissingExe(host, g, info: missing);
+                } else if (mounted) {
+                  await installedFlows.showMissingExe(context, g, info: missing);
+                }
+                return;
+              }
+              if (!await installedFlows.beforeLaunch(host, g)) {
+                return;
+              }
+              final err = await launchEntry(installedLib, launcher, g);
+              if (err != null && err.isNotEmpty) {
+                if (GamesFlows.isMissingExeError(err)) {
+                  if (host.mounted) {
+                    await installedFlows.showMissingExe(host, g);
+                  } else if (mounted) {
+                    await installedFlows.showMissingExe(context, g);
+                  }
+                } else if (mounted) {
+                  _m.note = err;
+                  _m.touched();
+                } else if (host.mounted) {
+                  await installedFlows.showLaunchError(host, g, err);
+                }
+              }
             },
           );
         },
       );
-      if (toLaunch != null && mounted) {
-        await _launchInstalledEntry(toLaunch!);
-      }
     }());
     // 05 L28c, 08 G0f: the game entries are actions of the core's table, each with its one handler, under the names of
     // this menu (gameMenuName). Launch and the shortcut are lit for a game with an entry: one that cannot start says why
@@ -2257,7 +2305,17 @@ class _ServersWindowState extends State<ServersWindow> with WidgetsBindingObserv
   void _emptyMenu(Offset at) {
     const undo = ValueKey<String>('empty-menu:undo');
     if (_m.tab == ServersTab.history) {
+      final steamHist = widget.files?.steamHistory() ?? const <String>[];
       showMenuAt(context, at, <MenuEntry>[
+        MenuEntry(
+          'Import Steam history',
+          enabled: steamHist.isNotEmpty,
+          onTap: () => showNote(
+            context,
+            'Import Steam history',
+            [for (final f in steamHist) _m.importSteamHistoryToHistory(widget.files!.read(f))].join('\n'),
+          ),
+        ),
         MenuEntry('Export history...', enabled: _m.history.all.isNotEmpty, onTap: () => showExportHistory(context, _m, widget.files)),
         MenuEntry('Undo remove', key: undo, enabled: _m.canUndoHistoryRemove, onTap: _m.undoHistoryRemove),
         if (hostHasDesktop) ...<MenuEntry>[
@@ -2292,7 +2350,13 @@ class _ServersWindowState extends State<ServersWindow> with WidgetsBindingObserv
     // a WARDOGS row has a join code in the place of an address
     final codes = rows.every(_m.isWardogsRow);
     bool canRefreshRow(ListRow x) {
-      if (!hostHasDesktop || x.rec.invite.isNotEmpty || x.rec.host.isEmpty || x.rec.port <= 0) {
+      if (!hostHasDesktop) {
+        return false;
+      }
+      if (_m.isWardogsRow(x)) {
+        return true;
+      }
+      if (x.rec.invite.isNotEmpty || x.rec.host.isEmpty || x.rec.port <= 0) {
         return false;
       }
       final d = _m.catalog.byName(x.rec.game);

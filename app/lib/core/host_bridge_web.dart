@@ -52,6 +52,7 @@ abstract class GamesActions {
 
 abstract class JoinSystem {
   Future<String?> pickExe(String title);
+  bool? isSteamAppRunning(int appId, {String exePath = '', String modFolder = ''});
 }
 
 typedef GameIconOf = String Function(String gameKey, [String mod, String entry]);
@@ -144,7 +145,7 @@ LibraryEntry? actEntryOf(AppLibrary lib, String? gameKey, String Function(String
 GameRow? actRowOf(List<GameRow> mine, List<JoinEntry> versions, String pickedId) => null;
 void findServersOf(ServersModel m, String gameName) => _none();
 Future<String?> launchEntry(AppLibrary lib, ProcessLauncher launcher, LibraryEntry e) => _none();
-StartPlan launchPlanOf(AppLibrary lib, LibraryEntry e) => _none();
+StartPlan launchPlanOf(AppLibrary lib, LibraryEntry e, {bool? windows, String? steamClientExe}) => _none();
 String addDesktopShortcut(StartPlan plan, String title, Object sys) => _none();
 String gameFolder(LibraryEntry e) => '';
 Future<String> openGameFolder(LibraryEntry e, Object sys) => _none();

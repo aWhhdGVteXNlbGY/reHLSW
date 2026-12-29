@@ -803,12 +803,37 @@ void main() {
           final storeOut = await flow.connect(row, asked: true);
           expect(storeOut.kind, 'steam', reason: key);
           expect(storeOut.detail, 'store', reason: key);
-          expect(launcher.opened.single, 'steam://store/$expectedApp', reason: key);
+          expect(launcher.opened.single, 'https://store.steampowered.com/app/$expectedApp/', reason: key);
           expect(history.all, isEmpty, reason: key);
           ui.askDefault = chooseExecutable;
           final pickOut = await flow.connect(row, asked: true);
           expect(pickOut.kind, 'missing', reason: key);
           expect(pickOut.detail, 'pickExe', reason: key);
+        }
+
+        // 2b. Absent library entry when Steam client is present offers Install in Steam (steam://install/<app>).
+        {
+          final ui = _ScriptUi()..askDefault = 'Install in Steam';
+          final launcher = _CapLauncher();
+          final history = History();
+          final flow = JoinFlow(
+            catalog: cat,
+            clock: FakeClock(),
+            ui: ui,
+            launcher: launcher,
+            passwords: SavedPasswords(_MemStore()),
+            settings: <String, String>{},
+            history: history,
+            log: JoinLog(),
+            entries: const [],
+            steamInstalled: (_) => false,
+            hasSteamClient: () => true,
+          );
+          final installOut = await flow.connect(row, asked: true);
+          expect(installOut.kind, 'steam', reason: key);
+          expect(installOut.detail, 'install', reason: key);
+          expect(launcher.opened.single, 'steam://install/$expectedApp', reason: key);
+          expect(history.all, isEmpty, reason: key);
         }
 
         // 3. Absent library entry when installed in Steam uses steam://run (never steam://connect).

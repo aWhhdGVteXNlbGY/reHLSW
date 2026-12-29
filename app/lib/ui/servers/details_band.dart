@@ -56,6 +56,52 @@ class DetailsController extends ChangeNotifier with WidgetsBindingObserver {
   DetailsController(this.model, {this.tick = const Duration(seconds: detailsTickSeconds), this.paused, this.queries = hostHasQueries}) {
     _active.add(this);
     WidgetsBinding.instance.addObserver(this);
+    model.rowsTick.addListener(_onModelRowsTick);
+  }
+
+  void _onModelRowsTick() {
+    if (_disposed) return;
+    final r = row;
+    if (r == null || !model.isWardogsRow(r)) return;
+    final cur = r.rec;
+    final prev = live?.info;
+    final raw = cur.raw;
+    final nextRules = <(String, String)>[
+      if (raw != null)
+        for (final kv in raw.entries)
+          if (kv.key != 'wardogs_sky' && kv.key.trim().isNotEmpty && kv.value.trim().isNotEmpty) (kv.key, kv.value),
+    ];
+    final prevRules = live?.rules ?? const <(String, String)>[];
+    var rulesChanged = false;
+    if (nextRules.isNotEmpty) {
+      if (prevRules.length != nextRules.length) {
+        rulesChanged = true;
+      } else {
+        for (var i = 0; i < nextRules.length; i++) {
+          if (prevRules[i].$1 != nextRules[i].$1 || prevRules[i].$2 != nextRules[i].$2) {
+            rulesChanged = true;
+            break;
+          }
+        }
+      }
+    }
+    final changed = prev == null ||
+        prev.map != cur.map ||
+        prev.players != cur.players ||
+        prev.max != cur.max ||
+        prev.queue != cur.queue ||
+        prev.password != cur.password ||
+        prev.joinCode != cur.joinCode ||
+        rulesChanged;
+    if (!changed) return;
+    final res = LiveResult()
+      ..info = cur
+      ..rules = nextRules.isNotEmpty ? nextRules : List<(String, String)>.of(live?.rules ?? const <(String, String)>[]);
+    live = res;
+    answered = true;
+    tried = true;
+    _cachePut(r.key, res);
+    _notify();
   }
 
   static final Set<DetailsController> _active = <DetailsController>{};
@@ -1002,6 +1048,7 @@ class DetailsController extends ChangeNotifier with WidgetsBindingObserver {
   void dispose() {
     _disposed = true;
     _active.remove(this);
+    model.rowsTick.removeListener(_onModelRowsTick);
     _clearSlowTimer();
     WidgetsBinding.instance.removeObserver(this);
     _stopTracking();
@@ -1246,12 +1293,14 @@ class _BodyState extends State<DetailsBody> {
   int _compactTab = 0;
   ui.Image? _previewImage;
   String _previewKey = '';
+  String _previewRowKey = '';
   int _previewGen = 0;
   bool _previewLoading = false;
   bool _canFitMap = false;
   bool _mapSyncScheduled = false;
   String _pendingMapGame = '';
   String _pendingMapName = '';
+  String _pendingMapSky = '';
 
   UiSettings get _ui => widget.ui;
 
@@ -1261,10 +1310,13 @@ class _BodyState extends State<DetailsBody> {
     return widget.controller.row?.rec.game ?? '';
   }
 
+  String _previewSky() => widget.controller.row?.rec.raw?['wardogs_sky'] ?? '';
+
   @override
   void initState() {
     super.initState();
     widget.controller.addListener(_onPreviewSourceChanged);
+    widget.controller.model.rowsTick.addListener(_onPreviewSourceChanged);
     widget.ui.addListener(_onPreviewSourceChanged);
   }
 
@@ -1273,7 +1325,9 @@ class _BodyState extends State<DetailsBody> {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.controller != widget.controller) {
       oldWidget.controller.removeListener(_onPreviewSourceChanged);
+      oldWidget.controller.model.rowsTick.removeListener(_onPreviewSourceChanged);
       widget.controller.addListener(_onPreviewSourceChanged);
+      widget.controller.model.rowsTick.addListener(_onPreviewSourceChanged);
     }
     if (oldWidget.ui != widget.ui) {
       oldWidget.ui.removeListener(_onPreviewSourceChanged);
@@ -1290,7 +1344,7 @@ class _BodyState extends State<DetailsBody> {
       }
       return;
     }
-    _syncMapPreview(_previewGameId(), rec.map);
+    _syncMapPreview(_previewGameId(), rec.map, sky: _previewSky());
   }
 
   void _setPreviewImage(ui.Image? next) {
@@ -1299,28 +1353,32 @@ class _BodyState extends State<DetailsBody> {
     _previewImage = next;
   }
 
-  void _scheduleMapPreviewSync(String game, String map, {required bool canFit}) {
+  void _scheduleMapPreviewSync(String game, String map, {String sky = '', required bool canFit}) {
     _canFitMap = canFit;
     _pendingMapGame = canFit ? game : '';
     _pendingMapName = canFit ? map : '';
+    _pendingMapSky = canFit ? sky : '';
     final wantKey = canFit && hostHasGames && _ui.mapPreviewPanel && map.isNotEmpty && MapPreviewLoader.supportsGame(game)
-        ? '${game.trim().toLowerCase()}|${map.trim().toLowerCase()}'
+        ? '${game.trim().toLowerCase()}|${map.trim().toLowerCase()}|${sky.trim().toLowerCase()}'
         : '';
     if (wantKey == _previewKey || _mapSyncScheduled) return;
     _mapSyncScheduled = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _mapSyncScheduled = false;
       if (!mounted) return;
-      _syncMapPreview(_pendingMapGame, _pendingMapName);
+      _syncMapPreview(_pendingMapGame, _pendingMapName, sky: _pendingMapSky);
     });
   }
 
-  void _syncMapPreview(String game, String map) {
+  void _syncMapPreview(String game, String map, {String sky = ''}) {
     final eligible =
         hostHasGames && _ui.mapPreviewPanel && _canFitMap && map.isNotEmpty && MapPreviewLoader.supportsGame(game);
-    final key = eligible ? '${game.trim().toLowerCase()}|${map.trim().toLowerCase()}' : '';
+    final key = eligible ? '${game.trim().toLowerCase()}|${map.trim().toLowerCase()}|${sky.trim().toLowerCase()}' : '';
     if (key == _previewKey) return;
+    final rowKeyNow = widget.controller.row?.key ?? '';
+    final sameRowUpgrade = eligible && rowKeyNow.isNotEmpty && rowKeyNow == _previewRowKey && _previewImage != null;
     _previewKey = key;
+    _previewRowKey = eligible ? rowKeyNow : '';
     final gen = ++_previewGen;
     if (!eligible) {
       if (_previewImage != null || _previewLoading) {
@@ -1331,7 +1389,7 @@ class _BodyState extends State<DetailsBody> {
       }
       return;
     }
-    final hit = MapPreviewLoader.cached(game, map);
+    final hit = MapPreviewLoader.cached(game, map, sky: sky);
     if (hit != null) {
       setState(() {
         _previewLoading = false;
@@ -1340,16 +1398,18 @@ class _BodyState extends State<DetailsBody> {
       return;
     }
     final keepLoadingSlot = MapPreviewLoader.hasLocalAssets(game);
-    if (_previewImage != null || _previewLoading != keepLoadingSlot) {
+    if (!sameRowUpgrade && (_previewImage != null || _previewLoading != keepLoadingSlot)) {
       setState(() {
         _previewLoading = keepLoadingSlot;
         _setPreviewImage(null);
       });
+    } else if (sameRowUpgrade && !_previewLoading) {
+      setState(() => _previewLoading = true);
     }
-    final canonical = normalizeMapPreviewGameKey(game) ?? game;
+    final canonical = resolveMapshotGameKey(game) ?? game;
     final dirs = widget.gameDirs?.call(canonical) ?? const <String>[];
     unawaited(
-      MapPreviewLoader.load(game, map, candidateDirs: dirs).then(
+      MapPreviewLoader.load(game, map, sky: sky, candidateDirs: dirs).then(
         (img) {
           if (!mounted || gen != _previewGen) {
             img?.dispose();
@@ -1379,6 +1439,7 @@ class _BodyState extends State<DetailsBody> {
   @override
   void dispose() {
     widget.controller.removeListener(_onPreviewSourceChanged);
+    widget.controller.model.rowsTick.removeListener(_onPreviewSourceChanged);
     widget.ui.removeListener(_onPreviewSourceChanged);
     _previewGen++;
     _setPreviewImage(null);
@@ -1560,10 +1621,17 @@ class _BodyState extends State<DetailsBody> {
     final family = d?.family ?? '';
     final wardogs = controller.model.isWardogsRow(r);
     final hasLiveRules = controller.queries || wardogs;
+    final clusterCount = controller.model.l4d2ValveClusterCount(f.host);
     final details = d != null && hasLiveRules && live != null && live.info != null
-        ? detailLines(controller.model.catalog, d, live)
+        ? detailLines(controller.model.catalog, d, live, valveIpClusterCount: clusterCount)
         : (live?.info != null || r.asked || f.version.isNotEmpty || f.rehldsWon != null
-            ? baselineDetailLines(controller.model.catalog, d, live?.info ?? f)
+            ? baselineDetailLines(
+                controller.model.catalog,
+                d,
+                live?.info ?? f,
+                answered: r.asked,
+                valveIpClusterCount: clusterCount,
+              )
             : const <(String, String)>[]);
     String? detail(String k) => details.where((x) => x.$1 == k).map((x) => x.$2).firstOrNull;
     final rwBaseGame = (live?.rehldsWon ?? f.rehldsWon)?.baseVersionNormalized ?? '';
@@ -1612,7 +1680,7 @@ class _BodyState extends State<DetailsBody> {
     if (f.map.isNotEmpty) {
       rows.add(('Map', value(detailMapName(f.game, f.map))));
     }
-    for (final k in const ['Limits', 'Anticheat', 'Version', 'Clients', 'AddOns', 'Mutators']) {
+    for (final k in const ['Difficulty', 'Server', 'Limits', 'Anticheat', 'Version', 'Clients', 'AddOns', 'Mutators']) {
       final v = detail(k) ?? (k == 'Version' ? detail('Server version') : null);
       if (v != null && v.isNotEmpty) {
         if (k == 'Version' || k == 'AddOns') {
@@ -2111,7 +2179,7 @@ class _BodyState extends State<DetailsBody> {
           infoMax: bandGraphWidth(double.infinity),
         );
         final canFitMap = mapSupported && (wantMapSlot ? cols.mapPreview > 2 : (probeCols?.mapPreview ?? 0) > 2);
-        _scheduleMapPreviewSync(previewGame, f.map, canFit: canFitMap);
+        _scheduleMapPreviewSync(previewGame, f.map, sky: f.raw?['wardogs_sky'] ?? '', canFit: canFitMap);
         final activePlayersMin = cols.mapPreview > 0 ? math.min(playersMin, lx(200)) : playersMin;
         final activeCvarsMin = cols.mapPreview > 0 ? math.min(cvarsMin, lx(180)) : cvarsMin;
         final activeParts = 1 + (showP ? 1 : 0) + (showC ? 1 : 0) + (cols.mapPreview > 0 ? 1 : 0);

@@ -58,8 +58,14 @@ class FakeNet implements ServerNet {
   /// Optional HTTP status code callback for [wardogsDetail] (e.g. 429/403/503 rate-limit simulation).
   int? Function(String serverKey)? onWardogsDetailStatus;
 
+  /// Optional Retry-After seconds callback for [wardogsDetail].
+  int? Function(String serverKey)? onWardogsDetailRetryAfter;
+
   /// WARDOGS server keys requested via [wardogsDetail], in order.
   final List<String> wardogsDetailCalls = <String>[];
+
+  /// WARDOGS server keys evicted via [evictWardogsDetail].
+  final List<String> evictedWardogsKeys = <String>[];
 
   /// Count of [observe] calls made on this fake network.
   int observeCalls = 0;
@@ -333,11 +339,16 @@ class FakeNet implements ServerNet {
     String serverKey, {
     bool forceRefresh = false,
     void Function(int status)? onStatus,
+    void Function(int seconds)? onRetryAfter,
   }) async {
     wardogsDetailCalls.add(serverKey);
     final status = onWardogsDetailStatus?.call(serverKey);
     if (status != null) {
       onStatus?.call(status);
+      final retry = onWardogsDetailRetryAfter?.call(serverKey);
+      if (retry != null) {
+        onRetryAfter?.call(retry);
+      }
       if (status < 200 || status > 299) {
         return null;
       }
@@ -346,6 +357,11 @@ class FakeNet implements ServerNet {
       return onWardogsDetail!(serverKey, forceRefresh);
     }
     return wardogsDetails[serverKey] ?? wardogsDetails[wardogsServerDetailId(serverKey)];
+  }
+
+  @override
+  void evictWardogsDetail(String serverKey) {
+    evictedWardogsKeys.add(serverKey);
   }
 
   @override
@@ -475,12 +491,16 @@ class FakeSystem implements JoinSystem {
   final FakeJob job = FakeJob();
   bool withJob = true;
   Set<String> names = <String>{};
+  bool? Function(int appId, String exePath, String modFolder)? steamRunning;
   @override
   Future<String?> pickExe(String title) async => picked;
   @override
   JobObject? jobFor(int pid) => withJob ? job : null;
   @override
   Set<String> runningNames() => names;
+  @override
+  bool? isSteamAppRunning(int appId, {String exePath = '', String modFolder = ''}) =>
+      steamRunning?.call(appId, exePath, modFolder);
 }
 
 class FakeJob implements JobObject {

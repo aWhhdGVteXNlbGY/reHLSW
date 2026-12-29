@@ -1100,5 +1100,15 @@ class ChallengeReusingServerNet implements ServerNet {
     String serverKey, {
     bool forceRefresh = false,
     void Function(int status)? onStatus,
-  }) => inner.wardogsDetail(d, serverKey, forceRefresh: forceRefresh, onStatus: onStatus);
+    void Function(int seconds)? onRetryAfter,
+  }) => inner.wardogsDetail(
+    d,
+    serverKey,
+    forceRefresh: forceRefresh,
+    onStatus: onStatus,
+    onRetryAfter: onRetryAfter,
+  );
+
+  @override
+  void evictWardogsDetail(String serverKey) => inner.evictWardogsDetail(serverKey);
 }

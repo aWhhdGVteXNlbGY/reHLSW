@@ -75,7 +75,16 @@ List<String>? withPassword(GameDef? d, List<String>? args, String? pw, {String a
 }
 
 /// Arguments for a log line: the password as ****.
-List<String> masked(List<String> args, String? pw) => pw == null || pw.isEmpty ? args : [for (final a in args) a.replaceAll(pw, '****')];
+List<String> masked(List<String> args, String? pw) {
+  if (pw == null || pw.isEmpty) return args;
+  final bare = pw.replaceAll(';', '');
+  final urlBare = bare.replaceAll(_unrealUrlStrip, '');
+  final forms = <String>{pw, if (bare.isNotEmpty) bare, if (urlBare.isNotEmpty) urlBare}.toList()
+    ..sort((a, b) => b.length.compareTo(a.length));
+  return [
+    for (final a in args) forms.fold<String>(a, (cur, f) => cur.replaceAll(f, '****')),
+  ];
+}
 
 // Game file join arguments (J1 fallback).
 
@@ -123,7 +132,8 @@ List<String> joinArgsFor(JoinTemplates templates, GameDef d, String host, int po
   if (url && !inTemplate && args.isNotEmpty && ok) args = [args.first + '?password=$plain', ...args.skip(1)];
   final isXash = xash3d ?? (d.key == 'halflife_xash3d');
   if (inTemplate || url || (own && connectArgs.contains('<PASSWORD>'))) {
-    return withXash3dProto(args, proto: proto, isXash3d: isXash, rehldsWon: rehldsWon, wonToken: wonToken);
+    final withMods = ((d.key == 'arma3' || d.key == 'dayz') && armaMods.isNotEmpty) ? [...args, armaMods] : args;
+    return withXash3dProto(withMods, proto: proto, isXash3d: isXash, rehldsWon: rehldsWon, wonToken: wonToken);
   }
   if (args.length == 1 && args.first.contains('://')) return args;
   // the family form takes only a password that cannot start a second command; else it is left out (the game asks)
@@ -305,7 +315,7 @@ const List<String> steamTitles = [
   'counter-strike 1.6 (steam)', 'half-life (steam)'
 ];
 final RegExp steamUrlRx = RegExp(
-    r'^steam://(connect/[A-Za-z0-9][A-Za-z0-9.\-]{0,98}:\d{1,5}(/[A-Za-z0-9_\-]{1,32})?|rungameid/\d{1,10}|run/\d{1,10}//(?:[A-Za-z0-9%_.\-]{1,1500}|connect=[A-Za-z0-9_\-]{1,64})/|url/CommunityFilePage/\d{1,12}|store/\d{1,10})$');
+    r'^steam://(connect/[A-Za-z0-9][A-Za-z0-9.\-]{0,98}:\d{1,5}(/[A-Za-z0-9_\-]{1,32})?|rungameid/\d{1,10}|run/\d{1,10}//(?:[A-Za-z0-9%_.\-]{1,1500}|connect=[A-Za-z0-9_\-]{1,64})/|url/CommunityFilePage/\d{1,12}|store/\d{1,10}|install/\d{1,10})$');
 
 /// A Steam game by its definition, never by a title (Xash3D and WON servers show "Counter-Strike 1.6" too).
 bool isSteamDef(GameDef? d) => d != null && (d.steamApp > 0 || d.onlineSource.startsWith('valve:'));
@@ -381,21 +391,29 @@ bool isLauncherOnlyGame(GameDef? d) => isLauncherGame(d) && d!.joinArgs.isEmpty;
 String launcherOnlyUrl(GameDef d) =>
     d.key == 'battlefield1942' ? 'origin2://library/open' : 'steam://rungameid/${d.steamApp > 0 ? d.steamApp : 107410}';
 
-/// Arguments passed to the Arma 3 Launcher (`-connect=` and `-port=` without `-noLauncher`) so the launcher opens its
-/// server join / mod setup dialog directly for the target server.
-List<String> arma3LauncherArgs(String host, int port, {String password = ''}) => <String>[
+/// True when an Arma 3 server uses a query port other than `port` or `port + 1`, where passing
+/// `-connect`/`-port` to the Arma 3 Launcher causes it to stall probing `port`/`port + 1`.
+bool isNonStandardArma3QueryPort(int port, int qport) => qport > 0 && qport != port && qport != port + 1;
+
+/// Arguments passed to the Arma 3 / DayZ Launcher (`-connect=` and `-port=` without `-noLauncher` or `-password=`)
+/// so the launcher opens its server join and mod setup dialog directly for the target server.
+List<String> arma3LauncherArgs(String host, int port) => <String>[
       '-connect=$host',
       '-port=$port',
-      if (password.isNotEmpty && cmdSafePassword(password)) '-password=$password',
     ];
 
 final RegExp webPageRx = RegExp(r'^https://[A-Za-z0-9][A-Za-z0-9.\-]{0,100}(/[A-Za-z0-9._~%/\-+?=&#]{0,200})?$');
 
-/// The page where the user gets a missing game: its own https download page, else its Steam store page; null = nothing.
-(String, String)? getGameLink(GameDef? d) {
+/// The page or Steam action where the user gets a missing game: its own https download page, else Install in Steam
+/// when [hasSteam] is true, else its Steam store page; null = nothing.
+(String, String)? getGameLink(GameDef? d, {bool hasSteam = false}) {
   if (d == null) return null;
   if (d.download != null && d.download!.isNotEmpty && webPageRx.hasMatch(d.download!)) return ('Download Client', d.download!);
-  if (d.steamApp > 0) return ('Steam Store', 'https://store.steampowered.com/app/${d.steamApp}/');
+  if (d.steamApp > 0) {
+    return hasSteam
+        ? ('Install in Steam', 'steam://install/${d.steamApp}')
+        : ('Steam Store', 'https://store.steampowered.com/app/${d.steamApp}/');
+  }
   return null;
 }
 
@@ -530,12 +548,12 @@ String modOfArgs(List<String> args) {
   return '';
 }
 
-/// Returns a copy of [args] with all `-game <mod>` pairs removed.
+/// Returns a copy of [args] with all `-game <mod>` pairs and any dangling trailing `-game` removed.
 List<String> withoutGameArg(List<String> args) {
   final out = <String>[];
   for (var i = 0; i < args.length; i++) {
-    if (args[i].toLowerCase() == '-game' && i + 1 < args.length) {
-      i++;
+    if (args[i].toLowerCase() == '-game') {
+      if (i + 1 < args.length) i++;
       continue;
     }
     out.add(args[i]);
@@ -964,7 +982,7 @@ LaunchSpec launchSpec(
   String Function(String path)? folderOf,
   bool Function(String entryMod, String serverMod)? keepEntryMod,
 }) {
-  final lo = splitOptions(e.launchOptions);
+  var lo = splitOptions(e.launchOptions);
   var joinArgs = join;
   if (joinArgs != null && joinArgs.any((a) => a.toLowerCase() == '-game')) {
     final entryMod = modOfArgs(lo);
@@ -975,13 +993,11 @@ LaunchSpec launchSpec(
     if (keep) {
       joinArgs = withoutGameArg(joinArgs);
     } else {
-      for (var i = lo.length - 2; i >= 0; i--) {
-        if (lo[i].toLowerCase() == '-game') {
-          lo.removeRange(i, i + 2);
-          break;
-        }
-      }
+      lo = withoutGameArg(lo);
     }
+  }
+  if (joinArgs != null && joinArgs.any((a) => a.toLowerCase().startsWith('-mod='))) {
+    lo.removeWhere((a) => a.toLowerCase().startsWith('-mod='));
   }
   final exe = e.exe.toLowerCase().endsWith('.exe');
   final args = [if (exe && !windows) e.exe, ...lo, ...?joinArgs];

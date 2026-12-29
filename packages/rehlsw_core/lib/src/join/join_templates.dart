@@ -37,8 +37,21 @@ final RegExp _wardogsJoinUrlRx = RegExp(
   r'^https://wardogserverlist\.com/join\?key=(?:id|inst)%7C[A-Za-z0-9._\-]{1,128}$',
 );
 
+final RegExp _wardogsJoinUrlCaseRx = RegExp(
+  r'^https://wardogserverlist\.com/join\?key=(id|inst)%7C([A-Za-z0-9._\-]{1,128})$',
+  caseSensitive: false,
+);
+
 /// Allowed browser join URL for a WARDOGS server (`https://wardogserverlist.com/join?key=id%7C...` or `inst%7C...`).
 bool validWardogsJoinUrl(String? s) => s != null && _wardogsJoinUrlRx.hasMatch(s);
+
+/// Extracts the community server ID from a WARDOGS `id%7C<id>` join URL, or empty string otherwise.
+String wardogsCommunityCodeFromInvite(String? s) {
+  if (s == null) return '';
+  final m = _wardogsJoinUrlCaseRx.firstMatch(s.trim());
+  if (m == null || m.group(1)!.toLowerCase() != 'id') return '';
+  return m.group(2)!;
+}
 
 final RegExp _ss14JoinUrlRx = RegExp(
   r'^ss14s?://[A-Za-z0-9](?:[A-Za-z0-9.\-]{0,98}[A-Za-z0-9])?(?::\d{1,5})?(?:/[A-Za-z0-9._\-]{1,64}){0,4}/?$',
@@ -56,6 +69,35 @@ bool validSs14JoinUrl(String? s) {
   if (h.isEmpty || h == 'localhost' || h.endsWith('.localhost')) return false;
   if (lanByText(u.host) == true || isOwnNetwork(u.host)) return false;
   return true;
+}
+
+/// Allowed invite value for saved lists and history (WARDOGS join URL, SS14 URI, or OpenTTD invite code).
+bool validListInvite(String? s) => validWardogsJoinUrl(s) || validSs14JoinUrl(s) || validInviteCode(s);
+
+/// Canonical comparison key for a server invite URL or code.
+/// Normalizes scheme/host/ID casing consistently across list IDs, favorites, history, and row keys
+/// while preserving `%7C` in WARDOGS join URLs and exact case for OpenTTD codes.
+String canonicalInviteKey(String invite) {
+  final inv = invite.trim();
+  if (inv.isEmpty) return '';
+  final wd = _wardogsJoinUrlCaseRx.firstMatch(inv);
+  if (wd != null) {
+    return 'https://wardogserverlist.com/join?key=${wd.group(1)!.toLowerCase()}%7C${wd.group(2)!.toLowerCase()}';
+  }
+  final low = inv.toLowerCase();
+  if (low.startsWith('ss14://') || low.startsWith('ss14s://')) {
+    final u = Uri.tryParse(inv);
+    if (u != null && u.host.isNotEmpty) {
+      final port = u.hasPort ? ':${u.port}' : '';
+      var path = u.path;
+      while (path.endsWith('/')) {
+        path = path.substring(0, path.length - 1);
+      }
+      final norm = '${u.scheme.toLowerCase()}://${u.host.toLowerCase()}$port$path';
+      if (validSs14JoinUrl(norm)) return norm;
+    }
+  }
+  return inv;
 }
 
 /// One selectable parameter of a template list.

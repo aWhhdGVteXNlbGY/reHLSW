@@ -352,8 +352,8 @@ String _lowerHost(String s) {
 
 String rowKey(String host, int port) => '${_lowerHost(host)}:$port';
 
-/// The key of a record: its invite code when it has one (no address, 03 rule 23a), else host:port.
-String recKey(ServerRecord f) => f.invite.isNotEmpty ? f.invite : rowKey(f.host, f.port);
+/// The key of a record: its canonical invite key when it has one (no address, 03 rule 23a), else host:port.
+String recKey(ServerRecord f) => f.invite.isNotEmpty ? canonicalInviteKey(f.invite) : rowKey(f.host, f.port);
 
 String _displayAddressOf(ServerRecord r) {
   if (r.host.isEmpty && r.port == 0 && r.invite.isNotEmpty) {

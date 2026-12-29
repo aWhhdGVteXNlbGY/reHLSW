@@ -990,8 +990,9 @@ final Expando<Map<String, ({String etag, List<ServerRecord> rows})>> _wardogsEta
     Expando<Map<String, ({String etag, List<ServerRecord> rows})>>('wardogsEtagCache');
 final Expando<LinkedHashMap<String, ({int atMs, WardogsDetail detail})>> _wardogsDetailCache =
     Expando<LinkedHashMap<String, ({int atMs, WardogsDetail detail})>>('wardogsDetailCache');
-final Expando<Map<String, Completer<WardogsDetail?>>> _wardogsDetailInFlight =
-    Expando<Map<String, Completer<WardogsDetail?>>>('wardogsDetailInFlight');
+final Expando<Map<String, Completer<({WardogsDetail? detail, int? status, int? retryAfterSec})>>>
+    _wardogsDetailInFlight =
+    Expando<Map<String, Completer<({WardogsDetail? detail, int? status, int? retryAfterSec})>>>('wardogsDetailInFlight');
 final LinkedHashMap<String, String> _wardogsCanonicalIds = LinkedHashMap<String, String>();
 
 /// Parsed detail response from `GET https://api.wardogservers.com/v1/servers/{serverId}`.
@@ -1085,6 +1086,45 @@ bool _allowedWardogsDetailUrl(String url) {
 void clearWardogsDetailCache(QueryEnv env, {bool clearIdMap = false}) {
   _wardogsDetailCache[env]?.clear();
   if (clearIdMap) _wardogsCanonicalIds.clear();
+}
+
+/// Evicts cached detail entries for one WARDOGS [serverKey] in [env] so the next lookup fetches fresh data.
+void evictWardogsDetailCache(QueryEnv env, String serverKey) {
+  final cache = _wardogsDetailCache[env];
+  if (cache == null || cache.isEmpty) return;
+  final resolved = _resolveWardogsDetailIds(serverKey);
+  if (resolved.primary.isNotEmpty) cache.remove(resolved.primary);
+  if (resolved.fallback.isNotEmpty) cache.remove(resolved.fallback);
+}
+
+int? _parseRetryAfterSeconds(String? raw, DateTime? nowUtc) {
+  final t = (raw ?? '').trim();
+  if (t.isEmpty) return null;
+  final secs = tryInt(t);
+  if (secs != null) {
+    return secs <= 0 ? null : secs.clamp(1, 600);
+  }
+  final parsed = _parseHttpDateUtc(t);
+  if (parsed == null) return null;
+  final diff = parsed.difference(nowUtc ?? DateTime.now().toUtc()).inSeconds;
+  return diff <= 0 ? null : diff.clamp(1, 600);
+}
+
+DateTime? _parseHttpDateUtc(String raw) {
+  const months = <String, int>{
+    'jan': 1, 'feb': 2, 'mar': 3, 'apr': 4, 'may': 5, 'jun': 6,
+    'jul': 7, 'aug': 8, 'sep': 9, 'oct': 10, 'nov': 11, 'dec': 12,
+  };
+  final m = RegExp(
+    r'^[A-Za-z]{3},\s+(\d{1,2})\s+([A-Za-z]{3})\s+(\d{4})\s+(\d{2}):(\d{2}):(\d{2})\s+GMT$',
+    caseSensitive: false,
+  ).firstMatch(raw.trim());
+  if (m == null) return null;
+  final day = tryInt(m.group(1)), mon = months[m.group(2)!.toLowerCase()], year = tryInt(m.group(3));
+  final hh = tryInt(m.group(4)), mm = tryInt(m.group(5)), ss = tryInt(m.group(6));
+  if (day == null || mon == null || year == null || hh == null || mm == null || ss == null) return null;
+  if (day < 1 || day > 31 || hh > 23 || mm > 59 || ss > 59) return null;
+  return DateTime.utc(year, mon, day, hh, mm, ss);
 }
 
 /// In-game display names for WARDOGS map variants and Unreal world names.
@@ -1385,16 +1425,26 @@ String _wardogsDisplayMap(String raw) {
   return _wardogsMapNames[raw.toLowerCase()] ?? raw;
 }
 
-String _wardogsSkyFromItem(Map<dynamic, dynamic> item) {
+String _wardogsRawSkyFromItem(Map<dynamic, dynamic> item) {
   String s(Object? v, int max) => v is String ? TextSafe.clean(v, max).trim() : '';
   final rawMap = item['map'];
   final attrs = item['attributes'];
-  final rawSky = s(
+  var rawSky = s(
     item['sky'] ??
         (rawMap is Map ? rawMap['sky'] : null) ??
         (attrs is Map ? (attrs['Sky'] ?? attrs['sky']) : null),
     64,
   );
+  if (rawSky.toLowerCase().startsWith('str:')) {
+    rawSky = rawSky.substring(4).trim();
+  }
+  return rawSky;
+}
+
+String _wardogsSkyFromItem(Map<dynamic, dynamic> item) {
+  String s(Object? v, int max) => v is String ? TextSafe.clean(v, max).trim() : '';
+  final rawMap = item['map'];
+  final rawSky = _wardogsRawSkyFromItem(item);
   if (rawSky.isNotEmpty) {
     final formatted = formatWardogsSky(rawSky);
     if (formatted.isNotEmpty) return formatted;
@@ -1475,6 +1525,7 @@ ServerRecord? _parseWardogsItem(Map<dynamic, dynamic> item, String gameName) {
   final joinCode = _validWardogsDetailSegment(serverId)
       ? serverId
       : (_validWardogsDetailSegment(id) ? id : '');
+  final rawSky = _wardogsRawSkyFromItem(item);
   return ServerRecord(
     name: name,
     game: gameName,
@@ -1493,6 +1544,7 @@ ServerRecord? _parseWardogsItem(Map<dynamic, dynamic> item, String gameName) {
     host: '',
     port: 0,
     queryPort: 0,
+    raw: rawSky.isEmpty ? null : <String, String>{'wardogs_sky': rawSky},
   );
 }
 
@@ -1647,8 +1699,12 @@ WardogsDetail? _parseWardogsDetailChecked(
   final rec = _parseWardogsItem(item, gameName);
   if (rec == null) return null;
   final rules = _parseWardogsRules(item);
+  final rawSky = _wardogsRawSkyFromItem(item);
+  final recRaw = rawSky.isEmpty
+      ? rules
+      : <String, String>{...rules, 'wardogs_sky': rawSky};
   return WardogsDetail(
-    record: rules.isEmpty ? rec : rec.copyWith(raw: rules),
+    record: recRaw.isEmpty ? rec : rec.copyWith(raw: recRaw),
     rules: rules,
   );
 }
@@ -1666,6 +1722,7 @@ Future<WardogsDetail?> wardogsServerDetail(
   String gameName = 'WARDOGS',
   bool forceRefresh = false,
   void Function(int status)? onStatus,
+  void Function(int seconds)? onRetryAfter,
 }) async {
   final resolved = _resolveWardogsDetailIds(serverKey);
   final primary = resolved.primary;
@@ -1694,11 +1751,17 @@ Future<WardogsDetail?> wardogsServerDetail(
     if (hit != null) return hit;
   }
 
-  final inFlight = _wardogsDetailInFlight[env] ??= <String, Completer<WardogsDetail?>>{};
+  final inFlight =
+      _wardogsDetailInFlight[env] ??= <String, Completer<({WardogsDetail? detail, int? status, int? retryAfterSec})>>{};
   final existing = inFlight[primary];
-  if (existing != null) return existing.future;
+  if (existing != null) {
+    final shared = await existing.future;
+    if (shared.status != null) onStatus?.call(shared.status!);
+    if (shared.retryAfterSec != null) onRetryAfter?.call(shared.retryAfterSec!);
+    return shared.detail;
+  }
 
-  Future<WardogsDetail?> load() async {
+  Future<({WardogsDetail? detail, int? status, int? retryAfterSec})> load() async {
     try {
       Future<HttpAnswer?> getId(String id) async {
         final url = '$wardogsDetailBaseUrl${Uri.encodeComponent(id)}';
@@ -1716,11 +1779,13 @@ Future<WardogsDetail?> wardogsServerDetail(
         answer = await getId(fallback);
       }
       if (answer == null) {
-        return null;
+        return const (detail: null, status: null, retryAfterSec: null);
       }
-      onStatus?.call(answer.status);
+      final retryAfter = (answer.status == 429 || answer.status == 503)
+          ? _parseRetryAfterSeconds(answer.headers['retry-after'], null)
+          : null;
       if (answer.status < 200 || answer.status > 299) {
-        return null;
+        return (detail: null, status: answer.status, retryAfterSec: retryAfter);
       }
       final detail = _parseWardogsDetailChecked(
         utf8.decode(answer.body, allowMalformed: true),
@@ -1728,7 +1793,9 @@ Future<WardogsDetail?> wardogsServerDetail(
         expectedPrimary: primary,
         expectedFallback: fallback,
       );
-      if (detail == null) return null;
+      if (detail == null) {
+        return (detail: null, status: answer.status, retryAfterSec: null);
+      }
 
       final storedAt = env.clock.nowMs();
       void put(String k) {
@@ -1742,26 +1809,31 @@ Future<WardogsDetail?> wardogsServerDetail(
 
       put(primary);
       put(fallback);
-      return detail;
+      return (detail: detail, status: answer.status, retryAfterSec: null);
     } on Object {
-      return null;
+      return const (detail: null, status: null, retryAfterSec: null);
     }
   }
 
-  final done = Completer<WardogsDetail?>();
+  final done = Completer<({WardogsDetail? detail, int? status, int? retryAfterSec})>();
   inFlight[primary] = done;
+  ({WardogsDetail? detail, int? status, int? retryAfterSec}) result =
+      const (detail: null, status: null, retryAfterSec: null);
   try {
-    final result = await load();
+    result = await load();
     done.complete(result);
-    return result;
   } on Object {
-    if (!done.isCompleted) done.complete(null);
-    return null;
+    if (!done.isCompleted) {
+      done.complete(const (detail: null, status: null, retryAfterSec: null));
+    }
   } finally {
     if (identical(inFlight[primary], done)) {
       inFlight.remove(primary);
     }
   }
+  if (result.status != null) onStatus?.call(result.status!);
+  if (result.retryAfterSec != null) onRetryAfter?.call(result.retryAfterSec!);
+  return result.detail;
 }
 
 /// Parses the WARDOGS `/v1/snapshot` JSON payload into invite-only [ServerRecord] rows.

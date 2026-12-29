@@ -45,6 +45,9 @@ class ListFiles {
     return out;
   }
 
+  /// Steam `userdata/<account>/7/remote/serverbrowser_hist.vdf` files (read-only source for Steam history).
+  List<String> steamHistory() => steamFavorites();
+
   /// The path of the file [name] offered first: in [folder] ('' = the folder alone).
   String pathIn(String name) => '$folder${Platform.pathSeparator}$name';
 

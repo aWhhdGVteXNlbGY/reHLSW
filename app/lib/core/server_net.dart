@@ -115,7 +115,11 @@ abstract class ServerNet {
     String serverKey, {
     bool forceRefresh = false,
     void Function(int status)? onStatus,
+    void Function(int seconds)? onRetryAfter,
   }) async => null;
+
+  /// Evicts any core-level cached detail for one WARDOGS server key so the next fetch reads fresh data.
+  void evictWardogsDetail(String serverKey) {}
 
   bool hasSource(GameDef d);
 

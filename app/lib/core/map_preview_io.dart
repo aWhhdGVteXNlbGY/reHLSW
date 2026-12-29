@@ -36,14 +36,20 @@ const int _maxReqKeyMap = 128;
 const int _maxQueuedJobs = 4;
 const int _maxPreviewEdge = 640;
 const int _maxEncodedDim = 4096;
+const int _maxMapshotFileBytes = 8 * 1024 * 1024;
 const int _maxWorkerGameIndexes = 12;
 const Duration _rootRetryTtl = Duration(seconds: 30);
+const Duration _mapshotsDirStatTtl = Duration(seconds: 5);
 
 const int _payloadNone = 0;
 const int _payloadRgba = 1;
 const int _payloadEncoded = 2;
 
 Future<ui.Image?> Function(String game, String map)? _testLoader;
+String _userDataDir = '';
+final Map<String, ({bool exists, int mtimeUs, DateTime at})> _userMapshotsDirCache =
+    <String, ({bool exists, int mtimeUs, DateTime at})>{};
+final Map<String, int> _lastMapshotsMtimeUs = <String, int>{};
 final Map<String, String> _gameRootOverrides = <String, String>{};
 final Set<String> _gamesWithAssets = <String>{};
 final Map<String, String> _lastCandidateSig = <String, String>{};
@@ -68,32 +74,157 @@ final class _DecodeJob {
     required this.gameKey,
     required this.reqKey,
     required this.map,
+    required this.sky,
     required this.candidateDirs,
     required this.rootOverride,
+    required this.userDataDir,
     required this.gen,
     required this.startMs,
+    this.skipCandidates = const <String>[],
   });
 
   final int reqId;
   final String gameKey;
   final String reqKey;
   final String map;
+  final String sky;
   final List<String> candidateDirs;
   final String? rootOverride;
+  final String userDataDir;
   final int gen;
   final int startMs;
+  final List<String> skipCandidates;
 }
 
-bool supportsMapPreviewGame(String game) => _testLoader != null || normalizeMapPreviewGameKey(game) != null;
+void setMapPreviewUserDataDir(String? dir) {
+  final next = (dir ?? '').trim();
+  if (next == _userDataDir) return;
+  _userDataDir = next;
+  _userMapshotsDirCache.clear();
+  _lastMapshotsMtimeUs.clear();
+  clearMapPreviewCache();
+}
+
+void setDefaultMapPreviewUserDataDir(String? dir) {
+  if (_userDataDir.isNotEmpty) return;
+  final next = (dir ?? '').trim();
+  if (next.isEmpty) return;
+  try {
+    if (!Directory(next).existsSync()) return;
+  } on Object {
+    return;
+  }
+  _userDataDir = next;
+  _userMapshotsDirCache.clear();
+  _lastMapshotsMtimeUs.clear();
+}
+
+bool _isPathInside(String baseCanon, String targetCanon) {
+  final sep = Platform.pathSeparator;
+  final normBase = Platform.isWindows ? baseCanon.toLowerCase() : baseCanon;
+  final normTarget = Platform.isWindows ? targetCanon.toLowerCase() : targetCanon;
+  final prefix = normBase.endsWith(sep) ? normBase : '$normBase$sep';
+  return normTarget.startsWith(prefix);
+}
+
+({bool exists, int mtimeUs}) _statUserMapshotsDir(String gameKey, {bool useTtl = true}) {
+  if (_userDataDir.isEmpty) return const (exists: false, mtimeUs: 0);
+  final cleanKey = sanitizeMapshotSegment(gameKey);
+  if (cleanKey.isEmpty) return const (exists: false, mtimeUs: 0);
+  final now = DateTime.now();
+  if (useTtl) {
+    final cached = _userMapshotsDirCache[cleanKey];
+    if (cached != null && now.difference(cached.at) < _mapshotsDirStatTtl) {
+      return (exists: cached.exists, mtimeUs: cached.mtimeUs);
+    }
+  }
+  var exists = false;
+  var mtimeUs = 0;
+  try {
+    final sep = Platform.pathSeparator;
+    final userDir = Directory(_userDataDir);
+    if (userDir.existsSync()) {
+      final userCanon = userDir.resolveSymbolicLinksSync();
+      final root = Directory('$userCanon${sep}mapshots');
+      if (root.existsSync()) {
+        final rootCanon = root.resolveSymbolicLinksSync();
+        if (_isPathInside(userCanon, rootCanon)) {
+          final sub = Directory('$rootCanon$sep$cleanKey');
+          if (sub.existsSync()) {
+            final subCanon = sub.resolveSymbolicLinksSync();
+            if (_isPathInside(rootCanon, subCanon)) {
+              exists = true;
+              final stat = Directory(subCanon).statSync();
+              mtimeUs = stat.modified.microsecondsSinceEpoch;
+            }
+          }
+        }
+      }
+    }
+  } on Object {
+    exists = false;
+    mtimeUs = 0;
+  }
+  if (_userMapshotsDirCache.length >= 64) {
+    _userMapshotsDirCache.clear();
+  }
+  _userMapshotsDirCache[cleanKey] = (exists: exists, mtimeUs: mtimeUs, at: now);
+  return (exists: exists, mtimeUs: mtimeUs);
+}
+
+bool _hasUserMapshotsDir(String gameKey) => _statUserMapshotsDir(gameKey, useTtl: true).exists;
+
+void _syncUserMapshotsDirMtime(String gameKey) {
+  if (_userDataDir.isEmpty) return;
+  final state = _statUserMapshotsDir(gameKey, useTtl: false);
+  final sig = state.exists ? (state.mtimeUs == 0 ? 1 : state.mtimeUs) : 0;
+  final prev = _lastMapshotsMtimeUs[gameKey];
+  if (prev == sig) return;
+  _lastMapshotsMtimeUs[gameKey] = sig;
+  if (prev == null) return;
+  final gamePrefix = '$gameKey:';
+  final mapshotPrefix = '$gameKey:mapshots/';
+  _missCache.removeWhere((k) => k.startsWith(gamePrefix));
+  _reqToResolved.removeWhere((k, v) => k.startsWith(gamePrefix) && v.startsWith(mapshotPrefix));
+  final evictKeys = <String>[
+    for (final k in _imageCache.keys)
+      if (k.startsWith(mapshotPrefix)) k,
+  ];
+  for (final k in evictKeys) {
+    _imageCache.remove(k)?.dispose();
+  }
+}
+
+bool supportsMapPreviewGame(String game) {
+  if (_testLoader != null) return true;
+  if (normalizeMapPreviewGameKey(game) != null) return true;
+  final key = resolveMapshotGameKey(game);
+  return key != null && _hasUserMapshotsDir(key);
+}
 
 bool hasLocalMapPreviewAssets(String game) {
-  final key = normalizeMapPreviewGameKey(game);
-  return key != null && _gamesWithAssets.contains(key);
+  final key = resolveMapshotGameKey(game);
+  return key != null && (_gamesWithAssets.contains(key) || _hasUserMapshotsDir(key));
 }
 
-String _requestKey(String gameKey, String map) {
+final RegExp _workshopReqKeyRx = RegExp(r'^workshop/\d+/[a-z0-9][a-z0-9_-]{0,63}(?:\.bsp)?$');
+
+String _requestKey(String gameKey, String map, {String sky = ''}) {
+  final rawLower = map.trim().toLowerCase();
+  if (gameKey == 'wardogs') {
+    return '$gameKey:$rawLower|${sky.trim().toLowerCase()}';
+  }
+  if (rawLower.contains('..') || rawLower.contains(':')) {
+    return '$gameKey:$rawLower';
+  }
+  if (rawLower.contains('/') || rawLower.contains(r'\')) {
+    final normSlash = rawLower.replaceAll(r'\', '/');
+    if (!_workshopReqKeyRx.hasMatch(normSlash)) {
+      return '$gameKey:raw:$normSlash';
+    }
+  }
   final norm = normalizePreviewMapName(map);
-  return '$gameKey:${norm.isNotEmpty ? norm : map.trim().toLowerCase()}';
+  return '$gameKey:${norm.isNotEmpty ? norm : rawLower}';
 }
 
 String _dirsSignature(List<String> dirs) {
@@ -113,27 +244,31 @@ ui.Image? _lookupCachedClone(String reqKey) {
   return img.clone();
 }
 
-ui.Image? cachedMapPreview(String game, String map) {
+ui.Image? cachedMapPreview(String game, String map, {String sky = ''}) {
   if (_testLoader != null) return null;
-  final gameKey = normalizeMapPreviewGameKey(game);
+  final gameKey = resolveMapshotGameKey(game);
   if (gameKey == null || map.trim().isEmpty) return null;
-  final reqKey = _requestKey(gameKey, map);
+  _syncUserMapshotsDirMtime(gameKey);
+  final reqKey = _requestKey(gameKey, map, sky: sky);
   return _lookupCachedClone(reqKey);
 }
 
 Future<ui.Image?> loadMapPreview(
   String game,
   String map, {
+  String sky = '',
   List<String> candidateDirs = const <String>[],
 }) {
   final test = _testLoader;
   if (test != null) {
     return test(game, map);
   }
-  final gameKey = normalizeMapPreviewGameKey(game);
+  final gameKey = resolveMapshotGameKey(game);
   if (gameKey == null || map.trim().isEmpty) {
     return Future<ui.Image?>.value(null);
   }
+
+  _syncUserMapshotsDirMtime(gameKey);
 
   final dirSig = _dirsSignature(candidateDirs);
   if (dirSig.isNotEmpty && _lastCandidateSig[gameKey] != dirSig) {
@@ -142,7 +277,7 @@ Future<ui.Image?> loadMapPreview(
     _missCache.removeWhere((k) => k.startsWith(prefix));
   }
 
-  final reqKey = _requestKey(gameKey, map);
+  final reqKey = _requestKey(gameKey, map, sky: sky);
   final cached = _lookupCachedClone(reqKey);
   if (cached != null) {
     return Future<ui.Image?>.value(cached);
@@ -164,8 +299,10 @@ Future<ui.Image?> loadMapPreview(
     gameKey: gameKey,
     reqKey: reqKey,
     map: map,
+    sky: sky,
     candidateDirs: List<String>.unmodifiable(candidateDirs),
     rootOverride: _gameRootOverrides[gameKey],
+    userDataDir: _userDataDir,
     gen: _cacheGen,
     startMs: DateTime.now().millisecondsSinceEpoch,
   );
@@ -268,7 +405,17 @@ Future<void> _pumpWorker() async {
     if (_queue.isNotEmpty) unawaited(_pumpWorker());
     return;
   }
-  sendPort.send(('decode', job.reqId, job.gameKey, job.map, job.candidateDirs, job.rootOverride));
+  sendPort.send((
+    'decode',
+    job.reqId,
+    job.gameKey,
+    job.map,
+    job.sky,
+    job.candidateDirs,
+    job.rootOverride,
+    job.userDataDir,
+    job.skipCandidates,
+  ));
 }
 
 void _onWorkerReply(Object? msg) {
@@ -370,6 +517,30 @@ Future<void> _finishImageDecode(
         'preview',
         'game=${job.gameKey} map=${job.map} dirs=[$dirStr] hit=false source=$sourceKind entry=$entryDesc reason=decode_err size=0x0 ms=$ms err=$errStr',
       );
+    }
+    if (job.gen == _cacheGen && sourceKind == 'mapshots' && job.skipCandidates.length < 4) {
+      final mapshotPrefix = '${job.gameKey}:mapshots/';
+      if (resolvedKey.startsWith(mapshotPrefix)) {
+        final failedCandidate = resolvedKey.substring(mapshotPrefix.length);
+        if (failedCandidate.isNotEmpty && !job.skipCandidates.contains(failedCandidate)) {
+          final retry = _DecodeJob(
+            reqId: _nextReqId++,
+            gameKey: job.gameKey,
+            reqKey: job.reqKey,
+            map: job.map,
+            sky: job.sky,
+            candidateDirs: job.candidateDirs,
+            rootOverride: job.rootOverride,
+            userDataDir: job.userDataDir,
+            gen: job.gen,
+            startMs: job.startMs,
+            skipCandidates: List<String>.unmodifiable(<String>[...job.skipCandidates, failedCandidate]),
+          );
+          _queue.addFirst(retry);
+          unawaited(_pumpWorker());
+          return;
+        }
+      }
     }
     if (job.gen == _cacheGen) {
       _completeWaiters(job.reqKey, null);
@@ -518,6 +689,8 @@ void clearMapPreviewCache() {
   _missCache.clear();
   _gamesWithAssets.clear();
   _lastCandidateSig.clear();
+  _userMapshotsDirCache.clear();
+  _lastMapshotsMtimeUs.clear();
   _disposeWorker();
 }
 
@@ -609,14 +782,51 @@ void _previewWorkerMain(SendPort replyPort) {
     replyPort.send((reqId, gameKey, hasAssets, null, _payloadNone, 0, 0, null, 'miss', 'none', reason, dirs));
   }
 
+  void sendHit(int reqId, String gameKey, bool hasAssets, _WorkerPayload payload, List<String> dirs) {
+    final ttd = TransferableTypedData.fromList(<TypedData>[payload.bytes]);
+    replyPort.send((
+      reqId,
+      gameKey,
+      hasAssets,
+      payload.resolvedKey,
+      payload.kind,
+      payload.width,
+      payload.height,
+      ttd,
+      payload.sourceKind,
+      payload.entryDesc.isEmpty ? payload.resolvedKey : payload.entryDesc,
+      'ok',
+      dirs,
+    ));
+  }
+
   cmdPort.listen((Object? msg) {
-    if (msg is! (String, int, String, String, List<String>, String?)) return;
-    final (op, reqId, gameKey, map, candidateDirs, rootOverride) = msg;
+    if (msg is! (String, int, String, String, String, List<String>, String?, String, List<String>)) return;
+    final (op, reqId, gameKey, map, sky, candidateDirs, rootOverride, userDataDir, skipCandidates) = msg;
     if (op != 'decode') return;
+
+    // 1. Check generic local user mapshots folder (<userDataDir>/mapshots/<gameKey>/<candidate>.{png,jpg,jpeg}).
+    final userHit = _tryLoadUserMapshot(userDataDir, gameKey, map, sky, skipCandidates: skipCandidates);
+    if (userHit.payload != null) {
+      sendHit(
+        reqId,
+        gameKey,
+        true,
+        userHit.payload!,
+        userHit.dirPath.isEmpty ? const <String>[] : <String>[userHit.dirPath],
+      );
+      return;
+    }
 
     final spec = mapPreviewSpecs[gameKey];
     if (spec == null) {
-      sendMiss(reqId, gameKey, false, reason: 'unsupported_game');
+      sendMiss(
+        reqId,
+        gameKey,
+        userHit.hasDir,
+        reason: userHit.hasDir ? 'map_not_in_mapshots' : 'unsupported_game',
+        dirs: userHit.dirPath.isEmpty ? const <String>[] : <String>[userHit.dirPath],
+      );
       return;
     }
 
@@ -638,7 +848,7 @@ void _previewWorkerMain(SendPort replyPort) {
     if (state.provider == null) {
       final missAt = state.lastRootMissAt;
       if (rootOverride == null && missAt != null && DateTime.now().difference(missAt) < _rootRetryTtl) {
-        sendMiss(reqId, gameKey, false, reason: 'root_retry_ttl', dirs: state.resolvedRoots);
+        sendMiss(reqId, gameKey, userHit.hasDir, reason: 'root_retry_ttl', dirs: state.resolvedRoots);
         return;
       }
 
@@ -647,7 +857,7 @@ void _previewWorkerMain(SendPort replyPort) {
       if (roots.isEmpty) {
         state.lastRootMissAt = DateTime.now();
         state.hasAssets = false;
-        sendMiss(reqId, gameKey, false, reason: 'no_install_dirs', dirs: roots);
+        sendMiss(reqId, gameKey, userHit.hasDir, reason: 'no_install_dirs', dirs: roots);
         return;
       }
 
@@ -656,7 +866,7 @@ void _previewWorkerMain(SendPort replyPort) {
         if (built == null || built.isEmpty) {
           state.lastRootMissAt = DateTime.now();
           state.hasAssets = false;
-          sendMiss(reqId, gameKey, false, reason: 'no_assets_indexed', dirs: roots);
+          sendMiss(reqId, gameKey, userHit.hasDir, reason: 'no_assets_indexed', dirs: roots);
           return;
         }
         state.provider = built;
@@ -666,32 +876,113 @@ void _previewWorkerMain(SendPort replyPort) {
         state.provider = null;
         state.hasAssets = false;
         state.lastRootMissAt = DateTime.now();
-        sendMiss(reqId, gameKey, false, reason: 'index_error', dirs: roots);
+        sendMiss(reqId, gameKey, userHit.hasDir, reason: 'index_error', dirs: roots);
         return;
       }
     }
 
     final payload = state.provider!.decode(map);
     if (payload == null) {
-      sendMiss(reqId, gameKey, state.hasAssets, reason: 'map_not_in_index', dirs: state.resolvedRoots);
+      sendMiss(reqId, gameKey, state.hasAssets || userHit.hasDir, reason: 'map_not_in_index', dirs: state.resolvedRoots);
       return;
     }
-    final ttd = TransferableTypedData.fromList(<TypedData>[payload.bytes]);
-    replyPort.send((
-      reqId,
-      gameKey,
-      state.hasAssets,
-      payload.resolvedKey,
-      payload.kind,
-      payload.width,
-      payload.height,
-      ttd,
-      payload.sourceKind,
-      payload.entryDesc.isEmpty ? payload.resolvedKey : payload.entryDesc,
-      'ok',
-      state.resolvedRoots,
-    ));
+    sendHit(reqId, gameKey, state.hasAssets || userHit.hasDir, payload, state.resolvedRoots);
   });
+}
+
+Uint8List? _readBoundedFile(File file, int maxBytes) {
+  RandomAccessFile? raf;
+  try {
+    raf = file.openSync();
+    final len = raf.lengthSync();
+    if (len <= 0 || len > maxBytes) return null;
+    final bytes = raf.readSync(len);
+    return bytes.length == len ? bytes : null;
+  } on Object {
+    return null;
+  } finally {
+    try {
+      raf?.closeSync();
+    } on Object {
+      // ignore close failure
+    }
+  }
+}
+
+({bool hasDir, String dirPath, _WorkerPayload? payload}) _tryLoadUserMapshot(
+  String userDataDir,
+  String gameKey,
+  String rawMap,
+  String rawSky, {
+  List<String> skipCandidates = const <String>[],
+}) {
+  if (userDataDir.isEmpty) {
+    return const (hasDir: false, dirPath: '', payload: null);
+  }
+  final cleanGame = sanitizeMapshotSegment(gameKey);
+  if (cleanGame.isEmpty || cleanGame != gameKey) {
+    return const (hasDir: false, dirPath: '', payload: null);
+  }
+  final sep = Platform.pathSeparator;
+  final String gameCanon;
+  try {
+    final userDir = Directory(userDataDir);
+    if (!userDir.existsSync()) {
+      return const (hasDir: false, dirPath: '', payload: null);
+    }
+    final userCanon = userDir.resolveSymbolicLinksSync();
+    final root = Directory('$userCanon${sep}mapshots');
+    if (!root.existsSync()) {
+      return const (hasDir: false, dirPath: '', payload: null);
+    }
+    final rootCanon = root.resolveSymbolicLinksSync();
+    if (!_isPathInside(userCanon, rootCanon)) {
+      return const (hasDir: false, dirPath: '', payload: null);
+    }
+    final gameDir = Directory('$rootCanon$sep$cleanGame');
+    if (!gameDir.existsSync()) {
+      return const (hasDir: false, dirPath: '', payload: null);
+    }
+    gameCanon = gameDir.resolveSymbolicLinksSync();
+    if (!_isPathInside(rootCanon, gameCanon)) {
+      return const (hasDir: false, dirPath: '', payload: null);
+    }
+  } on Object {
+    return const (hasDir: false, dirPath: '', payload: null);
+  }
+
+  final candidates = userMapshotCandidates(cleanGame, rawMap, rawSky: rawSky);
+  if (candidates.isEmpty) {
+    return (hasDir: true, dirPath: gameCanon, payload: null);
+  }
+  const exts = <String>['png', 'jpg', 'jpeg'];
+  for (final candidate in candidates) {
+    if (sanitizeMapshotSegment(candidate) != candidate) continue;
+    if (skipCandidates.contains(candidate)) continue;
+    for (final ext in exts) {
+      final file = File('$gameCanon$sep$candidate.$ext');
+      if (!file.existsSync()) continue;
+      final String fileCanon;
+      try {
+        fileCanon = file.resolveSymbolicLinksSync();
+      } on Object {
+        continue;
+      }
+      if (!_isPathInside(gameCanon, fileCanon)) continue;
+      final bytes = _readBoundedFile(File(fileCanon), _maxMapshotFileBytes);
+      if (bytes == null || bytes.isEmpty) continue;
+      final payload = _encodedPayload(
+        'mapshots/$candidate',
+        bytes,
+        sourceKind: 'mapshots',
+        entryDesc: 'mapshots/$cleanGame/$candidate.$ext',
+      );
+      if (payload != null) {
+        return (hasDir: true, dirPath: gameCanon, payload: payload);
+      }
+    }
+  }
+  return (hasDir: true, dirPath: gameCanon, payload: null);
 }
 
 _WorkerPayload _rgbaPayload(String key, DecodedImage img, {String sourceKind = 'loose', String entryDesc = ''}) {

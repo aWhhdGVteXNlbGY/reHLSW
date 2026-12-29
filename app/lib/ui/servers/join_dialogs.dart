@@ -1278,7 +1278,7 @@ class AppJoinUi implements JoinUi {
                                       if (e == null) {
                                         Px.fill(canvas, s.dark, 6, y + 3, pw - 12, 1);
                                         Px.fill(canvas, s.light, 6, y + 4, pw - 12, 1);
-                                        oldDraw(canvas, look, 'AVAILABLE OPEN-SOURCE CLIENTS', s.gold, 7, y + 16, size: 10);
+                                        oldDraw(canvas, look, 'OTHER GAMES', s.gold, 7, y + 16, size: 10);
                                         continue;
                                       }
                                       final sel = i == pick;
@@ -1547,7 +1547,7 @@ class AppJoinUi implements JoinUi {
                                       padding: EdgeInsets.symmetric(horizontal: m.px(6)),
                                       child: Row(
                                         children: <Widget>[
-                                          Label('Available open-source clients', style: t.body, color: c.textSecondary),
+                                          Label('Other games', style: t.body, color: c.textSecondary),
                                           SizedBox(width: m.px(8)),
                                           Expanded(
                                             child: SizedBox(height: 1, child: ColoredBox(color: c.separator)),
@@ -1827,6 +1827,287 @@ class AppJoinUi implements JoinUi {
 
   @override
   void clipboard(String text) => unawaited(copyText(text));
+}
+
+/// Maximum number of Steam Workshop pages opened in one click from the Pre-Join Mod Dialog.
+const int maxWorkshopPagesPerClick = 10;
+
+/// Pre-Join Mod Dialog for Arma 3 and DayZ when required mods or Creator DLCs are not ready for direct launch.
+Future<Arma3JoinDecision> showArma3ModDialog(
+  BuildContext context, {
+  required JoinRow row,
+  required Arma3ModPlan plan,
+  required bool nonStandardQport,
+  required bool windows,
+  FutureOr<bool> Function(String url)? openUrl,
+}) {
+  final launcherLabel = plan.isDayz ? 'Open in DayZ Launcher' : 'Open in Arma 3 Launcher';
+  final hasModItems = plan.missingDlcs.isNotEmpty ||
+      plan.missingWorkshop.isNotEmpty ||
+      plan.downloadingWorkshop.isNotEmpty ||
+      plan.outdatedWorkshop.isNotEmpty ||
+      plan.unknownWorkshop.isNotEmpty ||
+      plan.localMods.isNotEmpty;
+  final title = plan.queryFailed
+      ? 'Could not check server mods'
+      : plan.parseUncertain
+          ? 'Could not verify server mods'
+          : (plan.transportTooLong && !hasModItems && !plan.modsCut)
+              ? 'Too many mods for Steam URL'
+              : 'Mods required';
+  final sub = plan.queryFailed
+      ? 'The server did not return its mod list. Direct join cannot verify which mods are required.'
+      : plan.parseUncertain
+          ? 'The server mod list could not be read reliably.'
+          : (plan.modsCut && !hasModItems && !plan.transportTooLong)
+              ? arma3CutModsNotice
+              : (plan.transportTooLong && !hasModItems && !plan.modsCut)
+                  ? steamModsTooLongText
+                  : 'Some required mods are not ready to launch directly.';
+
+  final rows = <({String text, bool heading, bool raw})>[];
+  void addGroup(String heading, List<Arma3Mod> mods, {required bool showId, String suffix = ''}) {
+    if (mods.isEmpty) return;
+    rows.add((text: '${tr(heading)} (${mods.length})', heading: true, raw: true));
+    const cap = 50;
+    for (final m in mods.take(cap)) {
+      final idPart = showId && m.id > 0 ? ' (${m.id})' : '';
+      final tail = suffix.isEmpty ? '' : ' (${tr(suffix)})';
+      rows.add((text: '${m.name}$idPart$tail', heading: false, raw: true));
+    }
+    if (mods.length > cap) {
+      rows.add((text: '... +${mods.length - cap}', heading: false, raw: true));
+    }
+  }
+
+  addGroup('Missing Creator DLCs', plan.missingDlcs, showId: false);
+  addGroup('Missing Workshop mods', plan.missingWorkshop, showId: true);
+  addGroup('Downloading', plan.downloadingWorkshop, showId: true);
+  addGroup('Outdated / updating', plan.outdatedWorkshop, showId: true);
+  addGroup('Unverified Workshop mods', plan.unknownWorkshop, showId: true);
+  addGroup('Local / non-Workshop mods', plan.localMods, showId: false, suffix: 'not on Steam Workshop');
+
+  final workshopIds = plan.workshopIdsToOpen;
+  final serverLabel = row.title.trim().isEmpty
+      ? row.at
+      : '${dialogName(row.title).replaceAll(RegExp(r'\s+'), ' ').trim()} (${row.at})';
+
+  var workshopOffset = 0;
+  var openingWorkshop = false;
+  var disposed = false;
+  final openedNotifier = ValueNotifier<String>('');
+
+  return showJoinDialog<Arma3JoinDecision>(
+    context,
+    name: title,
+    width: 560,
+    dismiss: const Arma3JoinDecision.cancel(),
+    body: (ctx, done) {
+      final c = RehlswTheme.of(ctx);
+      final m = RehlswTheme.metricsOf(ctx);
+      final t = RehlswTheme.textOf(ctx);
+      final old = oldLook(ctx);
+
+      Widget notices() => ValueListenableBuilder<String>(
+        valueListenable: openedNotifier,
+        builder: (ctx, fb, _) {
+          final lines = <Widget>[];
+          void addNotice(String text, {Key? key, bool raw = false}) {
+            if (old != null) {
+              lines.add(Padding(
+                padding: const EdgeInsets.only(top: 4),
+                child: OldLines(text, key: key, look: old, size: 11, color: OldInk.of(ctx, old).dim, raw: raw),
+              ));
+            } else {
+              lines.add(Padding(
+                padding: EdgeInsets.only(top: m.px(4)),
+                child: PText(text, key: key, style: t.secondary.copyWith(color: c.textMuted), raw: raw),
+              ));
+            }
+          }
+
+          if (plan.modsCut && (hasModItems || plan.transportTooLong)) {
+            addNotice('Mod list truncated by server (too long for one query packet).');
+          }
+          if (plan.transportTooLong && (hasModItems || plan.modsCut)) {
+            addNotice('Too many mods for a Steam URL. Open the launcher instead.');
+          }
+          for (var i = 0; i < plan.advisories.length; i++) {
+            addNotice(plan.advisories[i], key: ValueKey<String>('arma-mods:advisory-$i'));
+          }
+          if (nonStandardQport) {
+            addNotice(
+              'Non-standard query port (${row.qport}): Launcher will open without auto-connect and copy the address.',
+              key: const ValueKey<String>('arma-mods:qport-note'),
+            );
+          }
+          if (fb.isNotEmpty) {
+            addNotice(fb, key: const ValueKey<String>('arma-mods:workshop-note'));
+          } else if (workshopIds.length > maxWorkshopPagesPerClick && openUrl != null) {
+            addNotice(
+              'Opens up to $maxWorkshopPagesPerClick of ${workshopIds.length} Workshop pages per click.',
+              key: const ValueKey<String>('arma-mods:workshop-note'),
+            );
+          }
+          if (lines.isEmpty) return const SizedBox.shrink();
+          return Column(crossAxisAlignment: CrossAxisAlignment.stretch, mainAxisSize: MainAxisSize.min, children: lines);
+        },
+      );
+
+      Widget modList() {
+        if (rows.isEmpty) return const SizedBox.shrink();
+        if (old != null) {
+          final s = OldInk.of(ctx, old);
+          final h = math.min(200.0, math.max(60.0, rows.length * 16.0 + 8.0));
+          return Padding(
+            padding: const EdgeInsets.only(top: 8),
+            child: SizedBox(
+              height: h,
+              child: OldPanel(
+                key: const ValueKey<String>('arma-mods:list'),
+                look: old,
+                contentHeight: (_) => rows.length * 16.0 + 6.0,
+                builder: (context, pw) => PxCanvas(
+                  sig: (pw, rows.length, old, s, Lang.changes.value),
+                  paint: (canvas, size) {
+                    for (var i = 0; i < rows.length; i++) {
+                      final r = rows[i];
+                      final y = 14.0 + i * 16.0;
+                      final x = r.heading ? 6.0 : 16.0;
+                      final col = r.heading ? s.gold : s.base;
+                      oldDraw(canvas, old, PxPaint.fit(old, r.text, math.max(20.0, pw - x - 6), size: 11, raw: true), col, x, y, size: 11, raw: true);
+                    }
+                  },
+                ),
+              ),
+            ),
+          );
+        }
+        final classic = c.kit != null;
+        return Padding(
+          padding: EdgeInsets.only(top: m.px(8)),
+          child: ConstrainedBox(
+            constraints: BoxConstraints(maxHeight: m.px(210)),
+            child: ListWell(
+              key: const ValueKey<String>('arma-mods:list'),
+              padding: EdgeInsets.zero,
+              decoration: BoxDecoration(
+                color: c.list,
+                borderRadius: BorderRadius.circular(m.px(4)),
+                border: classic ? null : Border.all(color: c.separator),
+              ),
+              child: ScrollLane(
+                builder: (context, ctl) => ListView.builder(
+                  controller: ctl,
+                  shrinkWrap: true,
+                  padding: EdgeInsets.symmetric(horizontal: m.px(8), vertical: m.px(6)),
+                  itemCount: rows.length,
+                  itemBuilder: (ctx, i) {
+                    final r = rows[i];
+                    return Padding(
+                      padding: EdgeInsets.only(
+                        top: r.heading && i > 0 ? m.px(6) : m.px(1),
+                        left: r.heading ? 0 : m.px(10),
+                        bottom: m.px(1),
+                      ),
+                      child: Label(
+                        r.text,
+                        style: r.heading ? t.bodyBold : t.secondary,
+                        color: r.heading ? c.text : c.textSecondary,
+                        ellipsis: true,
+                        raw: r.raw,
+                      ),
+                    );
+                  },
+                ),
+              ),
+            ),
+          ),
+        );
+      }
+
+      return _EscFocus(
+        onEscape: () => done(const Arma3JoinDecision.cancel()),
+        child: _Head(
+          title: title,
+          sub: sub,
+          icon: null,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              if (old != null) ...<Widget>[
+                const SizedBox(height: 4),
+                OldLines(serverLabel, look: old, size: 11, color: OldInk.of(ctx, old).dim, maxLines: 1, raw: true),
+              ] else ...<Widget>[
+                SizedBox(height: m.px(4)),
+                Label(serverLabel, style: t.secondary, color: c.textMuted, ellipsis: true, raw: true),
+              ],
+              modList(),
+              notices(),
+            ],
+          ),
+        ),
+      );
+    },
+    footerLeft: workshopIds.isEmpty || openUrl == null
+        ? null
+        : (ctx, done) => _button('Open Workshop pages', () async {
+              if (openingWorkshop || disposed) return;
+              openingWorkshop = true;
+              try {
+                final start = workshopOffset >= workshopIds.length ? 0 : workshopOffset;
+                final batch = workshopIds.skip(start).take(maxWorkshopPagesPerClick).toList();
+                var okCount = 0;
+                for (final id in batch) {
+                  final ok = await openUrl('steam://url/CommunityFilePage/$id');
+                  if (disposed) return;
+                  if (ok) okCount++;
+                }
+                if (okCount == 0) {
+                  openedNotifier.value = 'Could not open Steam Workshop pages. Is Steam installed?';
+                  return;
+                }
+                workshopOffset = start + okCount;
+                final first = start + 1;
+                final last = start + okCount;
+                if (okCount < batch.length) {
+                  openedNotifier.value = 'Opened $okCount of ${batch.length} Workshop pages in Steam. Some could not be opened.';
+                } else if (workshopIds.length > maxWorkshopPagesPerClick) {
+                  openedNotifier.value = workshopOffset < workshopIds.length
+                      ? 'Opened Workshop pages $first-$last of ${workshopIds.length} in Steam. Click again for more, or press Retry.'
+                      : 'Opened Workshop pages $first-$last of ${workshopIds.length} in Steam. Press Retry when ready.';
+                } else {
+                  openedNotifier.value = okCount == 1
+                      ? 'Opened 1 Workshop page in Steam. Press Retry when ready.'
+                      : 'Opened $okCount Workshop pages in Steam. Press Retry when ready.';
+                }
+              } finally {
+                openingWorkshop = false;
+              }
+            }),
+    footer: (ctx, done) {
+      final joinAnywayAction = plan.joinAnywayTooLong
+          ? null
+          : () => done(Arma3JoinDecision.direct(plan.joinAnywayModArg));
+      return windows
+          ? <Widget>[
+              _button('Cancel', () => done(const Arma3JoinDecision.cancel())),
+              _button('Join anyway', joinAnywayAction),
+              _button('Retry', () => done(const Arma3JoinDecision.retry())),
+              _button(launcherLabel, () => done(const Arma3JoinDecision.launcher()), primary: true),
+            ]
+          : <Widget>[
+              _button('Cancel', () => done(const Arma3JoinDecision.cancel())),
+              _button(launcherLabel, () => done(const Arma3JoinDecision.launcher())),
+              _button('Join anyway', joinAnywayAction),
+              _button('Retry', () => done(const Arma3JoinDecision.retry()), primary: true),
+            ];
+    },
+  ).whenComplete(() {
+    disposed = true;
+    openedNotifier.dispose();
+  });
 }
 
 /// Icon, title and question of a dialog, then its own content.

@@ -140,7 +140,7 @@ void main() {
     await t.pumpAndSettle();
     expectTexts(t, const {
       1192: 'When joining a server:',
-      1189: 'Ask each time',
+      1189: 'Automatic',
     }, 'Options - Arma 3');
   });
 

@@ -1233,6 +1233,291 @@ void main() {
       expect(limited, isNull);
       expect(seenStatus, 429);
     });
+
+    test('parseWardogsDetail stores raw Sky in record.raw[wardogs_sky] without leaking internal keys into rules', () {
+      final detail = parseWardogsDetail(
+        jsonEncode({
+          'data': {
+            'id': 'inst-sky',
+            'serverId': 'srv-sky',
+            'name': 'Sky Test',
+            'type': 'community',
+            'region': 'eu-central',
+            'players': 20,
+            'maxPlayers': 100,
+            'map': {'base': 'Bakurani', 'variant': 'Bakurani'},
+            'attributes': {'Sky': 'str:NightClear'},
+          },
+        }),
+        'WARDOGS',
+      );
+      expect(detail, isNotNull);
+      expect(detail!.record.map, 'Bakurani (Clear, night)');
+      expect(detail.record.raw?['wardogs_sky'], 'NightClear');
+      expect(detail.rules.containsKey('wardogs_sky'), isFalse);
+      expect(detail.rules['Weather'], 'Clear, night');
+    });
+
+    test('WARDOGS ListEntry and HistoryItem JSON round-trip, invite deduplication, and strict URL validation', () {
+      const inv1 = 'https://wardogserverlist.com/join?key=id%7Caaaa-1111';
+      const inv2 = 'https://wardogserverlist.com/join?key=inst%7Cbbbb-2222';
+
+      // Normal host:port entry omits Invite/JoinCode keys for backward compatibility.
+      final normal = ListEntry(game: 'Quake 3 Arena', host: '198.51.100.1', port: 27960, title: 'Q3');
+      final normalJson = normal.toJson();
+      expect(normalJson.containsKey('Invite'), isFalse);
+      expect(normalJson.containsKey('JoinCode'), isFalse);
+
+      // Multiple WARDOGS favorites stay distinct and do not collapse into :0.
+      final lists = NamedLists();
+      final added = lists.add('Favorites', [
+        normal,
+        ListEntry(game: 'WARDOGS', host: '', port: 0, title: 'WD One', invite: inv1, joinCode: 'aaaa-1111'),
+        ListEntry(game: 'WARDOGS', host: '', port: 0, title: 'WD Two', invite: inv2, joinCode: '771643'),
+        // Duplicate of inv1 (different case) must be ignored.
+        ListEntry(game: 'WARDOGS', host: '', port: 0, title: 'WD One Dup', invite: inv1.toUpperCase(), joinCode: 'aaaa-1111'),
+      ]);
+      expect(added, 3);
+      expect(lists.entries('Favorites').length, 3);
+
+      // JSON round-trip preserves invite and joinCode.
+      final rawJson = netJson(lists.toJson());
+      final reloaded = NamedLists.fromText(rawJson);
+      final entries = reloaded.entries('Favorites');
+      expect(entries.length, 3);
+      expect(entries[1].invite, inv1);
+      expect(entries[1].joinCode, 'aaaa-1111');
+      expect(entries[2].invite, inv2);
+      expect(entries[2].joinCode, '771643');
+
+      // Removal by serverId(..., invite: ...) removes only the targeted WARDOGS server.
+      final removed = reloaded.remove('Favorites', [serverId('', 0, invite: inv1)]);
+      expect(removed, 1);
+      expect(reloaded.entries('Favorites').map((e) => e.title).toList(), ['Q3', 'WD Two']);
+
+      // Invalid/untrusted invite URLs and bare :0 entries are strictly rejected.
+      final malicious = jsonEncode({
+        'schemaVersion': 1,
+        'Current': 'Favorites',
+        'Lists': {
+          'Favorites': [
+            {'Key': '', 'Game': 'WARDOGS', 'Host': '', 'Port': 0, 'QPort': 0, 'Title': 'Bare Zero'},
+            {
+              'Key': '',
+              'Game': 'WARDOGS',
+              'Host': '',
+              'Port': 0,
+              'QPort': 0,
+              'Title': 'Evil URL',
+              'Invite': 'https://evil.example/join?key=id%7C123',
+            },
+            {
+              'Key': '',
+              'Game': 'WARDOGS',
+              'Host': '198.51.100.2',
+              'Port': 27960,
+              'QPort': 0,
+              'Title': 'Smuggled Invite',
+              'Invite': 'javascript:alert(1)',
+            },
+            {
+              'Key': '',
+              'Game': 'WARDOGS',
+              'Host': '',
+              'Port': 0,
+              'QPort': 0,
+              'Title': 'Valid WD',
+              'Invite': inv1,
+              'JoinCode': 'aaaa-1111',
+            },
+          ],
+        },
+      });
+      final safe = NamedLists.fromText(malicious);
+      expect(safe.entries('Favorites').length, 1);
+      expect(safe.entries('Favorites').single.invite, inv1);
+
+      // History supports WARDOGS invite entries with deduplication, round-trip, and strict validation.
+      final hist = History(now: () => DateTime.utc(2026, 12, 29, 12, 0));
+      hist.record('WARDOGS', '', 0, 0, 'WD One', invite: inv1, joinCode: 'aaaa-1111');
+      hist.record('WARDOGS', '', 0, 0, 'WD Two', invite: inv2, joinCode: '771643');
+      hist.record('WARDOGS', '', 0, 0, 'WD One', invite: inv1, joinCode: 'aaaa-1111');
+      hist.record('WARDOGS', '', 0, 0, 'Bad', invite: 'https://evil.example/join?key=id%7C1');
+      expect(hist.all.length, 2);
+      expect(hist.all.first.invite, inv1);
+      expect(hist.all.first.count, 2);
+      final histReloaded = History.fromText(netJson(hist.toJson()));
+      expect(histReloaded.all.length, 2);
+      expect(histReloaded.all.map((h) => h.invite).toList(), [inv1, inv2]);
+      expect(histReloaded.remove('', 0, invite: inv1), isTrue);
+      expect(histReloaded.all.length, 1);
+      expect(histReloaded.all.single.invite, inv2);
+    });
+
+    test('evictWardogsDetailCache clears core cache and coalesced waiters all receive 429 status and Retry-After', () async {
+      final clock = FakeClock();
+      final net = _AsyncWardogsNet(clock);
+      final env = QueryEnv(catalog: cat, net: net, clock: clock);
+      clearWardogsDetailCache(env, clearIdMap: true);
+
+      var hits = 0;
+      net.asyncHandler = (url) async {
+        hits++;
+        return HttpAnswer(
+          200,
+          Uint8List.fromList(utf8.encode(jsonEncode({
+            'data': {
+              'id': 'inst-evict',
+              'serverId': 'srv-evict-1',
+              'name': 'Evict Test',
+              'type': 'community',
+              'region': 'eu-central',
+              'players': 20 + hits,
+              'maxPlayers': 100,
+              'map': {'base': hits == 1 ? 'Bakurani' : 'Ozeti', 'variant': hits == 1 ? 'Bakurani' : 'Ozeti'},
+              'attributes': {'Sky': 'str:DayClear'},
+            },
+          }))),
+        );
+      };
+
+      const url = 'https://wardogserverlist.com/join?key=id%7Csrv-evict-1';
+      final first = await wardogsServerDetail(env, url);
+      expect(first?.map, 'Bakurani (Clear, midday)');
+      expect(hits, 1);
+
+      // Evicting one key forces a fresh fetch even with forceRefresh: false (no stale rollback).
+      evictWardogsDetailCache(env, url);
+      final second = await wardogsServerDetail(env, url);
+      expect(second?.map, 'Ozeti (Clear, midday)');
+      expect(hits, 2);
+
+      // Coalesced waiters all receive HTTP 429 and Retry-After seconds.
+      final gate = Completer<HttpAnswer?>();
+      net.asyncHandler = (_) => gate.future;
+      final statuses = <int>[];
+      final retries = <int>[];
+      final f1 = wardogsServerDetail(
+        env,
+        'https://wardogserverlist.com/join?key=id%7Csrv-rl-1',
+        onStatus: statuses.add,
+        onRetryAfter: retries.add,
+      );
+      final f2 = wardogsServerDetail(
+        env,
+        'https://wardogserverlist.com/join?key=id%7Csrv-rl-1',
+        onStatus: statuses.add,
+        onRetryAfter: retries.add,
+      );
+      gate.complete(HttpAnswer(429, Uint8List(0), headers: const {'retry-after': '95'}));
+      final res = await Future.wait([f1, f2]);
+      expect(res, [null, null]);
+      expect(statuses, [429, 429]);
+      expect(retries, [95, 95]);
+    });
+
+    test('SS14 and OpenTTD invites persist in lists/history, txt/csv WARDOGS export round-trips, JoinFlow records joinCode, and spoofed JoinCodes are sanitized', () async {
+      const wdComm = 'https://wardogserverlist.com/join?key=id%7C7faa22df-98b9-41b0-a6af-f712644386a5';
+      const wdOff = 'https://wardogserverlist.com/join?key=inst%7C03c85cd1-70d6-4fa2-b1f6-fe393048a3f0';
+      const ss14 = 'ss14://5.196.40.85:1212';
+      const ottd = '+ABC123';
+
+      // SS14 and OpenTTD invite entries persist across JSON round-trip; loopback SS14 is rejected.
+      final lists = NamedLists();
+      lists.add('Favorites', [
+        ListEntry(game: 'WARDOGS', host: '', port: 0, title: 'WD Comm', invite: wdComm, joinCode: '7faa22df-98b9-41b0-a6af-f712644386a5'),
+        ListEntry(game: 'WARDOGS', host: '', port: 0, title: 'WD Off', invite: wdOff, joinCode: '771643'),
+        ListEntry(game: 'Space Station 14', host: '', port: 0, title: 'SS14 Hub', invite: ss14),
+        ListEntry(game: 'OpenTTD', host: '', port: 0, title: 'Trains', invite: ottd),
+      ]);
+      final reloaded = NamedLists.fromText(netJson(lists.toJson()));
+      expect(reloaded.entries('Favorites').map((e) => e.invite).toList(), [wdComm, wdOff, ss14, ottd]);
+
+      // Export to .txt and .csv writes canonical invites and re-imports cleanly without :27015 corruption.
+      for (final ext in const ['.txt', '.csv']) {
+        final (exported, skipped) = exportList('Favorites', reloaded.entries('Favorites'), ext, cat);
+        expect(skipped, 0);
+        expect(exported, contains(wdComm));
+        expect(exported, contains(wdOff));
+        expect(exported, contains(ss14));
+        final imported = importList('fav$ext', Uint8List.fromList(utf8.encode(exported)), cat);
+        expect(imported.error, isNull);
+        expect(imported.skipped, 0, reason: 'ext=$ext');
+        expect(imported.items.length, 4, reason: 'ext=$ext');
+        expect(imported.items.every((e) => e.host.isEmpty && e.port == 0), isTrue, reason: 'no :27015 corruption for $ext');
+        expect(imported.items.map((e) => e.invite).toList(), [wdComm, wdOff, ss14, ottd]);
+        expect(imported.items[0].joinCode, '7faa22df-98b9-41b0-a6af-f712644386a5');
+      }
+
+      // Spoofed JoinCode on community id%7C invite is overwritten with real ID; duplicate invites are deduped on load.
+      final craftedLists = NamedLists.fromText(jsonEncode({
+        'schemaVersion': 1,
+        'Current': 'Favorites',
+        'Lists': {
+          'Favorites': [
+            {'Key': '', 'Game': 'WARDOGS', 'Host': '', 'Port': 0, 'QPort': 0, 'Title': 'First', 'Invite': wdComm, 'JoinCode': 'SPOOFED-999'},
+            {'Key': '', 'Game': 'WARDOGS', 'Host': '', 'Port': 0, 'QPort': 0, 'Title': 'Dup', 'Invite': wdComm, 'JoinCode': 'OTHER'},
+            {'Key': '', 'Game': 'Space Station 14', 'Host': '', 'Port': 0, 'QPort': 0, 'Title': 'SS14 Loopback', 'Invite': 'ss14://127.0.0.1:1212'},
+          ],
+        },
+      }));
+      expect(craftedLists.entries('Favorites').length, 1);
+      expect(craftedLists.entries('Favorites').single.joinCode, '7faa22df-98b9-41b0-a6af-f712644386a5');
+
+      // History.fromText deduplicates invite entries and enforces real community JoinCode.
+      final craftedHist = History.fromText(jsonEncode({
+        'schemaVersion': 1,
+        'entries': [
+          {'Game': 'WARDOGS', 'Host': '', 'Port': 0, 'QPort': 0, 'Title': 'Older', 'Last': '2026-12-28T10:00:00Z', 'Count': 1, 'Invite': wdComm, 'JoinCode': 'SPOOFED'},
+          {'Game': 'WARDOGS', 'Host': '', 'Port': 0, 'QPort': 0, 'Title': 'Newer', 'Last': '2026-12-29T10:00:00Z', 'Count': 2, 'Invite': wdComm, 'JoinCode': 'SPOOFED2'},
+        ],
+      }));
+      expect(craftedHist.all.length, 1);
+      expect(craftedHist.all.single.title, 'Newer');
+      expect(craftedHist.all.single.joinCode, '7faa22df-98b9-41b0-a6af-f712644386a5');
+
+      // Canonical invite key consistency across casing variations.
+      expect(
+        canonicalInviteKey('https://wardogserverlist.com/join?key=id%7CAbCd-1234'),
+        'https://wardogserverlist.com/join?key=id%7Cabcd-1234',
+      );
+      expect(
+        serverId('', 0, invite: 'https://wardogserverlist.com/join?key=id%7CAbCd-1234'),
+        serverId('', 0, invite: 'https://wardogserverlist.com/join?key=id%7Cabcd-1234'),
+      );
+      expect(
+        canonicalInviteKey('SS14://Game1.Station14.RU:1212/Srv/'),
+        'ss14://game1.station14.ru:1212/Srv',
+      );
+
+      // JoinFlow._invite records joinCode into History on WARDOGS launch.
+      final hist = History(now: () => DateTime.utc(2026, 12, 29, 15, 0));
+      final flow = JoinFlow(
+        catalog: cat,
+        clock: FakeClock(),
+        ui: _FailUi(),
+        launcher: _SpyLauncher(),
+        passwords: SavedPasswords(_MemStore()),
+        settings: {},
+        history: hist,
+        log: JoinLog(),
+      );
+      final out = await flow.connect(
+        const JoinRow(
+          host: '',
+          port: 0,
+          game: 'WARDOGS',
+          title: 'Official JoinCode',
+          online: true,
+          invite: wdOff,
+          joinCode: '771643',
+        ),
+      );
+      expect(out.kind, 'url');
+      expect(hist.all.length, 1);
+      expect(hist.all.single.invite, wdOff);
+      expect(hist.all.single.joinCode, '771643');
+    });
   });
 }
 

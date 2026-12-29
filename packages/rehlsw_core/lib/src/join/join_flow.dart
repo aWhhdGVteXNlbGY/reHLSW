@@ -5,6 +5,7 @@ library;
 import '../catalog/catalog.dart';
 import '../catalog/game_def.dart';
 import '../library/library_fs.dart' show pdir;
+import '../query/arma3.dart' show Arma3JoinAction, Arma3JoinDecision;
 import '../query/rehldswon.dart';
 import '../query/transport.dart';
 import '../servers/server_lists.dart';
@@ -72,12 +73,37 @@ class JoinLog {
   final List<String> _forms = [];
   bool warned = false;
 
+  static final RegExp _urlQueryStrip = RegExp(r'[&?#\s\x00-\x1F\x7F-\x9F]');
+
   void hide(String? secret) {
     if (secret == null || secret.isEmpty) return;
     final e = escapeDataString(secret);
-    // also the form the join arguments carry (a ; is taken out of a password, J3)
+    // also the forms join arguments carry (; stripped for CLI, plus URL-query delimiters stripped for Unreal/KF2)
     final bare = secret.replaceAll(';', '');
-    for (final f in {secret, e, e.replaceAll('%20', '+'), escapeDataString(e), bare, escapeDataString(bare)}) {
+    final urlBare = bare.replaceAll(_urlQueryStrip, '');
+    final eBare = escapeDataString(bare);
+    final eUrlBare = escapeDataString(urlBare);
+    final eTilde = e.replaceAll('~', '%7E');
+    final eBareTilde = eBare.replaceAll('~', '%7E');
+    final eUrlBareTilde = eUrlBare.replaceAll('~', '%7E');
+    for (final f in {
+      secret,
+      secret.replaceAll('~', '%7E'),
+      e,
+      eTilde,
+      e.replaceAll('%20', '+'),
+      eTilde.replaceAll('%20', '+'),
+      escapeDataString(e),
+      escapeDataString(eTilde),
+      bare,
+      bare.replaceAll('~', '%7E'),
+      eBare,
+      eBareTilde,
+      urlBare,
+      urlBare.replaceAll('~', '%7E'),
+      eUrlBare,
+      eUrlBareTilde,
+    }) {
       if (f.isEmpty || _forms.contains(f)) continue;
       if (_forms.length >= maxSecrets) {
         warned = true;
@@ -121,12 +147,13 @@ class JoinRow {
       this.bots = 0,
       this.botsByServer = false,
       this.invite = '',
+      this.joinCode = '',
       this.folder = '',
       this.proto = 0,
       this.version = '',
       this.entryId = '',
       this.rehldsWon});
-  final String host, game, title, invite, folder, version;
+  final String host, game, title, invite, joinCode, folder, version;
   final int port, qport, players, max, proto, bots;
   final int? humans;
   final bool online, locked, botsByServer;
@@ -164,6 +191,7 @@ class JoinRow {
       bots: bots,
       botsByServer: botsByServer,
       invite: invite,
+      joinCode: joinCode,
       folder: folder,
       proto: proto,
       version: version,
@@ -215,7 +243,7 @@ class JoinOutcome {
   final String kind;
   final String detail;
 
-  /// The program file of the entry a Steam join started, '' when none is known (followed by its name, 07 J12c).
+  /// The program file of the entry a join started, '' when none is known.
   final String exe;
   @override
   String toString() => detail.isEmpty ? kind : '$kind: $detail';
@@ -246,11 +274,14 @@ class JoinFlow {
     this.quick,
     this.resolve,
     this.steamInstalled,
+    this.hasSteamClient,
     this.armaMods,
+    this.armaJoin,
     this.exeVersion,
     this.findSteamHlExe,
     this.findSteamExe,
     this.runningProcesses,
+    this.isSteamAppRunning,
     this.vrisingPersistenceVersion,
     this.dirExists,
     this.windows = true,
@@ -274,8 +305,14 @@ class JoinFlow {
   /// Is this Steam app installed in Steam? null = no Steam library known.
   final bool Function(int app)? steamInstalled;
 
+  /// True when a local Steam client installation is present on this computer.
+  final bool Function()? hasSteamClient;
+
   /// The `-mod=` argument of an Arma 3 server's installed mods ("" = none, null = Cancel, J7b).
   final Future<String?> Function(JoinRow r)? armaMods;
+
+  /// Structured Smart Join mod check for Arma 3 and DayZ (returns direct, launcher, retry, or cancel).
+  final Future<Arma3JoinDecision> Function(JoinRow r, {required bool isDayz})? armaJoin;
   final String Function(String exe)? exeVersion;
   final String Function()? findSteamHlExe;
 
@@ -284,6 +321,10 @@ class JoinFlow {
 
   /// Optional callback returning currently running process names (safe no-op when null, e.g. on Web Lite).
   final Set<String> Function()? runningProcesses;
+
+  /// Optional exact per-AppID running check for Steam games (e.g. Windows Steam registry or Linux `/proc` inspection).
+  /// Returns null when exact detection is unavailable.
+  final bool? Function(int steamApp, JoinEntry e, GameDef? d)? isSteamAppRunning;
 
   /// Reads V Rising PersistenceVersion (default 4) for an optional local install dir.
   final int Function(String? entryDir)? vrisingPersistenceVersion;
@@ -297,6 +338,9 @@ class JoinFlow {
   }
 
   final Set<String> _asking = {};
+
+  /// True while a pre-join quick query is currently in flight for [at].
+  bool isAsking(String at) => _asking.contains(at);
 
   /// The answers of a join that stopped for a program file (J14a): address and password, used once by the join with [connect]'s pick.
   (String, String)? _answered;
@@ -340,7 +384,17 @@ class JoinFlow {
   /// of a program file chosen for this join (J14a): it starts, whatever its version, and what was answered stays.
   /// [chosen] = the id of an entry picked from a list (Connect using other client): it starts when it speaks the
   /// server's protocol, else the version question (J13f).
-  Future<JoinOutcome> connect(JoinRow r, {String? password, bool force = false, bool asked = false, String pick = '', String chosen = ''}) async {
+  Future<JoinOutcome> connect(
+    JoinRow r, {
+    String? password,
+    bool force = false,
+    bool asked = false,
+    String pick = '',
+    String chosen = '',
+    bool Function()? isStale,
+  }) async {
+    bool stale() => isStale?.call() == true;
+    if (stale()) return const JoinOutcome('cancel');
     final kept = _answered;
     _answered = null;
     if (pick.isNotEmpty && password == null && kept != null && kept.$1 == r.at) {
@@ -348,7 +402,7 @@ class JoinFlow {
       force = asked = true;
     }
     if (!r.online) return const JoinOutcome('nothing');
-    if (r.invite.isNotEmpty) return _invite(r);
+    if (r.invite.isNotEmpty) return _invite(r, isStale: isStale);
     if (!safeJoinAddress(r.host, r.port)) {
       log.log('Join refused: not a plain address');
       return const JoinOutcome('refused');
@@ -362,17 +416,19 @@ class JoinFlow {
       } finally {
         _asking.remove(r.at);
       }
+      if (stale()) return const JoinOutcome('cancel');
       if (a != null) r = r.withLive(a.players, a.max, a.password, humans: a.humans, bots: a.bots, botsByServer: a.botsByServer);
       log.log('Join: asked ${r.at} first -> ${a == null ? 'no answer, list values kept' : r.playersText + (r.locked ? ', password' : '')}');
-      return connect(r, asked: true, pick: pick, chosen: chosen);
+      return connect(r, asked: true, pick: pick, chosen: chosen, isStale: isStale);
     }
     if (password != null) password = cleanTypedPassword(password);
     log.hide(password);
     if (!force && r.full) {
       final b = await ui.ask(fullTitle, fullText(r), const ['Auto-retry', 'Join anyway', 'Cancel']);
+      if (stale()) return const JoinOutcome('cancel');
       if (b == 'Auto-retry') return const JoinOutcome('autoRetry');
       if (b != 'Join anyway') return const JoinOutcome('cancel');
-      return connect(r, password: password, force: true, asked: true, pick: pick, chosen: chosen);
+      return connect(r, password: password, force: true, asked: true, pick: pick, chosen: chosen, isStale: isStale);
     }
     final def = _def(r.game.isNotEmpty ? r.game : r.title);
     Future<String?> resolvePassword() async {
@@ -385,7 +441,7 @@ class JoinFlow {
       }
       final again = passwords.asksAgain(r.host, r.port);
       final reply = await ui.password(r, saveTicked: again);
-      if (reply == null) return null;
+      if (reply == null || stale()) return null;
       final pw = cleanTypedPassword(reply.password);
       log.hide(pw);
       passwords.answered(r.host, r.port, pw, reply.save);
@@ -394,20 +450,45 @@ class JoinFlow {
 
     var armaArg = '';
     var launcherDirect = false;
-    if (isLauncherGame(def)) {
+    if (def != null && (def.key == 'arma3' || def.key == 'dayz')) {
+      final isDayz = def.key == 'dayz';
+      final mode = settings['join.mode.${def.key}'] ?? '';
+      if (mode == 'launcher') {
+        return _arma3Launcher(r, def, isStale: isStale);
+      }
+      launcherDirect = true;
+      if (armaJoin != null) {
+        while (true) {
+          if (stale()) return const JoinOutcome('cancel');
+          final decision = await armaJoin!(r, isDayz: isDayz);
+          if (stale()) return const JoinOutcome('cancel');
+          switch (decision.action) {
+            case Arma3JoinAction.retry:
+              continue;
+            case Arma3JoinAction.launcher:
+              return _arma3Launcher(r, def, isStale: isStale);
+            case Arma3JoinAction.cancel:
+              return const JoinOutcome('cancel');
+            case Arma3JoinAction.direct:
+              armaArg = decision.modArg;
+          }
+          break;
+        }
+      } else if (armaMods != null) {
+        final a = await armaMods!(r);
+        if (a == null || stale()) return const JoinOutcome('cancel');
+        armaArg = a;
+      }
+    } else if (isLauncherGame(def)) {
       var mode = isLauncherOnlyGame(def) ? 'launcher' : (settings['join.mode.${def!.key}'] ?? '');
       if (mode != 'direct' && mode != 'launcher') {
         final b = await ui.ask('How to start ${def!.name}?', 'Start ${def.name} directly or open its launcher?', const ['Directly', 'Launcher', 'Cancel']);
-        if (b == 'Cancel') return const JoinOutcome('cancel');
+        if (b == 'Cancel' || stale()) return const JoinOutcome('cancel');
         mode = b == 'Launcher' ? 'launcher' : 'direct';
       }
       if (mode == 'launcher') {
-        if (def!.key == 'arma3' || def.key == 'dayz') {
-          final pw = await resolvePassword();
-          if (pw == null) return const JoinOutcome('cancel');
-          return _arma3Launcher(r, def, password: pw);
-        }
-        final url = launcherOnlyUrl(def);
+        final url = launcherOnlyUrl(def!);
+        if (stale()) return const JoinOutcome('cancel');
         final e = await launcher.open(url);
         log.log('Join (launcher only): ${def.key} $url -> ${e ?? 'started'}');
         if (e != null) return JoinOutcome('failed', e);
@@ -418,26 +499,32 @@ class JoinFlow {
       launcherDirect = mode == 'direct';
     }
     final resolvedPw = await resolvePassword();
-    if (resolvedPw == null) return const JoinOutcome('cancel');
+    if (resolvedPw == null || stale()) return const JoinOutcome('cancel');
     password = resolvedPw;
-    if (launcherDirect && (def!.key == 'arma3' || def.key == 'dayz')) {
-      final a = await (armaMods?.call(r) ?? Future<String?>.value(''));
-      if (a == null) return const JoinOutcome('cancel');
-      armaArg = a;
-    }
     // J16: History and Recent hold the servers a start was made for, never a join that ended at a question
-    final out = await _start(r, password, armaArg, pick, chosen, launcherDirect: launcherDirect);
-    final started = const {'started', 'url', 'launcher'}.contains(out.kind) || (out.kind == 'steam' && out.detail != 'store');
+    final out = await _start(r, password, armaArg, pick, chosen, launcherDirect: launcherDirect, isStale: isStale);
+    final started = const {'started', 'url', 'launcher'}.contains(out.kind) ||
+        (out.kind == 'steam' && out.detail != 'store' && out.detail != 'install');
     if (started) history.record(r.game, r.host, r.port, r.qport, r.title);
     return out;
   }
 
   /// The start of a join after its questions: by Steam, by the game's link, by a library entry.
-  Future<JoinOutcome> _start(JoinRow r, String password, String armaArg, String pick, String chosen, {bool launcherDirect = false}) async {
+  Future<JoinOutcome> _start(
+    JoinRow r,
+    String password,
+    String armaArg,
+    String pick,
+    String chosen, {
+    bool launcherDirect = false,
+    bool Function()? isStale,
+  }) async {
+    bool stale() => isStale?.call() == true;
     final game = r.game.isNotEmpty ? r.game : r.title.isNotEmpty ? r.title : 'this game';
     final sport = r.qport > 0 ? r.qport : r.port;
     final gdef = _def(game);
     final ip = await _ipv4(r.host);
+    if (stale()) return const JoinOutcome('cancel');
     var steam = steamUrl(gdef, game, ip, sport, password: password);
     final goldSteam = steam != null || (gdef != null && gdef.onlineSource.startsWith('valve:'));
     final picked = pick.isEmpty ? null : entries.where((e) => e.id == pick).firstOrNull;
@@ -446,7 +533,7 @@ class JoinFlow {
         picked == null &&
         chose == null &&
         (gdef == null || (entriesFor(gdef).isEmpty && _matchingIncompatible(gdef, r).isEmpty))) {
-      return _steamOrExe(r, gdef, game, steam, ip, sport, password, armaArg);
+      return _steamOrExe(r, gdef, game, steam, ip, sport, password, armaArg, isStale: isStale);
     }
     if (goldSteam) steam = null;
     final bdef = catalog.byName(r.game) ?? (goldSteam ? gdef : null);
@@ -460,6 +547,7 @@ class JoinFlow {
         gurl.startsWith('tmtp://') &&
         (picked != null || chose != null || (bdef != null && entriesFor(bdef).any((e) => e.exe.trim().isNotEmpty)));
     if (gurl != null && !preferLocalTmtp) {
+      if (stale()) return const JoinOutcome('cancel');
       final e = await launcher.open(gurl);
       log.log('Join (URL): $gurl -> ${e ?? 'started'}');
       return e == null ? JoinOutcome('url', gurl) : JoinOutcome('failed', e);
@@ -476,6 +564,7 @@ class JoinFlow {
         launcherDirect: launcherDirect,
         resolvedIp: ip,
         forceLocalExe: preferLocalTmtp,
+        isStale: isStale,
       );
     }
     final entry = entries.where((e) => e.id == r.entryId).firstOrNull;
@@ -485,7 +574,7 @@ class JoinFlow {
       await ui.note('Connect', noJoinKnown(game, r.host, r.port));
       return const JoinOutcome('note', 'no join known');
     }
-    return _go(entry, withPassword(catalog.byName(game), targs, cmdSafePassword(password) ? password : '')!, password, r, launcherDirect: launcherDirect);
+    return _go(entry, withPassword(catalog.byName(game), targs, cmdSafePassword(password) ? password : '')!, password, r, launcherDirect: launcherDirect, isStale: isStale);
   }
 
   Future<String?> _ipv4(String host) async {
@@ -494,11 +583,16 @@ class JoinFlow {
     return f == null ? null : await withTimeout<String?>(clock, f(host, steamDnsMs), steamDnsMs);
   }
 
-  Future<JoinOutcome> _invite(JoinRow r) async {
+  Future<JoinOutcome> _invite(JoinRow r, {bool Function()? isStale}) async {
+    if (isStale?.call() == true) return const JoinOutcome('cancel');
     if (validWardogsJoinUrl(r.invite)) {
       final err = await launcher.open(r.invite);
       log.log('Join (invite URL): ${r.invite} -> ${err ?? 'started'}');
-      return err == null ? JoinOutcome('url', r.invite) : JoinOutcome('failed', err);
+      if (err == null) {
+        history.record(r.game, '', 0, 0, r.title, invite: r.invite, joinCode: r.joinCode);
+        return JoinOutcome('url', r.invite);
+      }
+      return JoinOutcome('failed', err);
     }
     if (validSs14JoinUrl(r.invite)) {
       final d = catalog.byName(r.game);
@@ -507,7 +601,7 @@ class JoinFlow {
         final e = withExe.length == 1
             ? withExe[0]
             : (preferredEntry(catalog, withExe, folder: r.folder, proto: r.proto, exeVersion: exeVersion) ?? withExe[0]);
-        return _go(e, <String>[r.invite], '', r, def: d);
+        return _go(e, <String>[r.invite], '', r, def: d, isStale: isStale);
       }
       final err = await launcher.open(r.invite);
       log.log('Join (invite URL): ${r.invite} -> ${err ?? 'started'}');
@@ -524,13 +618,16 @@ class JoinFlow {
     final e = c.length == 1
         ? c[0]
         : preferredEntry(catalog, c, folder: r.folder, proto: r.proto, exeVersion: exeVersion) ?? c[0];
-    return _go(e, args, '', r);
+    return _go(e, args, '', r, isStale: isStale);
   }
 
-  Future<JoinOutcome> _arma3Launcher(JoinRow r, GameDef def, {String password = ''}) async {
+  Future<JoinOutcome> _arma3Launcher(JoinRow r, GameDef def, {bool Function()? isStale}) async {
+    bool stale() => isStale?.call() == true;
     final app = def.steamApp > 0 ? def.steamApp : (def.key == 'dayz' ? 221100 : 107410);
-    final ip = await _ipv4(r.host);
-    final args = arma3LauncherArgs(ip ?? r.host, r.port, password: password);
+    final nonStandardQport = def.key == 'arma3' && isNonStandardArma3QueryPort(r.port, r.qport);
+    final ip = nonStandardQport ? null : await _ipv4(r.host);
+    if (stale()) return const JoinOutcome('cancel');
+    final args = nonStandardQport ? const <String>[] : arma3LauncherArgs(ip ?? r.host, r.port);
     final steamBin = findSteamExe?.call()?.trim() ?? '';
     String? err;
     String detail;
@@ -538,30 +635,79 @@ class JoinFlow {
       final spec = steamAppLaunchSpec(steamBin, app, args);
       err = await launcher.start(spec);
       if (err == 'elevation') err = windows ? await launcher.start(elevated(spec)) : 'Administrator rights are needed.';
-      detail = '${spec.file} ${quoteArgs(spec.args)}'.trim();
-      log.log('Join (launcher): ${def.key} ${spec.file} ${masked(spec.args, password).join(' ')} -> ${err ?? 'started'}');
+      detail = log.redact('${spec.file} ${quoteArgs(spec.args)}'.trim());
+      log.log('Join (launcher): ${def.key} $detail -> ${err ?? 'started'}');
     } else {
-      final url = steamRunUrl(app, args) ?? launcherOnlyUrl(def);
+      final url = args.isEmpty ? launcherOnlyUrl(def) : (steamRunUrl(app, args) ?? launcherOnlyUrl(def));
       err = await launcher.open(url);
-      detail = url;
-      log.log('Join (launcher): ${def.key} $url -> ${err ?? 'started'}');
+      detail = log.redact(url);
+      log.log('Join (launcher): ${def.key} $detail -> ${err ?? 'started'}');
     }
     if (err != null) return JoinOutcome('failed', err);
     ui.clipboard(r.at);
+    if (nonStandardQport) {
+      notice?.call('Arma 3 Launcher opened without auto-connect (query port ${r.qport}). ${r.at} copied to clipboard.');
+    }
     history.record(r.game, r.host, r.port, r.qport, r.title);
     return JoinOutcome('launcher', detail);
   }
 
-  Future<JoinOutcome> _steamOrExe(JoinRow r, GameDef? gdef, String game, String? steam, String? ip, int sport, String pw, String armaArg) async {
+  Future<JoinOutcome> _steamOrExe(
+    JoinRow r,
+    GameDef? gdef,
+    String game,
+    String? steam,
+    String? ip,
+    int sport,
+    String pw,
+    String armaArg, {
+    bool Function()? isStale,
+  }) async {
+    bool stale() => isStale?.call() == true;
+    if (gdef != null && gdef.steamApp > 0 && !(steamInstalled?.call(gdef.steamApp) ?? false)) {
+      final hasSteam = hasSteamClient?.call() ?? false;
+      if (hasSteam) {
+        final b = await ui.ask(
+          'Not installed',
+          '${gdef.name} is not installed in Steam. Install it via Steam or choose the game executable.',
+          const ['Install in Steam', chooseExecutable, 'Cancel'],
+        );
+        if (stale()) return const JoinOutcome('cancel');
+        if (b == 'Install in Steam') {
+          final e = await launcher.open('steam://install/${gdef.steamApp}');
+          return e == null ? const JoinOutcome('steam', 'install') : JoinOutcome('failed', e);
+        }
+        return b == 'Cancel' ? const JoinOutcome('cancel') : _pickExe(r, pw);
+      }
+      final b = await ui.ask('Not installed', '${gdef.name} is not installed in Steam. Get it in the Steam store or choose the game executable.',
+          const ['Steam Store', chooseExecutable, 'Cancel']);
+      if (stale()) return const JoinOutcome('cancel');
+      if (b == 'Steam Store') {
+        final e = await launcher.open('https://store.steampowered.com/app/${gdef.steamApp}/');
+        return e == null ? const JoinOutcome('steam', 'store') : JoinOutcome('failed', e);
+      }
+      return b == 'Cancel' ? const JoinOutcome('cancel') : _pickExe(r, pw);
+    }
+    final b = await ui.ask('Steam or executable?',
+        'No game executable of ${gdef?.name ?? game} in your games. Start it through Steam or choose the game executable.',
+        const ['Steam', chooseExecutable, 'Cancel']);
+    if (stale()) return const JoinOutcome('cancel');
+    if (b != 'Steam') return b == 'Cancel' ? const JoinOutcome('cancel') : _pickExe(r, pw);
+
     final isVrising = gdef?.key == 'vrising';
     final noConn = gdef != null && steamNoConnect.contains(gdef.key);
     final joinHost = ip ?? r.host;
-    final useRun = !isVrising &&
-        gdef != null &&
-        gdef.steamApp > 0 &&
-        (steamRuns(gdef) || noConn || (pw.isNotEmpty && gdef.passwordMode != 'none'));
     final mod = gdef == null ? '' : (r.folder.isNotEmpty ? r.folder : templates.defaultMod(gdef));
-    final runArgs = useRun
+    final canConnect = gdef != null && isSteamDef(gdef) && !steamRuns(gdef) && !noConn && !isVrising;
+    final warmRunning = canConnect &&
+        gdef.steamApp > 0 &&
+        (isSteamAppRunning?.call(
+              gdef.steamApp,
+              JoinEntry(id: '', title: gdef.name, gameKey: gdef.key, steamAppId: gdef.steamApp, useSteam: true),
+              gdef,
+            ) ??
+            false);
+    final rawRunArgs = (!isVrising && gdef != null && gdef.steamApp > 0)
         ? joinArgsFor(
             templates,
             gdef,
@@ -573,6 +719,16 @@ class JoinFlow {
             qport: r.qport,
           )
         : const <String>[];
+    final runArgs = gdef != null && gdef.steamApp > 0
+        ? stripOwnSteamGameArg(gdef.steamApp, rawRunArgs)
+        : rawRunArgs;
+    final hasExtraRunArgs = runArgs.any((a) => a.toLowerCase() == '-game');
+    final useRun = !isVrising &&
+        gdef != null &&
+        gdef.steamApp > 0 &&
+        (steamRuns(gdef) ||
+            noConn ||
+            (!warmRunning && gdef.passwordMode != 'none' && (pw.isNotEmpty || hasExtraRunArgs)));
     final surl = isVrising
         ? (ip == null
             ? null
@@ -584,33 +740,34 @@ class JoinFlow {
                 persistenceVersion: _vrisingPersistenceVersion(),
                 appId: gdef!.steamApp > 0 ? gdef.steamApp : vrisingSteamAppId,
               ))
-        : (useRun ? steamRunUrl(gdef.steamApp, runArgs) : (steam ?? (noConn ? null : steamUrlByTitle('Half-Life (Steam)', ip, sport, password: pw))));
-    if (gdef != null && gdef.steamApp > 0 && !(steamInstalled?.call(gdef.steamApp) ?? false)) {
-      final b = await ui.ask('Not installed', '${gdef.name} is not installed in Steam. Get it in the Steam store or choose the game executable.',
-          const ['Steam Store', chooseExecutable, 'Cancel']);
-      if (b == 'Steam Store') {
-        final e = await launcher.open('steam://store/${gdef.steamApp}');
-        return e == null ? const JoinOutcome('steam', 'store') : JoinOutcome('failed', e);
-      }
-      return b == 'Cancel' ? const JoinOutcome('cancel') : _pickExe(r, pw);
-    }
-    final b = await ui.ask('Steam or executable?',
-        'No game executable of ${gdef?.name ?? game} in your games. Start it through Steam or choose the game executable.',
-        const ['Steam', chooseExecutable, 'Cancel']);
-    if (b != 'Steam') return b == 'Cancel' ? const JoinOutcome('cancel') : _pickExe(r, pw);
+        : (useRun
+            ? steamRunUrl(gdef.steamApp, runArgs)
+            : (steam ?? (noConn ? null : steamUrlByTitle('Half-Life (Steam)', ip, sport, password: pw))));
     if (useRun) {
       final steamBin = findSteamExe?.call()?.trim() ?? '';
       if (steamBin.isNotEmpty) {
         final spec = steamAppLaunchSpec(steamBin, gdef.steamApp, runArgs);
         var e = await launcher.start(spec);
         if (e == 'elevation') e = windows ? await launcher.start(elevated(spec)) : 'Administrator rights are needed.';
+        final detail = log.redact('${spec.file} ${quoteArgs(spec.args)}'.trim());
         log.log('Join (Steam, asked): ${spec.file} ${masked(spec.args, pw).join(' ')} -> ${e ?? 'started'}');
-        return e == null ? JoinOutcome('steam', '${spec.file} ${quoteArgs(spec.args)}'.trim()) : JoinOutcome('failed', e);
+        return e == null ? JoinOutcome('steam', detail) : JoinOutcome('failed', e);
       }
     }
-    final e = surl == null ? 'Not a valid address.' : await launcher.open(surl);
+    final tooLongMods = useRun && surl == null && runArgs.any((a) => a.toLowerCase().startsWith('-mod='));
+    final e = surl == null
+        ? (tooLongMods ? steamModsTooLongText : 'Not a valid address.')
+        : await launcher.open(surl);
     log.log('Join (Steam, asked): $surl -> ${e ?? 'started'}');
-    return e == null ? JoinOutcome('steam', surl!) : JoinOutcome('failed', e);
+    if (e == null &&
+        warmRunning &&
+        !useRun &&
+        pw.isNotEmpty &&
+        gdef.passwordMode != 'none' &&
+        !plainPasswordRx.hasMatch(pw)) {
+      notice?.call(warmPasswordNotSentText);
+    }
+    return e == null ? JoinOutcome('steam', log.redact(surl!)) : JoinOutcome('failed', e);
   }
 
   Future<JoinOutcome> _library(
@@ -624,8 +781,11 @@ class JoinFlow {
     bool launcherDirect = false,
     String? resolvedIp,
     bool forceLocalExe = false,
+    bool Function()? isStale,
   }) async {
+    bool stale() => isStale?.call() == true;
     Future<JoinOutcome> go(JoinEntry e) async {
+      if (stale()) return const JoinOutcome('cancel');
       var resolved = resolveSteamGoldSrcEntry(e, entries, findSteamHlExe: findSteamHlExe);
       if (forceLocalExe && resolved.exe.trim().isNotEmpty) {
         resolved = resolved.copyWith(useSteam: false, direct: true);
@@ -665,8 +825,9 @@ class JoinFlow {
       if (args.isEmpty && d.key != 'vrising') {
         // no join known for this game: the address to type in, then the game starts (J9)
         await ui.note('Connect', noJoinKnown(d.name, r.host, r.port));
+        if (stale()) return const JoinOutcome('cancel');
       }
-      return _go(resolved, args, pw, r, def: d, launcherDirect: launcherDirect, resolvedIp: resolvedIp);
+      return _go(resolved, args, pw, r, def: d, launcherDirect: launcherDirect, resolvedIp: resolvedIp, isStale: isStale);
     }
 
     var cands = entriesFor(d);
@@ -910,14 +1071,40 @@ class JoinFlow {
   void Function(String text)? notice;
 
   Future<JoinOutcome> _go(JoinEntry e, List<String> args, String pw, JoinRow r,
-      {GameDef? def, bool launcherDirect = false, String? resolvedIp}) async {
+      {GameDef? def, bool launcherDirect = false, String? resolvedIp, bool Function()? isStale}) async {
+    bool stale() => isStale?.call() == true;
+    if (stale()) return const JoinOutcome('cancel');
     // 08 G13c: Join servers with Steam (or never set on a Steam copy) opens the Steam link; Game executable starts the program
     // a launcher game set to Start the game directly starts its program: Steam would open its launcher
     final ld = def ?? _def(r.game.isNotEmpty ? r.game : r.title);
+    final steamRunningCache = <int, bool?>{};
+    Set<String>? cachedRunning;
+    Set<String>? getRunning() => cachedRunning ??= runningProcesses?.call();
+    bool? checkSteamAppRunning(int appId) {
+      if (appId <= 0 || isSteamAppRunning == null) return null;
+      return steamRunningCache.putIfAbsent(appId, () => isSteamAppRunning!(appId, e, ld));
+    }
+
     if (!e.incomplete && isSteamGoldSrcEntry(e)) {
-      final running = runningProcesses?.call();
-      if (running != null && running.isNotEmpty && isGoldSrcExeRunning(e.exe, running)) {
+      final goldApp = steamAppOf(
+        e,
+        ld,
+        folder: r.folder.isNotEmpty ? r.folder : modOfLaunch(e.launchOptions),
+        chosen: true,
+      );
+      var goldWarm = false;
+      if (goldApp > 0) {
+        final exact = checkSteamAppRunning(goldApp);
+        if (exact != null) {
+          goldWarm = exact;
+        } else {
+          final running = getRunning();
+          goldWarm = running != null && running.isNotEmpty && isGoldSrcExeRunning(e.exe, running);
+        }
+      }
+      if (goldWarm) {
         final ip = resolvedIp ?? await _ipv4(r.host);
+        if (stale()) return const JoinOutcome('cancel');
         final sport = r.qport > 0 ? r.qport : r.port;
         final steamDef = (ld != null && isSteamDef(ld) && ld.family == 'goldsrc')
             ? ld
@@ -926,7 +1113,10 @@ class JoinFlow {
         if (warmUrl != null) {
           final err = await launcher.open(warmUrl);
           log.log('Join (Steam, already running): ${e.title} $warmUrl -> ${err ?? 'started'}');
-          return err == null ? JoinOutcome('steam', warmUrl, e.exe) : JoinOutcome('failed', err);
+          if (err == null && pw.isNotEmpty && steamDef?.passwordMode != 'none' && !plainPasswordRx.hasMatch(pw)) {
+            notice?.call(warmPasswordNotSentText);
+          }
+          return err == null ? JoinOutcome('steam', log.redact(warmUrl), e.exe) : JoinOutcome('failed', err);
         }
         if (ip == null) {
           const msg = 'Could not resolve server address for Steam connect.';
@@ -938,10 +1128,40 @@ class JoinFlow {
     final isVrising = ld?.key == 'vrising';
     final direct = ld != null && isLauncherGame(ld) && (launcherDirect || settings['join.mode.${ld.key}'] == 'direct');
     final bySteam = joinsBySteam(e, launcherDirect: direct, def: ld);
+    final canSteamConnect = ld != null && isSteamDef(ld) && !steamRuns(ld) && !steamNoConnect.contains(ld.key);
+    var warmRunning = false;
+    if (!e.incomplete && bySteam && !isVrising && canSteamConnect) {
+      final steamApp = steamAppOf(
+        e,
+        ld,
+        folder: r.folder.isNotEmpty ? r.folder : modOfLaunch(e.launchOptions),
+        chosen: e.useSteam,
+      );
+      if (steamApp > 0) {
+        final exact = checkSteamAppRunning(steamApp);
+        if (exact != null) {
+          warmRunning = exact;
+        } else {
+          final running = getRunning();
+          if (running != null && running.isNotEmpty) {
+            warmRunning = isSteamGoldSrcEntry(e)
+                ? isGoldSrcExeRunning(e.exe, running)
+                : isUniqueSteamExeRunning(e.exe, running);
+          }
+        }
+      }
+    }
     // steam://connect and V Rising connect tokens need IPv4
     final ip = isVrising
         ? (resolvedIp ?? await _ipv4(r.host))
-        : (bySteam && !(def != null && steamRuns(def)) ? (resolvedIp ?? await _ipv4(r.host)) : null);
+        : (bySteam && !(ld != null && steamRuns(ld)) ? (resolvedIp ?? await _ipv4(r.host)) : null);
+    if (stale()) return const JoinOutcome('cancel');
+    if (warmRunning && ip == null) {
+      final sport = r.qport > 0 ? r.qport : r.port;
+      const msg = 'Could not resolve server address for Steam connect.';
+      log.log('Join (Steam, already running): ${e.title} ${r.host}:$sport -> $msg');
+      return const JoinOutcome('failed', msg);
+    }
     final target = JoinTarget(
       args,
       ipv4: ip,
@@ -962,21 +1182,29 @@ class JoinFlow {
       launcherDirect: direct,
       windows: windows,
       steamClientExe: findSteamExe?.call(),
+      warmRunning: warmRunning,
     );
     if (!plan.canStart) {
       // No executable and no Steam launch URL: let the caller show the picker / Game required dialog.
       return plan.reason == noProgramText ? const JoinOutcome('missing') : JoinOutcome('failed', plan.reason);
     }
     if (plan.bySteam) {
+      if (stale()) return const JoinOutcome('cancel');
       final err = await runPlan(launcher, plan, windows: windows);
       final shown = plan.spec != null ? '${plan.spec!.file} ${masked(plan.spec!.args, pw).join(' ')}' : plan.url;
-      log.log('Join (Steam): ${e.title} $shown -> ${err ?? 'started'}');
+      final prefix = warmRunning && plan.spec == null && plan.url.startsWith('steam://connect/')
+          ? 'Join (Steam, already running)'
+          : 'Join (Steam)';
+      log.log('$prefix: ${e.title} $shown -> ${err ?? 'started'}');
       if (err == null && plan.note.isNotEmpty) notice?.call(plan.note);
-      return err == null ? JoinOutcome('steam', plan.spec != null ? plan.line : plan.url, e.exe) : JoinOutcome('failed', err);
+      return err == null ? JoinOutcome('steam', log.redact(plan.spec != null ? plan.line : plan.url), e.exe) : JoinOutcome('failed', err);
     }
     if (beforeStart != null && !await beforeStart!(e)) return const JoinOutcome('cancel');
+    if (stale()) return const JoinOutcome('cancel');
     final err = await runPlan(launcher, plan, windows: windows);
     log.log('Join: ${e.title} ${e.launchOptions} ${masked(args, pw).join(' ')} -> ${err ?? 'started'}');
-    return err == null ? JoinOutcome('started', e.title) : JoinOutcome('failed', err);
+    return err == null
+        ? JoinOutcome('started', e.title, e.exe.isNotEmpty ? e.exe : (plan.spec?.file ?? ''))
+        : JoinOutcome('failed', err);
   }
 }

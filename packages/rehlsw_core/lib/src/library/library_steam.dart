@@ -60,6 +60,44 @@ class SteamApp {
   final String name, dir;
 }
 
+/// Local Steam Workshop state of one item.
+enum WorkshopItemState { ready, outdated, downloading, unknown, missing }
+
+/// Local Steam Workshop status and normalized folder path of one item.
+class WorkshopItemInfo {
+  const WorkshopItemInfo(this.id, this.state, {this.path});
+  final int id;
+  final WorkshopItemState state;
+  final String? path;
+
+  bool get isReady => state == WorkshopItemState.ready && path != null && path!.isNotEmpty;
+}
+
+/// Single-pass Workshop inventory for one Steam app across all Steam roots and libraries.
+class SteamWorkshopInventory {
+  const SteamWorkshopInventory(
+    this.appId,
+    this.items, {
+    this.needsDownload = false,
+    this.needsUpdate = false,
+  });
+  final int appId;
+  final Map<int, WorkshopItemInfo> items;
+
+  /// Aggregate top-level `NeedsDownload` flag from `appworkshop_<appId>.acf` (distinct from per-item state).
+  final bool needsDownload;
+
+  /// Aggregate top-level `NeedsUpdate` flag from `appworkshop_<appId>.acf` (distinct from per-item state).
+  final bool needsUpdate;
+
+  WorkshopItemInfo lookup(int id) => items[id] ?? WorkshopItemInfo(id, WorkshopItemState.missing);
+
+  String? pathOf(int id) {
+    final item = items[id];
+    return item != null && item.isReady ? item.path : null;
+  }
+}
+
 /// `steam://rungameid/N`, with options `steam://run/N//OPTIONS/` ("-game FOLDER" left out when the app names the mod)
 /// (G13); the one encoder of the planned start (07 J10d).
 String steamGameUrl(int id, [String options = '']) => steamStartUrl(id, options);
@@ -99,7 +137,7 @@ class SteamLibrary {
     for (final x in c) {
       if (x.trim().isEmpty) continue;
       if (!fs.dirExists(pjoin(x, 'steamapps'))) continue;
-      if (seen.add(pnorm(x))) out.add(x);
+      if (seen.add(_pathKey(x))) out.add(x);
     }
     return out;
   }
@@ -188,11 +226,13 @@ class SteamLibrary {
   /// Every steamapps folder: Steam's own and each existing "path" of libraryfolders.vdf (under 1 MB, one spelling per folder).
   List<String> libraries(String root) {
     final res = [pjoin(root, 'steamapps')];
+    final seen = <String>{_pathKey(res.first)};
     final b = fs.read(pjoin(pjoin(root, 'steamapps'), 'libraryfolders.vdf'), max: 1000000 - 1);
     if (b == null) return res;
     for (final m in RegExp(r'"path"\s+"([^"]+)"').allMatches(utf8.decode(b, allowMalformed: true)).take(64)) {
-      final p = pjoin(m.group(1)!.replaceAll(r'\\', r'\'), 'steamapps');
-      if (fs.dirExists(p) && !res.any((r) => pnorm(r) == pnorm(p))) res.add(p);
+      final raw = windows ? m.group(1)!.replaceAll(r'\\', r'\') : m.group(1)!.replaceAll(r'\\', '/');
+      final p = pjoin(raw, 'steamapps');
+      if (fs.dirExists(p) && seen.add(_pathKey(p))) res.add(p);
     }
     return res;
   }
@@ -202,11 +242,11 @@ class SteamLibrary {
 
   /// [installed] one manifest at a time, null after a manifest that is no app, so a caller can give the event loop back (08 G12a).
   Iterable<SteamApp?> installedSteps() sync* {
-    final r = root();
-    if (r == null) return;
+    final libs = _allSteamApps();
+    if (libs.isEmpty) return;
     var n = 0;
     final manifest = RegExp(r'^appmanifest_\d+\.acf$', caseSensitive: false);
-    for (final lib in libraries(r)) {
+    for (final lib in libs) {
       yield null;
       for (final f in fs.files(lib)) {
         if (!manifest.hasMatch(f)) continue;
@@ -239,7 +279,7 @@ class SteamLibrary {
     final seenLibs = <String>{};
     for (final r in roots()) {
       for (final lib in libraries(r)) {
-        if (!seenLibs.add(pnorm(lib))) continue;
+        if (!seenLibs.add(_pathKey(lib))) continue;
         final b = fs.read(pjoin(lib, 'appmanifest_$appId.acf'), max: 200000);
         if (b == null) continue;
         final t = utf8.decode(b, allowMalformed: true);
@@ -255,14 +295,364 @@ class SteamLibrary {
     return null;
   }
 
-  /// A workshop item folder, null when not there.
+  /// Path deduplication key: case-insensitive on Windows, case-preserving on Linux/POSIX.
+  String _pathKey(String path) => windows ? pnorm(path) : _normSep(path);
+
+  String _normSep(String path) {
+    if (path.isEmpty) return '';
+    if (windows) {
+      final unc = path.startsWith(r'\\') || path.startsWith('//');
+      var s = path.replaceAll('/', r'\').replaceAll(RegExp(r'\\+'), r'\');
+      if (unc && !s.startsWith(r'\\')) s = '\\$s';
+      while (s.length > 3 && s.endsWith(r'\')) {
+        s = s.substring(0, s.length - 1);
+      }
+      return s;
+    }
+    var s = path.replaceAll(r'\', '/').replaceAll(RegExp('/+'), '/');
+    while (s.length > 1 && s.endsWith('/')) {
+      s = s.substring(0, s.length - 1);
+    }
+    return s;
+  }
+
+  String _joinClean(String base, List<String> parts) {
+    final sep = windows ? r'\' : '/';
+    var cur = _normSep(base);
+    for (final part in parts) {
+      if (part.isEmpty) continue;
+      final cleanPart = part.replaceAll('/', sep).replaceAll(r'\', sep);
+      cur = cur.isEmpty ? cleanPart : (cur.endsWith(sep) ? '$cur$cleanPart' : '$cur$sep$cleanPart');
+    }
+    return _normSep(cur);
+  }
+
+  /// All distinct `steamapps` folders across all Steam roots and their `libraryfolders.vdf` entries.
+  List<String> _allSteamApps() {
+    final out = <String>[];
+    final seen = <String>{};
+    for (final r in roots()) {
+      for (final lib in libraries(r)) {
+        if (seen.add(_pathKey(lib))) out.add(lib);
+      }
+    }
+    return out;
+  }
+
+  /// All distinct `steamapps` folders ordered with libraries holding `appmanifest_<appId>.acf` first.
+  ({List<String> libs, Set<String> active}) _steamAppsForApp(int appId) {
+    final libs = _allSteamApps();
+    if (appId <= 0) return (libs: libs, active: const <String>{});
+    final installedActive = <String>{};
+    final presentActive = <String>{};
+    for (final lib in libs) {
+      final b = fs.read(pjoin(lib, 'appmanifest_$appId.acf'), max: 200000);
+      if (b == null) continue;
+      final key = _pathKey(lib);
+      presentActive.add(key);
+      final t = utf8.decode(b, allowMalformed: true);
+      final fl = int.tryParse(acfField(t, 'StateFlags'));
+      if (fl != null && (fl & 4) != 0) {
+        installedActive.add(key);
+      }
+    }
+    final active = installedActive.isNotEmpty ? installedActive : presentActive;
+    if (active.isEmpty || libs.length <= 1) return (libs: libs, active: active);
+    final ordered = <String>[
+      for (final lib in libs) if (active.contains(_pathKey(lib))) lib,
+      for (final lib in libs) if (!active.contains(_pathKey(lib))) lib,
+    ];
+    return (libs: ordered, active: active);
+  }
+
+  /// Single-pass Steam Workshop inventory for [appId] across all Steam roots and libraries.
+  /// Prefers the Steam library holding `appmanifest_<appId>.acf`, reads `appworkshop_<appId>.acf` once per library,
+  /// and marks folder-only items as [WorkshopItemState.unknown] when the ACF is missing, truncated, or unreadable.
+  SteamWorkshopInventory workshopInventory(int appId) {
+    if (appId <= 0) return SteamWorkshopInventory(appId, const <int, WorkshopItemInfo>{});
+    final items = <int, WorkshopItemInfo>{};
+    final fromActive = <int, bool>{};
+    int rank(WorkshopItemState s) => switch (s) {
+          WorkshopItemState.ready => 4,
+          WorkshopItemState.outdated => 3,
+          WorkshopItemState.downloading => 2,
+          WorkshopItemState.unknown => 1,
+          WorkshopItemState.missing => 0,
+        };
+    void put(WorkshopItemInfo next, {required bool isActive}) {
+      final prev = items[next.id];
+      final prevActive = fromActive[next.id] ?? false;
+      if (prev == null) {
+        items[next.id] = next;
+        fromActive[next.id] = isActive;
+        return;
+      }
+      if (isActive && !prevActive) {
+        items[next.id] = next;
+        fromActive[next.id] = true;
+        return;
+      }
+      if (!isActive && prevActive) return;
+      if (rank(next.state) > rank(prev.state)) {
+        items[next.id] = next;
+      }
+    }
+
+    const maxAcfBytes = 4 * 1024 * 1024;
+    final (:libs, :active) = _steamAppsForApp(appId);
+    var anyNeedsDownload = false;
+    var anyNeedsUpdate = false;
+    for (final lib in libs) {
+      final isActive = active.contains(_pathKey(lib));
+      final contentDir = _joinClean(lib, ['workshop', 'content', '$appId']);
+      final acfPath = _joinClean(lib, ['workshop', 'appworkshop_$appId.acf']);
+      final raw = fs.read(acfPath, max: maxAcfBytes);
+      Map<String, Object>? acf;
+      if (raw != null && raw.isNotEmpty) {
+        final parsed = _parseVdf(utf8.decode(raw, allowMalformed: true));
+        if (parsed.complete) {
+          final inner = parsed.map['appworkshop'];
+          if (inner is Map<String, Object>) {
+            acf = inner;
+          } else if (parsed.map.containsKey('workshopitemsinstalled') || parsed.map.containsKey('workshopitemdetails')) {
+            acf = parsed.map;
+          }
+        }
+      }
+      final installedSec = acf?['workshopitemsinstalled'];
+      final detailsSec = acf?['workshopitemdetails'];
+      final hasAcfSections = installedSec is Map<String, Object> || detailsSec is Map<String, Object>;
+      if (hasAcfSections) {
+        final installedMap = installedSec is Map<String, Object> ? installedSec : const <String, Object>{};
+        final detailsMap = detailsSec is Map<String, Object> ? detailsSec : const <String, Object>{};
+        final topNeedsDownload = acf?['needsdownload'] == '1';
+        final topNeedsUpdate = acf?['needsupdate'] == '1';
+        if (isActive || active.isEmpty) {
+          if (topNeedsDownload) anyNeedsDownload = true;
+          if (topNeedsUpdate) anyNeedsUpdate = true;
+        }
+        final seenIds = <int>{};
+        final classifiedInLib = <int>{};
+
+        for (final kv in installedMap.entries) {
+          final id = int.tryParse(kv.key);
+          if (id == null || id <= 0) continue;
+          seenIds.add(id);
+          final inst = kv.value is Map<String, Object> ? kv.value as Map<String, Object> : const <String, Object>{};
+          final detObj = detailsMap[kv.key];
+          final det = detObj is Map<String, Object> ? detObj : const <String, Object>{};
+          final dir = _joinClean(contentDir, ['$id']);
+          final dirOk = fs.dirExists(dir);
+          final itemDownloading = det['needsdownload'] == '1' ||
+              inst['needsdownload'] == '1' ||
+              det['downloading'] == '1' ||
+              inst['downloading'] == '1';
+          final needsUpdate = det['needsupdate'] == '1' || inst['needsupdate'] == '1';
+          final instManifest = inst['manifest'] is String ? (inst['manifest']! as String).trim() : '';
+          final detManifest = det['manifest'] is String ? (det['manifest']! as String).trim() : '';
+          final latestManifest = det['latest_manifest'] is String ? (det['latest_manifest']! as String).trim() : '';
+          final manifest = instManifest.isNotEmpty ? instManifest : detManifest;
+          final latestDiff = latestManifest.isNotEmpty &&
+              latestManifest != '0' &&
+              ((manifest.isNotEmpty && manifest != latestManifest) ||
+                  (detManifest.isNotEmpty && detManifest != latestManifest));
+          final detailDiff = instManifest.isNotEmpty &&
+              instManifest != '0' &&
+              detManifest.isNotEmpty &&
+              detManifest != '0' &&
+              instManifest != detManifest;
+          final manifestDiff = latestDiff || detailDiff;
+
+          if (itemDownloading) {
+            put(WorkshopItemInfo(id, WorkshopItemState.downloading), isActive: isActive);
+            classifiedInLib.add(id);
+          } else if (!dirOk) {
+            put(WorkshopItemInfo(id, WorkshopItemState.missing), isActive: isActive);
+            classifiedInLib.add(id);
+          } else if (needsUpdate || manifestDiff) {
+            put(WorkshopItemInfo(id, WorkshopItemState.outdated, path: dir), isActive: isActive);
+            classifiedInLib.add(id);
+          } else {
+            put(WorkshopItemInfo(id, WorkshopItemState.ready, path: dir), isActive: isActive);
+            classifiedInLib.add(id);
+          }
+        }
+
+        for (final kv in detailsMap.entries) {
+          final id = int.tryParse(kv.key);
+          if (id == null || id <= 0 || seenIds.contains(id)) continue;
+          final det = kv.value is Map<String, Object> ? kv.value as Map<String, Object> : const <String, Object>{};
+          final dir = _joinClean(contentDir, ['$id']);
+          final dirOk = fs.dirExists(dir);
+          final itemDownloading = det['needsdownload'] == '1' || det['downloading'] == '1';
+          final needsUpdate = det['needsupdate'] == '1';
+          final detManifest = det['manifest'] is String ? (det['manifest']! as String).trim() : '';
+          final latestManifest = det['latest_manifest'] is String ? (det['latest_manifest']! as String).trim() : '';
+          final manifestDiff = latestManifest.isNotEmpty &&
+              latestManifest != '0' &&
+              detManifest.isNotEmpty &&
+              detManifest != latestManifest;
+          if (itemDownloading || (detManifest.isEmpty && latestManifest.isNotEmpty && latestManifest != '0')) {
+            put(WorkshopItemInfo(id, WorkshopItemState.downloading), isActive: isActive);
+            classifiedInLib.add(id);
+          } else if (needsUpdate || manifestDiff) {
+            put(
+              WorkshopItemInfo(id, dirOk ? WorkshopItemState.outdated : WorkshopItemState.missing, path: dirOk ? dir : null),
+              isActive: isActive,
+            );
+            classifiedInLib.add(id);
+          }
+        }
+
+        if (fs.dirExists(contentDir)) {
+          for (final name in fs.dirs(contentDir)) {
+            final id = int.tryParse(name);
+            if (id == null || id <= 0 || classifiedInLib.contains(id)) continue;
+            final dir = _joinClean(contentDir, [name]);
+            if (fs.dirExists(dir)) {
+              put(WorkshopItemInfo(id, WorkshopItemState.unknown, path: dir), isActive: isActive);
+            }
+          }
+        }
+      } else if (fs.dirExists(contentDir)) {
+        for (final name in fs.dirs(contentDir)) {
+          final id = int.tryParse(name);
+          if (id == null || id <= 0) continue;
+          final dir = _joinClean(contentDir, [name]);
+          if (fs.dirExists(dir)) {
+            put(WorkshopItemInfo(id, WorkshopItemState.unknown, path: dir), isActive: isActive);
+          }
+        }
+      }
+    }
+    return SteamWorkshopInventory(
+      appId,
+      items,
+      needsDownload: anyNeedsDownload,
+      needsUpdate: anyNeedsUpdate,
+    );
+  }
+
+  /// A workshop item folder across all Steam roots and libraries, with normalized separators; null when not there.
   String? workshopItem(int appId, int id) {
-    final r = root();
-    if (r == null || appId <= 0 || id <= 0) return null;
-    for (final lib in libraries(r)) {
-      final p = pjoin(lib, 'workshop/content/$appId/$id');
+    if (appId <= 0 || id <= 0) return null;
+    for (final lib in _steamAppsForApp(appId).libs) {
+      final p = _joinClean(lib, ['workshop', 'content', '$appId', '$id']);
       if (fs.dirExists(p)) return p;
     }
     return null;
   }
+}
+
+/// Bounded Valve KeyValues (VDF/ACF) parser returning nested lowercase-keyed maps, string values,
+/// and [complete] = false when truncated, malformed, or capped by [maxEntries].
+({Map<String, Object> map, bool complete}) _parseVdf(String text, {int maxDepth = 6, int maxEntries = 20000}) {
+  var pos = 0;
+  var entries = 0;
+  var complete = true;
+  final len = text.length;
+
+  void skipWs() {
+    while (pos < len) {
+      final c = text.codeUnitAt(pos);
+      if (c == 0x20 || c == 0x09 || c == 0x0A || c == 0x0D) {
+        pos++;
+      } else if (c == 0x2F && pos + 1 < len && text.codeUnitAt(pos + 1) == 0x2F) {
+        pos += 2;
+        while (pos < len && text.codeUnitAt(pos) != 0x0A) {
+          pos++;
+        }
+      } else {
+        break;
+      }
+    }
+  }
+
+  String? readToken() {
+    skipWs();
+    if (pos >= len) return null;
+    final c = text.codeUnitAt(pos);
+    if (c == 0x7B || c == 0x7D) {
+      pos++;
+      return String.fromCharCode(c);
+    }
+    if (c == 0x22) {
+      pos++;
+      final sb = StringBuffer();
+      while (pos < len) {
+        final ch = text.codeUnitAt(pos++);
+        if (ch == 0x22) return sb.toString();
+        if (ch == 0x5C) {
+          if (pos >= len) {
+            complete = false;
+            return null;
+          }
+          final esc = text.codeUnitAt(pos++);
+          sb.writeCharCode(switch (esc) { 0x6E => 0x0A, 0x74 => 0x09, _ => esc });
+        } else {
+          sb.writeCharCode(ch);
+        }
+      }
+      complete = false;
+      return null;
+    }
+    final start = pos;
+    while (pos < len) {
+      final ch = text.codeUnitAt(pos);
+      if (ch == 0x20 || ch == 0x09 || ch == 0x0A || ch == 0x0D || ch == 0x7B || ch == 0x7D || ch == 0x22) {
+        break;
+      }
+      pos++;
+    }
+    return text.substring(start, pos);
+  }
+
+  Map<String, Object> parseObject(int depth) {
+    final map = <String, Object>{};
+    while (entries < maxEntries) {
+      final key = readToken();
+      if (key == null) {
+        if (depth > 0) complete = false;
+        return map;
+      }
+      if (key == '}') {
+        if (depth == 0) complete = false;
+        return map;
+      }
+      if (key == '{') {
+        complete = false;
+        return map;
+      }
+      final val = readToken();
+      if (val == null || val == '}') {
+        complete = false;
+        return map;
+      }
+      entries++;
+      if (val == '{') {
+        if (depth >= maxDepth) {
+          // Skip nested block beyond max depth.
+          var nest = 1;
+          while (nest > 0) {
+            final t = readToken();
+            if (t == null) {
+              complete = false;
+              break;
+            }
+            if (t == '{') nest++;
+            if (t == '}') nest--;
+          }
+        } else {
+          map[key.toLowerCase()] = parseObject(depth + 1);
+        }
+      } else {
+        map[key.toLowerCase()] = val;
+      }
+    }
+    if (readToken() != null) complete = false;
+    return map;
+  }
+
+  final map = parseObject(0);
+  return (map: map, complete: complete);
 }

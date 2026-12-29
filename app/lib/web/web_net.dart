@@ -414,8 +414,23 @@ class WebNet extends ServerNet {
   QueryEnv? get queryEnv => env;
 
   @override
-  Future<WardogsDetail?> wardogsDetail(GameDef d, String serverKey, {bool forceRefresh = false, void Function(int status)? onStatus}) =>
-      wardogsServerDetail(env, serverKey, gameName: d.name, forceRefresh: forceRefresh, onStatus: onStatus);
+  Future<WardogsDetail?> wardogsDetail(
+    GameDef d,
+    String serverKey, {
+    bool forceRefresh = false,
+    void Function(int status)? onStatus,
+    void Function(int seconds)? onRetryAfter,
+  }) => wardogsServerDetail(
+    env,
+    serverKey,
+    gameName: d.name,
+    forceRefresh: forceRefresh,
+    onStatus: onStatus,
+    onRetryAfter: onRetryAfter,
+  );
+
+  @override
+  void evictWardogsDetail(String serverKey) => evictWardogsDetailCache(env, serverKey);
 
   @override
   bool hasSource(GameDef d) => hasScanSource(env.catalog, d);

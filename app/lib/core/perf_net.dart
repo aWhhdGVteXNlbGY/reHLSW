@@ -141,7 +141,11 @@ class PerfNet implements ServerNet {
     String serverKey, {
     bool forceRefresh = false,
     void Function(int status)? onStatus,
+    void Function(int seconds)? onRetryAfter,
   }) async => null;
+
+  @override
+  void evictWardogsDetail(String serverKey) {}
   @override
   bool hasSource(GameDef d) => true;
   @override

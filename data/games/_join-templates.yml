@@ -521,6 +521,9 @@ join-templates:
       - name: Do not save config
         values: [-nowriteconfig]
         desc: Does not overwrite config files on exit
+      - name: FastDL User-Agent
+        values: [+http_useragent, Half-Life]
+        desc: Sets FastDL User-Agent to Half-Life for strict servers
       - name: RCON password
         values: [+rcon_password, <RCONPASSWORD>]
       - name: RCON address

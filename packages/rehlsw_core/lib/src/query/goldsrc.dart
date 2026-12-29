@@ -961,8 +961,11 @@ class GoldsrcFamily extends QueryFamily {
       );
     }
     // Derive L4D2 mode from authoritative mp_gamemode rule first (overriding noisy keywords), falling back to keywords.
-    if (res.info != null &&
-        isL4d2Server(game: d.key, folder: res.info!.folder, appId: res.info!.appId)) {
+    final isL4d2 = res.info != null &&
+        isL4d2Server(game: d.key, folder: res.info!.folder, appId: res.info!.appId);
+    final isL4d1 = res.info != null &&
+        isL4d1Server(game: d.key, folder: res.info!.folder, appId: res.info!.appId);
+    if (isL4d2) {
       final ruleMode = l4d2ModeFromRules(res.rule('mp_gamemode'));
       if (ruleMode.isNotEmpty) {
         res.info = res.info!.copyWith(mode: ruleMode);
@@ -974,7 +977,7 @@ class GoldsrcFamily extends QueryFamily {
       }
     }
     // Derive L4D1 mode from authoritative mp_gamemode rule first, falling back to keywords.
-    if (res.info != null && (d.key == 'left4dead' || res.info!.appId == 500)) {
+    if (isL4d1) {
       final ruleMode = l4d1ModeFromRules(res.rule('mp_gamemode'));
       if (ruleMode.isNotEmpty) {
         res.info = res.info!.copyWith(mode: ruleMode);
@@ -983,6 +986,23 @@ class GoldsrcFamily extends QueryFamily {
         if (kwMode.isNotEmpty) {
           res.info = res.info!.copyWith(mode: kwMode);
         }
+      }
+    }
+    // Record validated wire z_difficulty only when the L4D1/L4D2 server explicitly sent it in A2S_RULES.
+    if (isL4d1 || isL4d2) {
+      final rawDiff = res.rule('z_difficulty')?.trim() ?? '';
+      final wireDiff = switch (rawDiff.toLowerCase()) {
+        'easy' => 'Easy',
+        'normal' => 'Normal',
+        'hard' => 'Hard',
+        'impossible' => 'Impossible',
+        _ => '',
+      };
+      if (wireDiff.isNotEmpty) {
+        final nextRaw = ciMap<String>();
+        if (res.info!.raw != null) nextRaw.addAll(res.info!.raw!);
+        nextRaw['z_difficulty'] = wireDiff;
+        res.info = res.info!.copyWith(raw: nextRaw);
       }
     }
     // rule 18a: the detail shows the mode of the list

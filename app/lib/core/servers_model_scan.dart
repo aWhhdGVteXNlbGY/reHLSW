@@ -717,6 +717,7 @@ mixin _ServersModelScan on _ServersModelBase {
         ..sharedCarrierScan = false
         ..sources = [for (final s in g.sources) if (s.provider != 'querying') s]
         ..bump();
+      _wakeWardogsWaiters();
       _changed();
       return;
     }
@@ -748,6 +749,7 @@ mixin _ServersModelScan on _ServersModelBase {
     for (final r in run.pending) {
       r.pending = false;
     }
+    _wakeWardogsWaiters();
     _changed();
   }
 
@@ -2204,6 +2206,15 @@ mixin _ServersModelScan on _ServersModelBase {
     if (!hostHasDesktop || _disposed || (!force && isTrafficPaused)) {
       return;
     }
+    if (isWardogsRow(r)) {
+      final gen = _rowRefreshGen;
+      await fetchWardogsDetail(
+        r,
+        forceRefresh: force,
+        cancelled: () => _disposed || _rowRefreshGen != gen,
+      );
+      return;
+    }
     if (r.rec.invite.isNotEmpty || r.rec.host.isEmpty || r.rec.port <= 0) {
       return;
     }
@@ -2265,102 +2276,137 @@ mixin _ServersModelScan on _ServersModelBase {
     }
   }
 
-  Future<void> _delayWardogsBatch(bool Function() cancelled) async {
-    final totalMs = wardogsQuickRefreshBatchGap.inMilliseconds;
-    if (totalMs <= 0) return;
-    var left = totalMs;
-    while (left > 0 && !cancelled()) {
-      final step = left > 50 ? 50 : left;
-      await Future<void>.delayed(Duration(milliseconds: step));
-      left -= step;
-    }
-  }
-
-  /// Manual Quick refresh for WARDOGS: refreshes `/v1/snapshot` (ETag 304), then enriches currently visible/filtered
-  /// rows missing or with expired weather (populated prioritized; empty included only when filtered <= 25),
-  /// capped at 60 rows, concurrency 4, 250 ms batch spacing, cancellable via Stop refresh, aborting on 429/403/503.
+  /// Manual Quick refresh for WARDOGS: refreshes `/v1/snapshot` (ETag 304), then enriches rows in wave order:
+  /// Wave 0: selected WARDOGS row(s) in `filtered` + visible viewport rows (`_viewportFirst .. _viewportFirst + _viewportVisible + 10`),
+  /// including 0-player rows visible on screen regardless of list size.
+  /// Wave 1: remaining filtered populated rows sorted by players DESC (empty rows only when `filtered.length <= 25`).
+  /// When Wave 0 has no un-enriched rows left on a manual click, force-refreshes selected/visible viewport rows
+  /// (bounded to viewport count). Capped at 60 rows, concurrency 4, 250 ms batch spacing, aborting on 429/403/503.
   Future<void> _wardogsQuickRefresh(GameList g, GameDef d) async {
     final preGen = g.scanGen;
     await refreshAll(purge: false);
     if (_disposed || g.scanGen != preGen + 1 || g.scanning || g.rows.isEmpty) {
       return;
     }
+    if (g.incomplete || g.note.isNotEmpty) {
+      return;
+    }
     if (tab != ServersTab.internet || !identical(internetList, g)) {
+      return;
+    }
+    if (_isWardogsRateLimited) {
+      note = 'Weather lookup paused (rate limit).';
+      _changed(view: false);
       return;
     }
     final filtered = List<ListRow>.of(view);
     if (filtered.isEmpty) {
       return;
     }
-    final includeEmpty = filtered.length <= 25;
-    final candidates = <ListRow>[
-      for (final r in filtered)
-        if (isWardogsRow(r) &&
-            (r.rec.players > 0 || includeEmpty) &&
-            (!r.rec.map.contains(' (') || _cachedWardogsDetail(r.key) == null))
-          r,
-    ];
-    if (candidates.isEmpty) {
-      return;
+    final filteredSet = Set<ListRow>.identity()..addAll(filtered);
+    final vLen = filtered.length;
+    final rawFirst = _viewportSet ? _viewportFirst : (scroll[ServersTab.internet] ?? 0);
+    final visStart = rawFirst.clamp(0, vLen);
+    final visCount = _viewportVisible.clamp(1, _ServersModelBase.wardogsBatchMaxRows);
+    final visEnd = (visStart + _viewportVisible).clamp(0, vLen);
+    final bufEnd = (visEnd + 10).clamp(0, vLen);
+
+    bool needsFetch(ListRow r) => _cachedWardogsDetail(r.key) == null;
+
+    final wave0Visible = <ListRow>[];
+    final wave0Seen = Set<ListRow>.identity();
+    void addWave0Visible(ListRow r) {
+      if (isWardogsRow(r) && filteredSet.contains(r) && wave0Seen.add(r)) {
+        wave0Visible.add(r);
+      }
     }
-    candidates.sort((a, b) {
+
+    final sel = selected;
+    if (sel != null) {
+      addWave0Visible(sel);
+    }
+    for (final r in selection) {
+      addWave0Visible(r);
+    }
+    for (var i = visStart; i < visEnd; i++) {
+      addWave0Visible(filtered[i]);
+    }
+
+    final wave0Buf = <ListRow>[];
+    for (var i = visEnd; i < bufEnd; i++) {
+      final r = filtered[i];
+      if (isWardogsRow(r) && wave0Seen.add(r)) {
+        wave0Buf.add(r);
+      }
+    }
+
+    final wave0VisibleNeed = <ListRow>[
+      for (final r in wave0Visible)
+        if (needsFetch(r)) r,
+    ];
+    final wave0BufNeed = <ListRow>[
+      for (final r in wave0Buf)
+        if (needsFetch(r)) r,
+    ];
+
+    final includeEmpty = filtered.length <= 25;
+    final wave1Pool = <ListRow>[
+      for (final r in filtered)
+        if (isWardogsRow(r) && !wave0Seen.contains(r) && (r.rec.players > 0 || includeEmpty) && needsFetch(r)) r,
+    ]..sort((a, b) {
       final ap = a.rec.players > 0;
       final bp = b.rec.players > 0;
       if (ap != bp) return ap ? -1 : 1;
       return b.rec.players.compareTo(a.rec.players);
     });
-    const maxRows = 60;
-    const concurrency = 4;
-    final targets = candidates.take(maxRows).toList();
+
+    final forcedRows = Set<ListRow>.identity();
+    final List<ListRow> combined;
+    if (wave0VisibleNeed.isNotEmpty) {
+      combined = <ListRow>[...wave0VisibleNeed, ...wave0BufNeed, ...wave1Pool];
+    } else {
+      final forced = wave0Visible.take(visCount).toList();
+      forcedRows.addAll(forced);
+      combined = <ListRow>[...forced, ...wave0BufNeed, ...wave1Pool];
+    }
+
+    final targets = combined.take(_ServersModelBase.wardogsBatchMaxRows).toList();
+    if (targets.isEmpty) {
+      return;
+    }
+
     final gen = ++g.scanGen;
-    bool cancelled() => _disposed || g.scanGen != gen;
-    var rateLimited = false;
-    var askedCount = 0;
-    var answeredCount = 0;
+    bool cancelled() => _disposed || g.scanGen != gen || tab != ServersTab.internet || !identical(internetList, g);
     g
       ..scanning = true
       ..quickScanning = true
       ..status = 'Fetching weather ...'
       ..asked = 0
       ..answered = 0
-      ..listed = 0;
+      ..listed = targets.length
+      ..probeTarget = targets.length
+      ..sharedCarrierScan = false;
     _changed();
     try {
-      for (var i = 0; i < targets.length && !cancelled() && !rateLimited; i += concurrency) {
-        if (i > 0) {
-          await _delayWardogsBatch(cancelled);
-          if (cancelled() || rateLimited) break;
-        }
-        final batch = targets.skip(i).take(concurrency).toList();
-        await Future.wait(<Future<void>>[
-          for (final r in batch)
-            () async {
-              if (cancelled() || rateLimited) return;
-              final detail = await fetchWardogsDetail(
-                r,
-                onStatus: (code) {
-                  if (code == 429 || code == 403 || code == 503) {
-                    rateLimited = true;
-                  }
-                },
-                cancelled: cancelled,
-              );
-              if (cancelled()) return;
-              askedCount++;
-              if (detail != null) answeredCount++;
-              g
-                ..asked = askedCount
-                ..answered = answeredCount;
-              progressTick.value++;
-            }(),
-        ]);
-      }
+      final res = await _runWardogsDetailBatch(
+        targets,
+        forceRefresh: false,
+        forceRefreshFor: (r) => forcedRows.contains(r) || _cachedWardogsDetail(r.key) == null,
+        cancelled: cancelled,
+        onProgress: (asked, answered) {
+          g
+            ..asked = asked
+            ..answered = answered;
+          progressTick.value++;
+        },
+        setRateLimitNote: false,
+      );
       if (!cancelled()) {
-        if (rateLimited) {
+        if (res.rateLimited) {
           note = 'Weather lookup paused (rate limit).';
         }
         g.at = now();
-        scheduleSaveCache(game: d.name, dirtyRows: answeredCount);
+        scheduleSaveCache(game: d.name, dirtyRows: res.answered);
       }
     } finally {
       if (!_disposed && g.scanGen == gen) {
@@ -2377,17 +2423,53 @@ mixin _ServersModelScan on _ServersModelBase {
 
   /// The row of an entry of the list or history [of] ([_entryKey]); an asked row keeps its answers across tabs.
   @override
-  ListRow _entryRow(String of, String host, int port, int qport, String game, String title) {
+  ListRow _entryRow(
+    String of,
+    String host,
+    int port,
+    int qport,
+    String game,
+    String title, {
+    String invite = '',
+    String joinCode = '',
+  }) {
     final rows = _entryRows[of] ??= <String, ListRow>{};
-    final row = rows.putIfAbsent(_ServersModelBase._entryRowKey(host, port, qport, game), () {
+    final cleanInvite = invite.trim();
+    final row = rows.putIfAbsent(_ServersModelBase._entryRowKey(host, port, qport, game, invite: cleanInvite), () {
       // a saved entry of a Doom carrier shows under Doom until its answer tells the map (03 rule 20a)
-      final rec = ServerRecord(name: title, game: shownGameName(catalog, game, ''), players: 0, max: 0, map: '', pingMs: 0, host: host, port: port, queryPort: qport);
-      return ListRow(rec, query: Endpoint(host, qport > 0 ? qport : port), asked: false, title: title);
+      final shownGame = shownGameName(catalog, game, '');
+      final isWd = cleanInvite.isNotEmpty &&
+          validWardogsJoinUrl(cleanInvite) &&
+          (shownGame.isEmpty || shownGame.toLowerCase() == 'wardogs' || catalog.byName(shownGame)?.key == 'wardogs');
+      final rec = ServerRecord(
+        name: title,
+        game: isWd && shownGame.isEmpty ? 'WARDOGS' : shownGame,
+        gameKey: isWd ? 'wardogs' : '',
+        players: 0,
+        max: 0,
+        map: '',
+        pingMs: 0,
+        host: host,
+        port: port,
+        queryPort: qport,
+        invite: cleanInvite,
+        joinCode: joinCode,
+      );
+      final seeded = isWd ? _mergeWardogsCachedDetail(rec) : rec;
+      return ListRow(
+        seeded,
+        query: Endpoint(host, qport > 0 ? qport : port),
+        asked: isWd && seeded.max > 0,
+        title: title,
+      );
     });
     if (row.title != title) {
       row
         ..title = title
         ..rec = row.asked ? row.rec : row.rec.copyWith(name: title);
+    }
+    if (joinCode.isNotEmpty && row.rec.joinCode.isEmpty) {
+      row.rec = row.rec.copyWith(joinCode: joinCode);
     }
     return row;
   }
@@ -2412,7 +2494,8 @@ mixin _ServersModelScan on _ServersModelBase {
       _listsEntriesKey = key;
       final of = _entryKey(t);
       return _listsEntriesCache = [
-        for (var i = 0; i < len; i++) _entryRow(of, l[i].host, l[i].port, l[i].qport, l[i].game, l[i].title)..no = i,
+        for (var i = 0; i < len; i++)
+          _entryRow(of, l[i].host, l[i].port, l[i].qport, l[i].game, l[i].title, invite: l[i].invite, joinCode: l[i].joinCode)..no = i,
       ];
     }
     if (t == ServersTab.history) {
@@ -2426,7 +2509,17 @@ mixin _ServersModelScan on _ServersModelBase {
       }
       _historyEntriesKey = key;
       return _historyEntriesCache = [
-        for (var i = 0; i < len; i++) _entryRow(_ServersModelBase._historyKey, l[i].host, l[i].port, l[i].qport, l[i].game, l[i].title)..no = i,
+        for (var i = 0; i < len; i++)
+          _entryRow(
+            _ServersModelBase._historyKey,
+            l[i].host,
+            l[i].port,
+            l[i].qport,
+            l[i].game,
+            l[i].title,
+            invite: l[i].invite,
+            joinCode: l[i].joinCode,
+          )..no = i,
       ];
     }
     return const [];
@@ -2455,6 +2548,8 @@ mixin _ServersModelScan on _ServersModelBase {
     }
     final run = _EntryRun(due);
     bool cancelled() => _disposed || !run.running;
+    bool wdCancelled() =>
+        cancelled() || tab != from || (from == ServersTab.lists && lists.current != listName);
     if (all) {
       for (final r in due) {
         r.pending = true;
@@ -2474,38 +2569,102 @@ mixin _ServersModelScan on _ServersModelBase {
       }
     }
     var listsDirty = false;
+    final udpDue = <ListRow>[];
+    final wdDue = <ListRow>[];
+    final monoNow = _mono();
+    for (final r in due) {
+      if (isWardogsRow(r)) {
+        wdDue.add(r);
+      } else if (r.rec.invite.isNotEmpty && r.rec.host.isEmpty) {
+        // Non-WARDOGS invite-only rows (SS14, OpenTTD) cannot be UDP-probed; keep online and skip.
+        r
+          ..pending = false
+          ..askedAt = t
+          ..askedMono = monoNow;
+      } else {
+        udpDue.add(r);
+      }
+    }
     try {
-      var next = 0;
-      final workers = due.length < refreshEntriesParallel ? due.length : refreshEntriesParallel;
-      Future<void> worker() async {
-        while (true) {
-          if (cancelled()) {
-            return;
-          }
-          final i = next++;
-          if (i >= due.length) {
-            return;
-          }
-          await _askEntry(
-            due[i],
-            cancelled: cancelled,
-            within: from,
-            listName: listName,
-            missingByKey: missingByKey,
-            onListDirty: () => listsDirty = true,
-          );
-          if (cancelled()) {
-            return;
-          }
-          final m = _mono();
-          if (_lastProgress == null || (m - _lastProgress!).inMilliseconds >= 200) {
-            _lastProgress = m;
-            rowsTick.value++;
+      Future<void> runUdp() async {
+        if (udpDue.isEmpty) {
+          return;
+        }
+        var next = 0;
+        final workers = udpDue.length < refreshEntriesParallel ? udpDue.length : refreshEntriesParallel;
+        Future<void> worker() async {
+          while (true) {
+            if (cancelled()) {
+              return;
+            }
+            final i = next++;
+            if (i >= udpDue.length) {
+              return;
+            }
+            await _askEntry(
+              udpDue[i],
+              cancelled: cancelled,
+              within: from,
+              listName: listName,
+              missingByKey: missingByKey,
+              onListDirty: () => listsDirty = true,
+            );
+            if (cancelled()) {
+              return;
+            }
+            final m = _mono();
+            if (_lastProgress == null || (m - _lastProgress!).inMilliseconds >= 200) {
+              _lastProgress = m;
+              rowsTick.value++;
+            }
           }
         }
+
+        await Future.wait(<Future<void>>[for (var i = 0; i < workers; i++) worker()]);
       }
 
-      await Future.wait(<Future<void>>[for (var i = 0; i < workers; i++) worker()]);
+      Future<void> runWardogs() async {
+        if (wdDue.isEmpty) {
+          return;
+        }
+        if (_isWardogsRateLimited) {
+          final at = now();
+          final m = _mono();
+          for (final r in wdDue) {
+            r
+              ..pending = false
+              ..askedAt = at
+              ..askedMono = m;
+          }
+          return;
+        }
+        await _runWardogsDetailBatch(
+          wdDue,
+          forceRefresh: all,
+          cancelled: wdCancelled,
+          onRowDone: (r, detail) {
+            if (detail != null) {
+              _orderDirty = true;
+              _entryMutRev++;
+            }
+          },
+          onProgress: (_, _) {
+            final m = _mono();
+            if (_lastProgress == null || (m - _lastProgress!).inMilliseconds >= 200) {
+              _lastProgress = m;
+              rowsTick.value++;
+            }
+          },
+        );
+      }
+
+      if (udpDue.isNotEmpty && wdDue.isNotEmpty) {
+        await Future.wait(<Future<void>>[runUdp(), runWardogs()]);
+      } else if (wdDue.isNotEmpty) {
+        await runWardogs();
+      } else {
+        await runUdp();
+      }
     } finally {
       if (listsDirty && !_disposed) {
         saveLists();
@@ -2534,6 +2693,10 @@ mixin _ServersModelScan on _ServersModelBase {
     Map<String, List<ListEntry>>? missingByKey,
   }) async {
     if (cancelled?.call() ?? false) {
+      return false;
+    }
+    if (r.rec.invite.isNotEmpty && r.rec.host.isEmpty) {
+      r.pending = false;
       return false;
     }
     final d = catalog.byName(r.rec.game);

@@ -71,7 +71,7 @@ void main() {
       for (final os in const ['windows', 'linux']) {
         final m = parseManifests(text, 'valve_hl.yml', os).single;
         expect(m.connect, isEmpty, reason: os);
-        expect(m.options, '-nointro -console', reason: os);
+        expect(m.options, '-nointro -console +http_useragent Half-Life', reason: os);
       }
     });
 
@@ -358,6 +358,7 @@ void main() {
         [genericXash],
       );
       expect(out45.kind, 'started');
+      expect(out45.exe, genericXash.exe);
       expect(specs45.single.args, ['+connect', '1.2.3.4:27015', 'won45']);
 
       final (out46, specs46) = await runFlow(
@@ -390,7 +391,7 @@ void main() {
       final joined = {for (final p in params) p.values.join(' ')};
       final firstFlags = {for (final p in params) p.values.first};
 
-      expect(params.length, 15);
+      expect(params.length, 16);
       for (final expected in const [
         '-console',
         '-toconsole',
@@ -405,6 +406,7 @@ void main() {
         '-log',
         '-dev 1',
         '-nowriteconfig',
+        '+http_useragent Half-Life',
         '+rcon_password <RCONPASSWORD>',
         '+rcon_address <CONNECTADDRPORT>',
       ]) {

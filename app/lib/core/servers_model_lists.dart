@@ -7,7 +7,16 @@ mixin _ServersModelLists on _ServersModelBase {
   /// Adds rows to a list; returns how many were new.
   int addToList(String list, Iterable<ListRow> rows) {
     final n = lists.add(list, [
-      for (final r in rows) ListEntry(game: r.rec.game, host: r.rec.host, port: r.rec.port, qport: r.rec.queryPort, title: plainText(r.rec.name)),
+      for (final r in rows)
+        ListEntry(
+          game: r.rec.game,
+          host: r.rec.host,
+          port: r.rec.port,
+          qport: r.rec.queryPort,
+          title: plainText(r.rec.name),
+          invite: r.rec.invite,
+          joinCode: r.rec.joinCode,
+        ),
     ]);
     saveLists();
     _changed();
@@ -26,14 +35,14 @@ mixin _ServersModelLists on _ServersModelBase {
   /// The favorites list (05, always there): the band's Favorite action (06 S12).
   bool isFavorite(ListRow r) {
     final cached = _favKeysCache ??= <String>{
-      for (final e in lists.entries(ServersModel.favorites)) rowKey(e.host, e.port),
+      for (final e in lists.entries(ServersModel.favorites)) listEntryKey(e),
     };
     return cached.contains(r.key);
   }
 
   void toggleFavorite(ListRow r) {
     if (isFavorite(r)) {
-      lists.remove(ServersModel.favorites, [serverId(r.rec.host, r.rec.port)]);
+      lists.remove(ServersModel.favorites, [serverId(r.rec.host, r.rec.port, invite: r.rec.invite)]);
       saveLists();
       _changed();
     } else {
@@ -49,7 +58,7 @@ mixin _ServersModelLists on _ServersModelBase {
     }
     _listKeysName = cur;
     return _listKeysCache = <String>{
-      for (final e in lists.entries(cur)) rowKey(e.host, e.port),
+      for (final e in lists.entries(cur)) listEntryKey(e),
     };
   }
 
@@ -140,7 +149,8 @@ mixin _ServersModelLists on _ServersModelBase {
       final listRows = _entryRows[listKey];
       if (listRows != null) {
         final keep = <String>{
-          for (final e in lists.entries(lists.current)) _ServersModelBase._entryRowKey(e.host, e.port, e.qport, e.game),
+          for (final e in lists.entries(lists.current))
+            _ServersModelBase._entryRowKey(e.host, e.port, e.qport, e.game, invite: e.invite),
         };
         listRows.removeWhere((k, _) => !keep.contains(k));
         if (listRows.isEmpty) {
@@ -183,16 +193,16 @@ mixin _ServersModelLists on _ServersModelBase {
     final keys = {for (final r in rows) r.key};
     final gone = [
       for (var i = 0; i < all.length; i++)
-        if (keys.contains(rowKey(all[i].host, all[i].port))) (i, all[i].copy()),
+        if (keys.contains(listEntryKey(all[i]))) (i, all[i].copy()),
     ];
     if (gone.isEmpty) {
       return;
     }
-    lists.remove(l, [for (final (_, e) in gone) serverId(e.host, e.port)]);
+    lists.remove(l, [for (final (_, e) in gone) listEntryId(e)]);
     final listRows = _entryRows[_ServersModelBase._listKey(l)];
     if (listRows != null) {
       for (final (_, e) in gone) {
-        listRows.remove(_ServersModelBase._entryRowKey(e.host, e.port, e.qport, e.game));
+        listRows.remove(_ServersModelBase._entryRowKey(e.host, e.port, e.qport, e.game, invite: e.invite));
       }
       if (listRows.isEmpty) {
         _entryRows.remove(_ServersModelBase._listKey(l));
@@ -216,13 +226,13 @@ mixin _ServersModelLists on _ServersModelBase {
     keys.insert(to.clamp(0, keys.length), row.key);
     final l = lists.current;
     final old = lists.entries(l);
-    final byKey = {for (final e in old) rowKey(e.host, e.port): e};
+    final byKey = {for (final e in old) listEntryKey(e): e};
     final shown = keys.toSet();
     final moved = <ListEntry>[for (final k in keys) ?byKey[k]];
     var at = 0;
     final next = <ListEntry>[
       for (final e in old)
-        if (!shown.contains(rowKey(e.host, e.port))) e else if (at < moved.length) moved[at++],
+        if (!shown.contains(listEntryKey(e))) e else if (at < moved.length) moved[at++],
     ];
     if (!lists.replace(l, next)) {
       return;
@@ -240,9 +250,9 @@ mixin _ServersModelLists on _ServersModelBase {
     }
     final (l, gone) = _undo.last;
     final next = List<ListEntry>.of(lists.entries(l));
-    final have = {for (final e in next) rowKey(e.host, e.port)};
+    final have = {for (final e in next) listEntryKey(e)};
     for (final (i, e) in gone) {
-      if (have.add(rowKey(e.host, e.port))) {
+      if (have.add(listEntryKey(e))) {
         next.insert(i.clamp(0, next.length), e);
       }
     }
@@ -301,7 +311,7 @@ mixin _ServersModelLists on _ServersModelBase {
       _changed(view: false);
       return false;
     }
-    final before = {for (final e in lists.entries(list)) rowKey(e.host, e.port)};
+    final before = {for (final e in lists.entries(list)) listEntryKey(e)};
     final (added, existing, _) = pasteInto(lists, list, t);
     if (added > 0) {
       saveLists();
@@ -442,17 +452,14 @@ mixin _ServersModelLists on _ServersModelBase {
     return note;
   }
 
-  /// Import (L21) of a file's bytes into a new list named after the file.
-  String importBytes(String fileName, Uint8List? bytes) {
-    final r = importList(fileName, bytes, catalog);
+  String _finishListImport(ImportResult r, String baseName) {
     if (r.error != null) {
       return note = r.error!;
     }
     if (r.items.isEmpty) {
       return note = r.skipped > 0 ? 'No servers in the file, ${counted(r.skipped, 'line')} skipped.' : 'No servers in the file.';
     }
-    final base = fileName.replaceAll(RegExp(r'\.[A-Za-z0-9]+$'), '');
-    final name = _freeName(NamedLists.cleanName(base).isEmpty ? 'Imported' : base);
+    final name = _freeName(NamedLists.cleanName(baseName).isEmpty ? 'Imported' : baseName);
     if (!lists.createWith(name, r.items)) {
       // the notice of a full file stands before this one
       note = 'No room for another list.';
@@ -466,13 +473,73 @@ mixin _ServersModelLists on _ServersModelBase {
     return note;
   }
 
+  /// Import (L21) of a file's bytes into a new list named after the file.
+  String importBytes(String fileName, Uint8List? bytes) {
+    final base = fileName.replaceAll(RegExp(r'\.[A-Za-z0-9]+$'), '');
+    return _finishListImport(importList(fileName, bytes, catalog), base);
+  }
+
+  /// Read-only import of Steam `serverbrowser_hist.vdf` `history` block into a new named list.
+  String importSteamHistoryBytes(Uint8List? bytes, {String listName = 'Steam history'}) =>
+      _finishListImport(importSteamHistory(bytes, catalog), listName);
+
+  /// Read-only merge of Steam `serverbrowser_hist.vdf` `history` block into reHLSW History.
+  String importSteamHistoryToHistory(Uint8List? bytes) {
+    if (bytes == null) return note = 'File not found.';
+    if (bytes.length > maxListFile) return note = 'File is too large.';
+    var raw = bytes;
+    if (raw.length >= 3 && raw[0] == 0xEF && raw[1] == 0xBB && raw[2] == 0xBF) {
+      raw = Uint8List.sublistView(raw, 3);
+    }
+    final hist = readSteamBrowserLists(utf8.decode(raw, allowMalformed: true), catalog)?.history;
+    if (hist == null) return note = 'Not a Steam history file.';
+    if (hist.isEmpty) return note = 'No servers in the file.';
+    final before = <(String, int, String, String, DateTime, int)>[
+      for (final h in history.all) (h.host.toLowerCase(), h.port, h.title, h.game, h.last, h.count),
+    ];
+    final added = history.importEntries(hist);
+    var changed = before.length != history.all.length;
+    if (!changed) {
+      for (var i = 0; i < before.length; i++) {
+        final h = history.all[i];
+        if (before[i] != (h.host.toLowerCase(), h.port, h.title, h.game, h.last, h.count)) {
+          changed = true;
+          break;
+        }
+      }
+    }
+    note = '${counted(added, 'server')} imported';
+    if (changed) {
+      _invalidateHistoryCache();
+      saveHistory();
+      _changed();
+    } else {
+      noteOnly();
+    }
+    if (added > 0 && tab == ServersTab.history) {
+      unawaited(refreshEntries());
+    }
+    return note;
+  }
+
   /// Export (L20) of a list as the file's text.
   (String, int) exportText(String list, String ext) => exportList(list, lists.entries(list), ext, catalog);
 
   /// Export history... (L22): every joined server, newest first, in the list formats of L20.
   (String, int) exportHistoryText(String ext) => exportList(
     'history',
-    [for (final h in history.all) ListEntry(game: h.game, host: h.host, port: h.port, qport: h.qport, title: h.title)],
+    [
+      for (final h in history.all)
+        ListEntry(
+          game: h.game,
+          host: h.host,
+          port: h.port,
+          qport: h.qport,
+          title: h.title,
+          invite: h.invite,
+          joinCode: h.joinCode,
+        ),
+    ],
     ext,
     catalog,
   );
@@ -512,7 +579,15 @@ mixin _ServersModelLists on _ServersModelBase {
   /// Recent (L30): the 10 newest History entries.
   List<(String, String)> get recent {
     final t = now();
-    return [for (final h in history.all.take(10)) (h.title.isEmpty ? '${h.host}:${h.port}' : h.title, sinceText(h.last.toLocal(), t))];
+    return [
+      for (final h in history.all.take(10))
+        (
+          h.title.isEmpty
+              ? (h.invite.isNotEmpty ? (h.joinCode.isNotEmpty ? h.joinCode : h.invite) : '${h.host}:${h.port}')
+              : h.title,
+          sinceText(h.last.toLocal(), t),
+        ),
+    ];
   }
 
   /// A Recent row clicked (L30): the History tab with that server selected, so the details follow it.
@@ -522,7 +597,16 @@ mixin _ServersModelLists on _ServersModelBase {
     if (i < 0 || i >= l.length) {
       return null;
     }
-    return _entryRow(_ServersModelBase._historyKey, l[i].host, l[i].port, l[i].qport, l[i].game, l[i].title)..no = i;
+    return _entryRow(
+      _ServersModelBase._historyKey,
+      l[i].host,
+      l[i].port,
+      l[i].qport,
+      l[i].game,
+      l[i].title,
+      invite: l[i].invite,
+      joinCode: l[i].joinCode,
+    )..no = i;
   }
 
   Map<String, HistoryItem> _historyLookup() {
@@ -537,7 +621,7 @@ mixin _ServersModelLists on _ServersModelBase {
     final map = <String, HistoryItem>{};
     for (var i = 0; i < len; i++) {
       final h = all[i];
-      map.putIfAbsent(rowKey(h.host, h.port), () => h);
+      map.putIfAbsent(historyItemKey(h), () => h);
     }
     _historyByKey = map;
     _historyCacheLen = len;
@@ -561,22 +645,22 @@ mixin _ServersModelLists on _ServersModelBase {
   /// Remove server (L22a): [rows] leave the history, file and lists follow.
   void removeFromHistory(Iterable<ListRow> rows) {
     // L19: Ctrl+Z puts them back at their places
-    final keys = {for (final r in rows) rowKey(r.rec.host, r.rec.port)};
+    final keys = {for (final r in rows) r.key};
     final all = history.all;
     final gone = <(int, HistoryItem)>[
       for (var i = 0; i < all.length; i++)
-        if (keys.contains(rowKey(all[i].host, all[i].port))) (i, all[i]),
+        if (keys.contains(historyItemKey(all[i]))) (i, all[i]),
     ];
     if (gone.isEmpty) {
       return;
     }
     for (final (_, e) in gone) {
-      history.remove(e.host, e.port);
+      history.remove(e.host, e.port, invite: e.invite);
     }
     final histRows = _entryRows[_ServersModelBase._historyKey];
     if (histRows != null) {
       for (final (_, e) in gone) {
-        histRows.remove(_ServersModelBase._entryRowKey(e.host, e.port, e.qport, e.game));
+        histRows.remove(_ServersModelBase._entryRowKey(e.host, e.port, e.qport, e.game, invite: e.invite));
       }
       if (histRows.isEmpty) {
         _entryRows.remove(_ServersModelBase._historyKey);
@@ -599,9 +683,9 @@ mixin _ServersModelLists on _ServersModelBase {
     }
     final gone = _historyUndo.removeLast();
     final all = history.all;
-    final have = <String>{for (final x in all) rowKey(x.host, x.port)};
+    final have = <String>{for (final x in all) historyItemKey(x)};
     for (final (i, e) in gone) {
-      if (have.add(rowKey(e.host, e.port))) {
+      if (have.add(historyItemKey(e))) {
         all.insert(i.clamp(0, all.length), e);
       }
     }
@@ -635,7 +719,7 @@ mixin _ServersModelLists on _ServersModelBase {
     if (i < 0 || i >= all.length) {
       return;
     }
-    final key = rowKey(all[i].host, all[i].port);
+    final key = historyItemKey(all[i]);
     setTab(ServersTab.history);
     _sel[tab] = key;
     _multi[tab] = {key};

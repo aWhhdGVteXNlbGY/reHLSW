@@ -5,7 +5,7 @@ import 'package:flutter/foundation.dart' show ValueListenable, kIsWeb;
 import 'package:flutter/gestures.dart' show PointerScrollEvent;
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
-import 'package:rehlsw_core/rehlsw_core.dart' show DebugLog, Endpoint, NamedLists, ServerRecord, counted, noAddressTyped, noPortHosts, orderGames, parseAddresses, serverId, withPort;
+import 'package:rehlsw_core/rehlsw_core.dart' show DebugLog, Endpoint, NamedLists, ServerRecord, counted, listEntryId, noAddressTyped, noPortHosts, orderGames, parseAddresses, serverId, withPort;
 
 import '../../core/desktop.dart';
 import '../../core/host_caps.dart';
@@ -482,11 +482,11 @@ void showNote(BuildContext context, String title, String text, {bool copy = fals
 List<ListRow> _rowsForList(ServersModel m, String list) {
   final liveById = <String, ListRow>{
     if (m.lists.current == list)
-      for (final r in m.view) serverId(r.rec.host, r.rec.port): r,
+      for (final r in m.view) serverId(r.rec.host, r.rec.port, invite: r.rec.invite): r,
   };
   return <ListRow>[
     for (final e in m.lists.entries(list))
-      liveById[serverId(e.host, e.port)] ??
+      liveById[listEntryId(e)] ??
           ListRow(
             ServerRecord(
               name: e.title,
@@ -498,6 +498,8 @@ List<ListRow> _rowsForList(ServersModel m, String list) {
               host: e.host,
               port: e.port,
               queryPort: e.qport,
+              invite: e.invite,
+              joinCode: e.joinCode,
             ),
             query: Endpoint(e.host, e.qport > 0 ? e.qport : e.port),
             asked: false,
@@ -552,7 +554,7 @@ void showListMenu(BuildContext context, ServersModel m, String list, Offset at, 
     MenuEntry('Duplicate', onTap: () => m.duplicateList(list)),
     MenuEntry('Delete', enabled: m.lists.names.length > 1, onTap: () => confirmDeleteList(context, m, list)),
     const MenuEntry.separator(),
-    // 05 L21a: favorites of Half-Life and Steam found on this computer, each file a list of its own
+    // 05 L21a: favorites and history of Half-Life and Steam found on this computer, each file a list of its own
     for (final (label, kind, found) in <(String, String, List<String>)>[
       ('Import Half-Life favorites', 'Half-Life favorites.dat', files?.halfLifeFavorites() ?? const <String>[]),
       ('Import Steam favorites', 'Steam favorites.vdf', files?.steamFavorites() ?? const <String>[]),
@@ -561,6 +563,16 @@ void showListMenu(BuildContext context, ServersModel m, String list, Offset at, 
         label,
         enabled: found.isNotEmpty,
         onTap: () => showNote(context, label, [for (final f in found) m.importBytes(kind, files!.read(f))].join('\n')),
+      ),
+    for (final found in <List<String>>[files?.steamHistory() ?? const <String>[]])
+      MenuEntry(
+        'Import Steam history',
+        enabled: found.isNotEmpty,
+        onTap: () => showNote(
+          context,
+          'Import Steam history',
+          [for (final f in found) m.importSteamHistoryBytes(files!.read(f))].join('\n'),
+        ),
       ),
     MenuEntry('Import...', onTap: () => importListDialog(context, m, files)),
     MenuEntry(
@@ -618,7 +630,7 @@ void askReplace(BuildContext context, ListFiles? files, String p, VoidCallback s
 /// without a port; at most [max].
 List<String> addPreview(ServersModel m, String list, String text, {int max = 6}) {
   final (valid, bad) = parseAddresses(text);
-  final have = {for (final e in m.lists.entries(list)) serverId(e.host, e.port)};
+  final have = {for (final e in m.lists.entries(list)) listEntryId(e)};
   final noPort = noPortHosts(text);
   final out = <String>[
     for (final (h, p, q) in valid)

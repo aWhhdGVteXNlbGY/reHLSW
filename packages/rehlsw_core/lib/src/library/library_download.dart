@@ -1641,6 +1641,65 @@ String iwadFor(String gameKey, String options, Set<String> files) {
   return quoteArgs(t);
 }
 
+/// Appends missing flag groups from [manifestOptions] to [current] without duplicating existing flags.
+String _mergeManifestOptions(String current, String manifestOptions) {
+  final trimmed = current.trim();
+  if (trimmed.isEmpty) return manifestOptions;
+
+  const setFlags = <String>{'+set', '+seta', '+setu', '+sets'};
+  const repeatableFlags = <String>{'+exec', '-file', '+bind', '-mod'};
+
+  String groupKey(List<String> tokens, int start, int end) {
+    final flag = tokens[start].toLowerCase();
+    if (setFlags.contains(flag) && start + 1 < end) {
+      return '$flag ${tokens[start + 1].toLowerCase()}';
+    }
+    if (repeatableFlags.contains(flag)) {
+      return [for (var j = start; j < end; j++) tokens[j].toLowerCase()].join('\x00');
+    }
+    return flag;
+  }
+
+  final existing = splitOptions(trimmed);
+  final existingKeys = <String>{};
+  final existingPlain = <String>{};
+  for (var i = 0; i < existing.length;) {
+    final tok = existing[i];
+    if (tok.startsWith('-') || tok.startsWith('+')) {
+      var end = i + 1;
+      while (end < existing.length && !existing[end].startsWith('-') && !existing[end].startsWith('+')) {
+        end++;
+      }
+      existingKeys.add(groupKey(existing, i, end));
+      i = end;
+    } else {
+      existingPlain.add(tok.toLowerCase());
+      i++;
+    }
+  }
+
+  final incoming = splitOptions(manifestOptions);
+  final added = <String>[];
+  for (var i = 0; i < incoming.length;) {
+    final tok = incoming[i];
+    if (tok.startsWith('-') || tok.startsWith('+')) {
+      var end = i + 1;
+      while (end < incoming.length && !incoming[end].startsWith('-') && !incoming[end].startsWith('+')) {
+        end++;
+      }
+      final key = groupKey(incoming, i, end);
+      if (existingKeys.add(key)) {
+        added.addAll(incoming.sublist(i, end));
+      }
+      i = end;
+    } else {
+      if (existingPlain.add(tok.toLowerCase())) added.add(tok);
+      i++;
+    }
+  }
+  return added.isEmpty ? current : '$trimmed ${quoteArgs(added)}';
+}
+
 /// The steps after an install (G34): launch options, -iwad, launch of a kept item, the start settings written once, the join arguments.
 List<String> afterInstall(LibFs fs, LibraryEntry g, ClientManifest m, {bool keptItemInstalled = false, String newline = '\r\n'}) {
   final log = <String>[];
@@ -1648,9 +1707,12 @@ List<String> afterInstall(LibFs fs, LibraryEntry g, ClientManifest m, {bool kept
     g.launchOptions = g.launchOptions.trim().isEmpty ? m.launch : (g.launchOptions.contains(m.launch) ? g.launchOptions : '${g.launchOptions} ${m.launch}');
     log.add('Launch options: ${g.launchOptions}');
   }
-  if (m.options.isNotEmpty && !g.launchOptions.contains(m.options)) {
-    g.launchOptions = g.launchOptions.trim().isEmpty ? m.options : '${g.launchOptions} ${m.options}';
-    log.add('Launch options: ${g.launchOptions}');
+  if (m.options.isNotEmpty) {
+    final merged = _mergeManifestOptions(g.launchOptions, m.options);
+    if (merged != g.launchOptions) {
+      g.launchOptions = merged;
+      log.add('Launch options: ${g.launchOptions}');
+    }
   }
   if (m.iwads.isNotEmpty && !g.launchOptions.toLowerCase().contains('-iwad')) {
     final have = [for (final f in fs.files(g.path)) f.toLowerCase()];

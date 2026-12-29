@@ -152,10 +152,17 @@ class _MobileDetailsSheetState extends State<MobileDetailsSheet> {
     final directEndpoint = f.host.isNotEmpty && f.port > 0;
     final copyTarget = directEndpoint || f.invite.isNotEmpty ? r.address : '';
     final hasLiveRules = ctl.queries || wardogs;
+    final clusterCount = model.l4d2ValveClusterCount(f.host);
     final details = d != null && hasLiveRules && live != null && live.info != null
-        ? detailLines(model.catalog, d, live)
+        ? detailLines(model.catalog, d, live, valveIpClusterCount: clusterCount)
         : (live?.info != null || r.asked || f.version.isNotEmpty || f.rehldsWon != null
-            ? baselineDetailLines(model.catalog, d, live?.info ?? f)
+            ? baselineDetailLines(
+                model.catalog,
+                d,
+                live?.info ?? f,
+                answered: r.asked,
+                valveIpClusterCount: clusterCount,
+              )
             : const <(String, String)>[]);
     String? detail(String k) => details.where((x) => x.$1 == k).map((x) => x.$2).firstOrNull;
     final rwBaseGame = (live?.rehldsWon ?? f.rehldsWon)?.baseVersionNormalized ?? '';
@@ -427,7 +434,7 @@ class _MobileDetailsSheetState extends State<MobileDetailsSheet> {
       ('Players', r.row.playersWithQueue),
       if (f.map.isNotEmpty) ('Map', detailMapName(f.game, f.map)),
       if (addrText.isNotEmpty) (wardogs ? 'Join Code' : (directEndpoint ? 'IP address' : 'Address'), addrText),
-      for (final k in const <String>['Limits', 'Version', 'Clients', 'AddOns', 'Mutators', 'Anticheat'])
+      for (final k in const <String>['Difficulty', 'Server', 'Limits', 'Version', 'Clients', 'AddOns', 'Mutators', 'Anticheat'])
         if (detail(k) ?? (k == 'Version' ? detail('Server version') : null) case final String v)
           if (v.isNotEmpty) (k, trValue(v)),
     ];

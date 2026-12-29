@@ -203,12 +203,14 @@ bool startsDirect(LibraryEntry g) => g.useSteam == false && g.exePath.isNotEmpty
 /// Steam starts this entry: chosen in the options, else a Steam copy (G13a); a Steam find without a program always (G13b).
 bool startsUsingSteam(LibraryEntry g) => steamWithoutProgram(g) || (g.useSteam ?? (g.steamAppId > 0 || inSteamApps(g.exePath)));
 
-/// True when [g] is a Xash3D-FWGS entry (by gameKey or executable name).
-bool isXash3DEntry(LibraryEntry g) {
-  if (g.gameKey == 'halflife_xash3d') return true;
-  final base = pname(g.exePath).toLowerCase();
+/// True when [exePath] names a Xash3D-FWGS executable (`xash3d.exe`, `xash3d`, or `xash3d.sh`).
+bool isXash3DExe(String exePath) {
+  final base = pname(exePath.trim()).toLowerCase();
   return base == 'xash3d.exe' || base == 'xash3d' || base == 'xash3d.sh';
 }
+
+/// True when [g] is a Xash3D-FWGS entry (by gameKey or executable name).
+bool isXash3DEntry(LibraryEntry g) => g.gameKey == 'halflife_xash3d' || isXash3DExe(g.exePath);
 
 /// True when [candidate] repeats the trailing version token already shown at the end of [title]
 /// (for example "Adrenaline Gamer 6.6" + "6.6", "Counter-Strike 1.3" + "1.3", "ESF Beta 1.2" + "beta1.2").
@@ -641,7 +643,7 @@ class Library {
     return rows;
   }
 
-  /// Shortest distinguishing folder label (falling back to mod folder or exe filename) for colliding library rows.
+  /// Shortest distinguishing folder label (falling back to mod folder, exe filename, or combined folder + mod/exe) for colliding library rows.
   List<String> _distinctEntryTags(List<LibraryEntry> entries) {
     final segs = <List<String>>[
       for (final e in entries)
@@ -652,23 +654,46 @@ class Library {
         })(),
     ];
     final maxDepth = segs.fold<int>(0, (m, l) => l.length > m ? l.length : m);
+    bool allDistinct(List<String> labels, {bool requireNonEmpty = true}) =>
+        (!requireNonEmpty || labels.every((s) => s.isNotEmpty)) &&
+        {for (final s in labels) s.toLowerCase()}.length == labels.length;
+
+    List<String> folderLabels(int depth) => <String>[
+      for (final l in segs) l.isEmpty ? '' : l.sublist(l.length > depth ? l.length - depth : 0).join('/'),
+    ];
+
     for (var depth = 1; depth <= maxDepth; depth++) {
-      final labels = <String>[
-        for (final l in segs) l.isEmpty ? '' : l.sublist(l.length > depth ? l.length - depth : 0).join('/'),
-      ];
-      if (labels.every((s) => s.isNotEmpty) && {for (final s in labels) s.toLowerCase()}.length == labels.length) {
+      final labels = folderLabels(depth);
+      if (allDistinct(labels)) {
         return labels;
       }
     }
     final mods = <String>[for (final e in entries) modOf(e).trim()];
-    if (mods.every((s) => s.isNotEmpty) && {for (final s in mods) s.toLowerCase()}.length == mods.length) {
+    if (mods.any((s) => s.isNotEmpty) && allDistinct(mods, requireNonEmpty: false)) {
       return mods;
     }
     final exes = <String>[for (final e in entries) pname(e.exePath).trim()];
-    if (exes.every((s) => s.isNotEmpty) && {for (final s in exes) s.toLowerCase()}.length == exes.length) {
+    if (allDistinct(exes)) {
       return exes;
     }
-    return [for (final l in segs) l.isEmpty ? '' : l.last];
+    for (var depth = 1; depth <= maxDepth; depth++) {
+      final dirs = folderLabels(depth);
+      final dirMod = <String>[
+        for (var i = 0; i < entries.length; i++)
+          [if (dirs[i].isNotEmpty) dirs[i], if (mods[i].isNotEmpty) mods[i]].join(', '),
+      ];
+      if (allDistinct(dirMod)) {
+        return dirMod;
+      }
+      final dirModExe = <String>[
+        for (var i = 0; i < entries.length; i++)
+          [if (dirs[i].isNotEmpty) dirs[i], if (mods[i].isNotEmpty) mods[i], if (exes[i].isNotEmpty) exes[i]].join(', '),
+      ];
+      if (allDistinct(dirModExe)) {
+        return dirModExe;
+      }
+    }
+    return List<String>.filled(entries.length, '');
   }
 
   LibraryEntry? byId(String id) {

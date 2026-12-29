@@ -115,11 +115,16 @@ class AppLibrary {
     DownloadTransport? transport,
     this.redist = const {},
     int Function()? nowMs,
+    this.windows,
+    this.home,
   }) : fs = fs ?? const IoLibFs(),
        transport = transport ?? CheckRun.current.downloads(IoDownloadTransport()),
        nowMs = nowMs ?? (() => DateTime.now().millisecondsSinceEpoch) {
     changed.addListener(_invalidateDerived);
   }
+
+  final bool? windows;
+  final String? home;
 
   /// HTTP of the downloads and release facts (a fake in tests; never real files in tests).
   final DownloadTransport transport;
@@ -461,8 +466,8 @@ class AppLibrary {
   late final SteamLibrary steam = SteamLibrary(
     fs,
     registry: registry,
-    windows: Platform.isWindows,
-    home: Platform.environment['HOME'] ?? '',
+    windows: windows ?? Platform.isWindows,
+    home: home ?? (Platform.environment['HOME'] ?? ''),
   );
   // asked again every minute of running time (05 L32a)
   late final SteamInstalled steamInstalled = SteamInstalled(steam, nowMs: monoMs);
@@ -555,6 +560,11 @@ class AppLibrary {
       final modLow = lib.modOf(e).toLowerCase();
       if (modLow.isNotEmpty) {
         (existingMods[exeNorm] ??= <String>{}).add(modLow);
+      } else {
+        final keyMod = _standaloneGoldSrcModByKey[e.gameKey];
+        if (keyMod != null) {
+          (existingMods[exeNorm] ??= <String>{}).add(keyMod);
+        }
       }
       if (e.incomplete || exe.startsWith(r'\\') || exe.startsWith('//')) {
         continue;
@@ -777,6 +787,14 @@ class AppLibrary {
     'czero': 'cs_cz',
   };
 
+  /// Standalone GoldSrc mod game keys mapped to the mod folder they already represent.
+  static const Map<String, String> _standaloneGoldSrcModByKey = <String, String>{
+    'counterstrike16': 'cstrike',
+    'cs_cz': 'czero',
+    'dod_13': 'dod',
+    'tfc': 'tfc',
+  };
+
   /// Game names with a complete entry (installed, L29).
   Set<String> get installed {
     final cached = _installedCache;
@@ -861,6 +879,9 @@ class AppLibrary {
           ..workingDirectory = m.startInInstall ? dir : ''
           ..clientName = m.name
           ..connectArgs = m.connect;
+        if (e.launchOptions.trim().isEmpty && m.options.isNotEmpty) {
+          e.launchOptions = m.options;
+        }
       }
       if (e.exePath.isNotEmpty) {
         lib.undismissEntry(e);
@@ -1229,12 +1250,23 @@ class AppLibrary {
 
   late final JoinTemplates _templates = JoinTemplates(catalog);
 
+  String _xashCs16DefaultOptions() =>
+      clientsFor(clients, 'counterstrike16')
+          .where((m) => m.steamApp == 0 && isXash3DExe(m.exe) && m.options.isNotEmpty)
+          .firstOrNull
+          ?.options ??
+      '-game cstrike -nointro -console +http_useragent Half-Life';
+
+  static String _exactExeKey(String path) =>
+      Platform.isWindows ? pnorm(path) : path.trim().replaceAll(r'\', '/').replaceFirst(RegExp(r'/+$'), '');
+
   /// The entries a program file brings (G18): hl.exe its base game and every mod folder beside it, titled by its version;
   /// a Quake engine executable its base game and mod folders; another program itself. Each starts with the default
   /// parameters of its game's template.
   /// [title]: the name of the first entry when the user or the search gave one.
   List<LibraryEntry> _entriesFor(GameFinder finder, GameDef d, String exe, {String? title, bool manual = false}) {
-    final def = _templates.defaultOptions(d);
+    final xash = isXash3DExe(exe);
+    final def = (xash && d.key == 'counterstrike16') ? _xashCs16DefaultOptions() : _templates.defaultOptions(d);
     final gold = GameFinder.isGoldSrcExe(exe, d);
     final quake = !gold && GameFinder.isQuakeModExe(d);
     final client = sourcePortClientName(d.key, exe);
@@ -1383,6 +1415,15 @@ class AppLibrary {
         }
         changed = true;
       }
+      if ((isXash3DEntry(e) || e.gameKey == 'counterstrike16') &&
+          e.clientName.trim().toLowerCase() == 'cs16client (xash3d)') {
+        e.clientName = 'Xash3D FWGS';
+        changed = true;
+      }
+      if (isXash3DEntry(e) && e.buildVersion != null && e.buildVersion!.isNotEmpty) {
+        e.buildVersion = '';
+        changed = true;
+      }
       if (e.exePath.isNotEmpty) {
         final modFolder = lib.modOf(e);
         if (modFolder.isNotEmpty) {
@@ -1439,6 +1480,9 @@ class AppLibrary {
             ..clientName = m.name
             ..workingDirectory = e.workingDirectory.isNotEmpty ? e.workingDirectory : (m.startInInstall ? e.path : '')
             ..connectArgs = e.connectArgs.isNotEmpty ? e.connectArgs : m.connect;
+          if (e.launchOptions.trim().isEmpty && m.options.isNotEmpty) {
+            e.launchOptions = m.options;
+          }
           changed = true;
         }
       }
@@ -1482,7 +1526,7 @@ class AppLibrary {
             if (ver.isEmpty && d.key == 'halflife_won') {
               ver = RegExp(r'\(WON\s+([0-9.]+)\)$').firstMatch(e.title)?.group(1) ?? '';
             }
-            final t = finder.goldModTitle(mod, d, ver, hlDir: pdir(e.exePath));
+            final t = finder.goldModTitle(mod, d, ver, hlDir: pdir(e.exePath), exe: e.exePath);
             final newStripped = t.replaceFirst(versionTailRx, '').trim();
             final okUpdate = recheckRicochet || recheckTfc || newStripped.toLowerCase() != modLow;
             if (okUpdate && t != e.title) {
@@ -1510,6 +1554,58 @@ class AppLibrary {
           e.launchOptions = <String>[only, def].where((x) => x.isNotEmpty).join(' ');
           changed = true;
         }
+      }
+    }
+    // Deduplicate broken legacy CS 1.6 Xash3D pairs (counterstrike16 + auto-generated halflife_xash3d -game cstrike)
+    // sharing the exact same xash3d executable, while preserving legitimate user-created counterstrike16 copies.
+    final xashCs16ByExe = <String, LibraryEntry>{};
+    for (final e in lib.entries) {
+      if (e.gameKey == 'counterstrike16' && isXash3DExe(e.exePath)) {
+        final modLow = lib.modOf(e).toLowerCase();
+        if (modLow.isEmpty || modLow == 'cstrike') {
+          final exeKey = _exactExeKey(e.exePath);
+          final prev = xashCs16ByExe[exeKey];
+          if (prev == null || (lib.modOf(prev).isEmpty && modLow == 'cstrike')) {
+            xashCs16ByExe[exeKey] = e;
+          }
+        }
+      }
+    }
+    if (xashCs16ByExe.isNotEmpty) {
+      final dropIds = <String>{};
+      for (final kv in xashCs16ByExe.entries) {
+        final exeKey = kv.key;
+        final keep = kv.value;
+        var dropped = false;
+        var droppedOpts = '';
+        for (final other in lib.entries) {
+          if (other.id == keep.id || other.manual || other.iconFile.isNotEmpty || lib.isRenamed(other.id)) continue;
+          if (other.title.endsWith(' (copy)')) continue;
+          if (!isXash3DExe(other.exePath) || _exactExeKey(other.exePath) != exeKey) continue;
+          final otherMod = lib.modOf(other).toLowerCase();
+          final isDupAutoMod = other.gameKey == 'halflife_xash3d' && otherMod == 'cstrike';
+          if (isDupAutoMod) {
+            if (droppedOpts.isEmpty && other.launchOptions.trim().isNotEmpty) {
+              droppedOpts = other.launchOptions.trim();
+            }
+            dropIds.add(other.id);
+            dropped = true;
+          }
+        }
+        if (dropped) {
+          final curOpts = keep.launchOptions.trim();
+          if (curOpts.isEmpty) {
+            keep.launchOptions = droppedOpts.isNotEmpty ? droppedOpts : _xashCs16DefaultOptions();
+          } else if (lib.modOf(keep).isEmpty) {
+            keep.launchOptions = '-game cstrike $curOpts';
+          }
+          keep.clientName = 'Xash3D FWGS';
+        }
+      }
+      if (dropIds.isNotEmpty) {
+        lib.entries.removeWhere((e) => dropIds.contains(e.id));
+        noteRepair('dupXashCs16:${dropIds.length}');
+        changed = true;
       }
     }
     for (final (once, path) in [(first, marker), (qwFirst, qwMarker), (joinFirst, joinMarker)]) {

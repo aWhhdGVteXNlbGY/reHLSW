@@ -1,5 +1,7 @@
 // 07 J10d, J10c through the join flow: a join by Steam carries the launch options where the link can, and the
 // "Steam app ID" of the options is the Steam app of an entry without one.
+import 'dart:convert';
+
 import 'package:rehlsw_core/rehlsw_core.dart';
 import 'package:rehlsw_core/testing.dart';
 import 'package:test/test.dart';
@@ -43,12 +45,17 @@ void main() {
     expect(l.opened.single, startsWith('steam://run/${d.steamApp}//-nosplash%20'));
   });
 
-  test('07 J10d: steam://connect carries no launch options', () async {
+  test('07 J10d: cold Source Steam join with launch options uses steam://run while empty options stay on steam://connect', () async {
     final d = c.byKey('cs_source')!;
-    final e = JoinEntry(id: 's', title: d.name, gameKey: d.key, steamAppId: 240, launchOptions: '-console', useSteam: true);
-    final (out, l) = await join(e, JoinRow(host: '198.51.100.7', port: 27015, game: d.name));
-    expect(out.kind, 'steam');
-    expect(l.opened.single, 'steam://connect/198.51.100.7:27015');
+    final withOpts = JoinEntry(id: 's', title: d.name, gameKey: d.key, steamAppId: 240, launchOptions: '-console', useSteam: true);
+    final (out1, l1) = await join(withOpts, JoinRow(host: '198.51.100.7', port: 27015, game: d.name));
+    expect(out1.kind, 'steam');
+    expect(l1.opened.single, 'steam://run/240//-console%20%2Bconnect%20198.51.100.7%3A27015/');
+
+    final noOpts = JoinEntry(id: 's2', title: d.name, gameKey: d.key, steamAppId: 240, useSteam: true);
+    final (out2, l2) = await join(noOpts, JoinRow(host: '198.51.100.7', port: 27015, game: d.name));
+    expect(out2.kind, 'steam');
+    expect(l2.opened.single, 'steam://connect/198.51.100.7:27015');
   });
 
   test('renamed GoldSrc mod folders stay intact on non-reHLDSWON joins while base Half-Life still receives -game <serverFolder>', () async {
@@ -327,13 +334,11 @@ void main() {
     }
   });
 
-  test('Arma 3 launcher mode resolves saved password and prompts on locked servers, passing -password=<pw>', () async {
+  test('Arma 3 launcher mode keeps -password out of launcher handoff, guards non-standard qport, and masks passwords in JoinOutcome.detail', () async {
     final arma3 = c.byKey('arma3')!;
-    const lockedRow = JoinRow(host: '198.51.100.7', port: 2302, game: 'Arma 3', locked: true);
+    const lockedRow = JoinRow(host: '198.51.100.7', port: 2302, qport: 2303, game: 'Arma 3', locked: true);
 
-    // 1. Saved password is used without prompting and redacted in JoinLog.
-    final store = MemStore();
-    final savedPasswords = SavedPasswords(store)..answered('198.51.100.7', 2302, 's3cretPw', true);
+    // 1. Launcher mode never prompts for password and never passes -password= to Arma 3 Launcher.
     final clock1 = FakeClock();
     final ui1 = ScriptUi();
     final launcher1 = FakeLauncher();
@@ -343,7 +348,7 @@ void main() {
       clock: clock1,
       ui: ui1,
       launcher: launcher1,
-      passwords: savedPasswords,
+      passwords: SavedPasswords(MemStore()),
       settings: <String, String>{'join.mode.arma3': 'launcher'},
       history: History(),
       log: log1,
@@ -353,15 +358,16 @@ void main() {
     );
     final out1 = await clock1.run(() => flow1.connect(lockedRow, force: true, asked: true));
     expect(out1.kind, 'launcher');
+    expect(ui1.asked, isEmpty);
     expect(launcher1.started.single.file, r'C:\Steam\steam.exe');
-    expect(launcher1.started.single.args, ['-applaunch', '${arma3.steamApp}', '-connect=198.51.100.7', '-port=2302', '-password=s3cretPw']);
-    expect(log1.lines.join('\n'), isNot(contains('s3cretPw')));
+    expect(launcher1.started.single.args, ['-applaunch', '${arma3.steamApp}', '-connect=198.51.100.7', '-port=2302']);
+    expect(launcher1.started.single.args.join(' '), isNot(contains('-password')));
 
-    // 2. Without saved password, prompts ui.password and passes typed password; Cancel aborts.
+    // 2. Non-standard query port opens Arma 3 Launcher WITHOUT -connect/-port, copies address, and emits notice.
     final clock2 = FakeClock();
-    final ui2 = ScriptUi()..pw = (_) => const PasswordReply('typedPw9', false);
+    final ui2 = ScriptUi();
     final launcher2 = FakeLauncher();
-    final log2 = JoinLog();
+    final notices2 = <String>[];
     final flow2 = JoinFlow(
       catalog: c,
       clock: clock2,
@@ -370,38 +376,168 @@ void main() {
       passwords: SavedPasswords(MemStore()),
       settings: <String, String>{'join.mode.arma3': 'launcher'},
       history: History(),
-      log: log2,
+      log: JoinLog(),
       quick: (r) async => null,
       resolve: (h, ms) async => '198.51.100.7',
-    );
-    final out2 = await clock2.run(() => flow2.connect(lockedRow, force: true, asked: true));
+      findSteamExe: () => r'C:\Steam\steam.exe',
+    )..notice = notices2.add;
+    const weirdQportRow = JoinRow(host: '198.51.100.7', port: 2302, qport: 2317, game: 'Arma 3');
+    final out2 = await clock2.run(() => flow2.connect(weirdQportRow, force: true, asked: true));
     expect(out2.kind, 'launcher');
-    expect(launcher2.opened.single, 'steam://run/107410//-connect%3D198.51.100.7%20-port%3D2302%20-password%3DtypedPw9/');
-    expect(log2.lines.join('\n'), isNot(contains('typedPw9')));
+    expect(launcher2.started.single.args, ['-applaunch', '${arma3.steamApp}']);
+    expect(ui2.clip, '198.51.100.7:2302');
+    expect(notices2.single, contains('2317'));
 
-    // 3. Cancelling password dialog aborts Arma 3 launcher join.
+    // 3. Direct join masks raw password in JoinOutcome.detail (both -applaunch and steam://run).
     final clock3 = FakeClock();
-    final ui3 = ScriptUi()..pw = (_) => null;
+    final ui3 = ScriptUi()..pw = (_) => const PasswordReply('s3cretPw', false);
     final launcher3 = FakeLauncher();
+    final log3 = JoinLog();
     final flow3 = JoinFlow(
       catalog: c,
       clock: clock3,
       ui: ui3,
       launcher: launcher3,
       passwords: SavedPasswords(MemStore()),
-      settings: <String, String>{'join.mode.arma3': 'launcher'},
+      settings: <String, String>{},
+      history: History(),
+      log: log3,
+      entries: const [
+        JoinEntry(
+          id: 'a3-1',
+          title: 'Arma 3',
+          exe: r'C:\Steam\steamapps\common\Arma 3\arma3_x64.exe',
+          gameKey: 'arma3',
+          steamAppId: 107410,
+          direct: true,
+        ),
+      ],
+      quick: (r) async => null,
+      resolve: (h, ms) async => '198.51.100.7',
+      findSteamExe: () => r'C:\Steam\steam.exe',
+      armaJoin: (r, {required isDayz}) async => const Arma3JoinDecision.direct(),
+    );
+    final out3 = await clock3.run(() => flow3.connect(lockedRow, force: true, asked: true));
+    expect(out3.kind, 'steam');
+    expect(launcher3.started.single.args, contains('-password=s3cretPw'));
+    expect(out3.detail, isNot(contains('s3cretPw')));
+    expect(out3.detail, contains('****'));
+    expect(log3.lines.join('\n'), isNot(contains('s3cretPw')));
+
+    // Also verify _steamOrExe (no library entry) masks password in JoinOutcome.detail.
+    final clock4 = FakeClock();
+    final ui4 = ScriptUi()
+      ..pw = ((_) => const PasswordReply('s3cretPw2', false))
+      ..answer = ((t, b) => 'Steam');
+    final launcher4 = FakeLauncher();
+    final flow4 = JoinFlow(
+      catalog: c,
+      clock: clock4,
+      ui: ui4,
+      launcher: launcher4,
+      passwords: SavedPasswords(MemStore()),
+      settings: <String, String>{},
       history: History(),
       log: JoinLog(),
       quick: (r) async => null,
       resolve: (h, ms) async => '198.51.100.7',
+      steamInstalled: (_) => true,
+      armaJoin: (r, {required isDayz}) async => const Arma3JoinDecision.direct(),
     );
-    final out3 = await clock3.run(() => flow3.connect(lockedRow, force: true, asked: true));
-    expect(out3.kind, 'cancel');
-    expect(launcher3.opened, isEmpty);
-    expect(launcher3.started, isEmpty);
+    final out4 = await clock4.run(() => flow4.connect(lockedRow, force: true, asked: true));
+    expect(out4.kind, 'steam');
+    expect(out4.detail, isNot(contains('s3cretPw2')));
+    expect(out4.detail, contains('****'));
+
+    // Password containing `~` (percent-encoded as %7E in steam://run URLs) is redacted everywhere.
+    final clock5 = FakeClock();
+    final ui5 = ScriptUi()
+      ..pw = ((_) => const PasswordReply('ab~cd', false))
+      ..answer = ((t, b) => 'Steam');
+    final launcher5 = FakeLauncher();
+    final log5 = JoinLog();
+    final flow5 = JoinFlow(
+      catalog: c,
+      clock: clock5,
+      ui: ui5,
+      launcher: launcher5,
+      passwords: SavedPasswords(MemStore()),
+      settings: <String, String>{},
+      history: History(),
+      log: log5,
+      quick: (r) async => null,
+      resolve: (h, ms) async => '198.51.100.7',
+      steamInstalled: (_) => true,
+      armaJoin: (r, {required isDayz}) async => const Arma3JoinDecision.direct(),
+    );
+    final out5 = await clock5.run(() => flow5.connect(lockedRow, force: true, asked: true));
+    expect(out5.kind, 'steam');
+    expect(launcher5.opened.single, contains('ab%7Ecd'));
+    expect(out5.detail, isNot(contains('ab~cd')));
+    expect(out5.detail, isNot(contains('ab%7Ecd')));
+    expect(out5.detail, contains('****'));
+    expect(log5.lines.join('\n'), isNot(contains('ab~cd')));
+    expect(log5.lines.join('\n'), isNot(contains('ab%7Ecd')));
+
+    // _steamOrExe returns steamModsTooLongText (not 'Not a valid address.') when -mod= exceeds steam://run limit.
+    final clock6 = FakeClock();
+    final ui6 = ScriptUi()..answer = ((t, b) => 'Steam');
+    final hugeMods = '-mod=${List.generate(50, (i) => 'C:\\Steam\\steamapps\\workshop\\content\\107410\\${200000000 + i}').join(';')}';
+    final flow6 = JoinFlow(
+      catalog: c,
+      clock: clock6,
+      ui: ui6,
+      launcher: FakeLauncher(),
+      passwords: SavedPasswords(MemStore()),
+      settings: <String, String>{},
+      history: History(),
+      log: JoinLog(),
+      quick: (r) async => null,
+      resolve: (h, ms) async => '198.51.100.7',
+      steamInstalled: (_) => true,
+      armaJoin: (r, {required isDayz}) async => Arma3JoinDecision.direct(hugeMods),
+    );
+    final out6 = await clock6.run(() => flow6.connect(const JoinRow(host: '198.51.100.7', port: 2302, game: 'Arma 3'), force: true, asked: true));
+    expect(out6.kind, 'failed');
+    expect(out6.detail, steamModsTooLongText);
+
+    // Manual Retry presses are not silently cancelled after attempt 20.
+    final clock7 = FakeClock();
+    final launcher7 = FakeLauncher();
+    var retryCount = 0;
+    final flow7 = JoinFlow(
+      catalog: c,
+      clock: clock7,
+      ui: ScriptUi(),
+      launcher: launcher7,
+      passwords: SavedPasswords(MemStore()),
+      settings: <String, String>{},
+      history: History(),
+      log: JoinLog(),
+      entries: const [
+        JoinEntry(
+          id: 'a3-retry',
+          title: 'Arma 3',
+          exe: r'C:\Steam\steamapps\common\Arma 3\arma3_x64.exe',
+          gameKey: 'arma3',
+          steamAppId: 107410,
+          direct: true,
+        ),
+      ],
+      quick: (r) async => null,
+      resolve: (h, ms) async => '198.51.100.7',
+      findSteamExe: () => r'C:\Steam\steam.exe',
+      armaJoin: (r, {required isDayz}) async {
+        retryCount++;
+        return retryCount <= 25 ? const Arma3JoinDecision.retry() : const Arma3JoinDecision.direct();
+      },
+    );
+    final out7 = await clock7.run(() => flow7.connect(const JoinRow(host: '198.51.100.7', port: 2302, game: 'Arma 3'), force: true, asked: true));
+    expect(retryCount, 26);
+    expect(out7.kind, 'steam');
   });
 
-  test('anti-cheat Steam game never falls through to bare executable when both steamClientExe and steamRunUrl are unavailable', () {
+  test('anti-cheat Steam game returns dedicated error when -mod= exceeds steam://run 1500-char limit and never falls through to bare executable', () {
     final arma3 = c.byKey('arma3')!;
     final hugeMods = '-mod=${List.generate(50, (i) => 'C:\\Steam\\steamapps\\workshop\\content\\107410\\${200000000 + i}').join(';')}';
     expect(hugeMods.length, greaterThan(1800));
@@ -423,7 +559,52 @@ void main() {
     );
     expect(plan.kind, StartKind.none, reason: 'must never fall through to bare arma3_x64.exe');
     expect(plan.canStart, isFalse);
-    expect(plan.reason, steamNotOpenText);
+    expect(plan.reason, steamModsTooLongText);
+
+    // Non-mod Steam URL failure still returns generic steamNotOpenText.
+    final nonModTooLong = planStart(
+      entry,
+      def: arma3,
+      join: JoinTarget(['-noLauncher', '+extra', 'x' * 2000]),
+      launcherDirect: true,
+      windows: true,
+      steamClientExe: null,
+    );
+    expect(nonModTooLong.kind, StartKind.none);
+    expect(nonModTooLong.reason, steamNotOpenText);
+  });
+
+  test('manual -mod= in launchOptions is replaced rather than duplicated when server join args include -mod=', () {
+    final arma3 = c.byKey('arma3')!;
+    const entry = JoinEntry(
+      id: 'a3-manual-mod',
+      title: 'Arma 3',
+      exe: r'C:\Steam\steamapps\common\Arma 3\arma3_x64.exe',
+      gameKey: 'arma3',
+      steamAppId: 107410,
+      launchOptions: '-nosplash -mod=@OldManualMod -skipIntro',
+      direct: true,
+    );
+    final plan = planStart(
+      entry,
+      def: arma3,
+      join: const JoinTarget(['-noLauncher', '-useBE', '-connect=198.51.100.7', '-port=2302', r'-mod=C:\WS\450814997']),
+      launcherDirect: true,
+      windows: true,
+      steamClientExe: r'C:\Steam\steam.exe',
+    );
+    expect(plan.spec, isNotNull);
+    final modArgs = plan.spec!.args.where((a) => a.toLowerCase().startsWith('-mod=')).toList();
+    expect(modArgs, [r'-mod=C:\WS\450814997']);
+    expect(plan.spec!.args, contains('-nosplash'));
+    expect(plan.spec!.args, contains('-skipIntro'));
+
+    final directSpec = launchSpec(
+      entry,
+      const ['-noLauncher', '-connect=198.51.100.7', '-port=2302', r'-mod=C:\WS\450814997'],
+      windows: true,
+    );
+    expect(directSpec.args.where((a) => a.toLowerCase().startsWith('-mod=')).toList(), [r'-mod=C:\WS\450814997']);
   });
 
   test('Source game under steamapps joins protocol-17 server without Half-Life protocol mismatch', () async {
@@ -680,6 +861,681 @@ void main() {
       expect(out.kind, 'steam');
       expect(launcher.started, isEmpty);
       expect(launcher.opened.single, 'steam://connect/198.51.100.15:27015');
+    });
+  });
+
+  group('Steam -applaunch cold join, Source warm start, exact -game stripping, and Install in Steam', () {
+    test('L4D2 cold join uses -applaunch, warm join uses steam://connect, empty options use steam://connect, missing steam.exe uses steam://run', () async {
+      final l4d2 = c.byKey('left4dead2')!;
+      const l4d2Opts = JoinEntry(
+        id: 'l4d2',
+        title: 'Left 4 Dead 2',
+        exe: r'C:\Steam\steamapps\common\Left 4 Dead 2\left4dead2.exe',
+        gameKey: 'left4dead2',
+        steamAppId: 550,
+        launchOptions: '-game left4dead2 -console -novid',
+        useSteam: true,
+        startSteam: true,
+      );
+      const l4d2Empty = JoinEntry(
+        id: 'l4d2-empty',
+        title: 'Left 4 Dead 2',
+        exe: r'C:\Steam\steamapps\common\Left 4 Dead 2\left4dead2.exe',
+        gameKey: 'left4dead2',
+        steamAppId: 550,
+        useSteam: true,
+        startSteam: true,
+      );
+      const row = JoinRow(host: '198.51.100.55', port: 27015, game: 'Left 4 Dead 2', folder: 'left4dead2');
+
+      // 1. Cold join with options and steam.exe -> steam.exe -applaunch 550 -console -novid +connect ...
+      final coldPlan = planStart(
+        l4d2Opts,
+        def: l4d2,
+        join: const JoinTarget(['-game', 'left4dead2', '+connect', '198.51.100.55:27015'], ipv4: '198.51.100.55', port: 27015, folder: 'left4dead2'),
+        windows: true,
+        steamClientExe: r'C:\Steam\steam.exe',
+      );
+      expect(coldPlan.kind, StartKind.steam);
+      expect(coldPlan.spec?.file, r'C:\Steam\steam.exe');
+      expect(coldPlan.spec?.args, ['-applaunch', '550', '-console', '-novid', '+connect', '198.51.100.55:27015']);
+      expect(coldPlan.joinArgs, ['+connect', '198.51.100.55:27015']);
+
+      // 2. Warm join via JoinFlow (isSteamAppRunning == true) -> steam://connect, never -applaunch.
+      final clockWarm = FakeClock();
+      final launcherWarm = FakeLauncher();
+      final logWarm = JoinLog();
+      final flowWarm = JoinFlow(
+        catalog: c,
+        clock: clockWarm,
+        ui: ScriptUi(),
+        launcher: launcherWarm,
+        passwords: SavedPasswords(MemStore()),
+        settings: const <String, String>{},
+        history: History(),
+        log: logWarm,
+        entries: const [l4d2Opts],
+        quick: (r) async => null,
+        resolve: (h, ms) async => '198.51.100.55',
+        findSteamExe: () => r'C:\Steam\steam.exe',
+        isSteamAppRunning: (app, e, d) => app == 550,
+      );
+      final warmOut = await clockWarm.run(() => flowWarm.connect(row, force: true, asked: true));
+      expect(warmOut.kind, 'steam');
+      expect(launcherWarm.started, isEmpty);
+      expect(launcherWarm.opened.single, 'steam://connect/198.51.100.55:27015');
+      expect(logWarm.lines.join('\n'), contains('Join (Steam, already running):'));
+
+      // Warm join via unique process fallback with Linux 15-char comm truncation (`left4dead2_linu`).
+      final clockWarmLin = FakeClock();
+      final launcherWarmLin = FakeLauncher();
+      final flowWarmLin = JoinFlow(
+        catalog: c,
+        clock: clockWarmLin,
+        ui: ScriptUi(),
+        launcher: launcherWarmLin,
+        passwords: SavedPasswords(MemStore()),
+        settings: const <String, String>{},
+        history: History(),
+        log: JoinLog(),
+        entries: [l4d2Opts.copyWith(exe: '/home/u/.steam/steam/steamapps/common/Left 4 Dead 2/left4dead2_linux')],
+        quick: (r) async => null,
+        resolve: (h, ms) async => '198.51.100.55',
+        findSteamExe: () => '/usr/bin/steam',
+        runningProcesses: () => const {'left4dead2_linu'},
+        windows: false,
+      );
+      final warmLinOut = await clockWarmLin.run(() => flowWarmLin.connect(row, force: true, asked: true));
+      expect(warmLinOut.kind, 'steam');
+      expect(launcherWarmLin.started, isEmpty);
+      expect(launcherWarmLin.opened.single, 'steam://connect/198.51.100.55:27015');
+
+      // 3. Empty options cold join -> steam://connect.
+      final emptyPlan = planStart(
+        l4d2Empty,
+        def: l4d2,
+        join: const JoinTarget(['+connect', '198.51.100.55:27015'], ipv4: '198.51.100.55', port: 27015),
+        windows: true,
+        steamClientExe: r'C:\Steam\steam.exe',
+      );
+      expect(emptyPlan.kind, StartKind.steam);
+      expect(emptyPlan.spec, isNull);
+      expect(emptyPlan.url, 'steam://connect/198.51.100.55:27015');
+
+      // 4. Missing steam.exe fallback -> steam://run/550//...
+      final fallbackPlan = planStart(
+        l4d2Opts,
+        def: l4d2,
+        join: const JoinTarget(['+connect', '198.51.100.55:27015'], ipv4: '198.51.100.55', port: 27015),
+        windows: true,
+      );
+      expect(fallbackPlan.kind, StartKind.steam);
+      expect(fallbackPlan.spec, isNull);
+      expect(fallbackPlan.url, 'steam://run/550//-console%20-novid%20%2Bconnect%20198.51.100.55%3A27015/');
+
+      // 5. Play without server: -applaunch with steamClientExe, steam://run without steamClientExe, rungameid when empty.
+      final playAppLaunch = planStart(l4d2Opts, def: l4d2, windows: true, steamClientExe: r'C:\Steam\steam.exe');
+      expect(playAppLaunch.kind, StartKind.steam);
+      expect(playAppLaunch.spec?.file, r'C:\Steam\steam.exe');
+      expect(playAppLaunch.spec?.args, ['-applaunch', '550', '-console', '-novid']);
+
+      final playUrl = planStart(l4d2Opts, def: l4d2, windows: true);
+      expect(playUrl.spec, isNull);
+      expect(playUrl.url, 'steam://run/550//-console%20-novid/');
+
+      final playEmpty = planStart(l4d2Empty, def: l4d2, windows: true, steamClientExe: r'C:\Steam\steam.exe');
+      expect(playEmpty.spec, isNull);
+      expect(playEmpty.url, 'steam://rungameid/550');
+
+      // 6. Oversized URI fallback on a VAC Steam game never falls through to launching bare executable directly.
+      final oversized = planStart(
+        l4d2Opts,
+        def: l4d2,
+        join: JoinTarget(['+connect', '198.51.100.55:27015', '+extra', 'x' * 2000]),
+        windows: true,
+      );
+      expect(oversized.kind, StartKind.none);
+      expect(oversized.spec, isNull);
+      expect(oversized.reason, steamNotOpenText);
+    });
+
+    test('ownBaseModBySteamApp strips exact base mod only and preserves mods on HL 70, CS:S 240 cspromod, and Source SDK Base', () {
+      expect(ownBaseModBySteamApp.length, 33);
+      // Standalone apps strip their own base mod (case-insensitive, all pairs).
+      expect(steamOptions(440, '-game TF -novid -GAME tf -console'), ['-novid', '-console']);
+      expect(steamOptions(240, '-game cstrike -console'), ['-console']);
+      expect(steamOptions(730, '-novid -game csgo -high'), ['-novid', '-high']);
+      expect(steamOptions(4465480, '-game csgo -console'), ['-console']);
+      expect(steamOptions(4000, '-game garrysmod -console'), ['-console']);
+      expect(steamOptions(10, '-game cstrike -console'), ['-console']);
+      expect(steamOptions(550, '-game left4dead2 -console -novid'), ['-console', '-novid']);
+      expect(steamOptions(70, '-game valve -console'), ['-console']);
+
+      // Base host apps MUST keep non-base -game <mod>.
+      expect(steamOptions(70, '-game ns -console'), ['-game', 'ns', '-console']);
+      expect(steamOptions(70, '-game cstrike -console'), ['-game', 'cstrike', '-console']);
+      expect(steamOptions(240, '-game cspromod -console'), ['-game', 'cspromod', '-console']);
+      expect(steamOptions(243750, '-game hidden -console'), ['-game', 'hidden', '-console']);
+      expect(steamOptions(218, '-game zps -console'), ['-game', 'zps', '-console']);
+      expect(steamOptions(215, '-game insurgency -console'), ['-game', 'insurgency', '-console']);
+      expect(steamOptions(220, '-game synergy -console'), ['-game', 'synergy', '-console']);
+
+      // withGoldSrcMod avoids redundant -game <ownBaseMod> when useSteam is true, keeps it for direct hl.exe or HL 70 mods.
+      final cs16 = c.byKey('counterstrike16')!;
+      const csSteam = JoinEntry(
+        id: 'cs-s',
+        title: 'Counter-Strike 1.6',
+        exe: r'C:\Steam\steamapps\common\Half-Life\hl.exe',
+        gameKey: 'counterstrike16',
+        steamAppId: 10,
+        useSteam: true,
+      );
+      expect(withGoldSrcMod(cs16, csSteam, ['+connect', '1.2.3.4:27015'], mod: 'cstrike'), ['+connect', '1.2.3.4:27015']);
+      expect(
+        withGoldSrcMod(cs16, csSteam.copyWith(useSteam: false, direct: true), ['+connect', '1.2.3.4:27015'], mod: 'cstrike'),
+        ['-game', 'cstrike', '+connect', '1.2.3.4:27015'],
+      );
+      final hl = c.byKey('halflife_steam')!;
+      const hlSteam = JoinEntry(
+        id: 'hl-s',
+        title: 'Half-Life (Steam)',
+        exe: r'C:\Steam\steamapps\common\Half-Life\hl.exe',
+        gameKey: 'halflife_steam',
+        steamAppId: 70,
+        useSteam: true,
+      );
+      expect(withGoldSrcMod(hl, hlSteam, ['+connect', '1.2.3.4:27015'], mod: 'ns'), ['-game', 'ns', '+connect', '1.2.3.4:27015']);
+    });
+
+    test('Unturned, Space Engineers, Quake Live, and V Rising keep their exact routing even with launch options', () {
+      // Unturned (password-mode: none) stays on steam://connect.
+      final unturned = c.byKey('unturned')!;
+      final unturnedPlan = planStart(
+        JoinEntry(id: 'u', title: unturned.name, gameKey: unturned.key, steamAppId: unturned.steamApp, launchOptions: '-nographics', useSteam: true),
+        def: unturned,
+        join: const JoinTarget(['+connect', '198.51.100.7:27015'], ipv4: '198.51.100.7', port: 27015),
+        windows: true,
+        steamClientExe: r'C:\Steam\steam.exe',
+      );
+      expect(unturnedPlan.spec, isNull);
+      expect(unturnedPlan.url, 'steam://connect/198.51.100.7:27015');
+
+      // Space Engineers (password-mode: none) stays on steam://connect.
+      final se = c.byKey('spaceengineers')!;
+      final sePlan = planStart(
+        JoinEntry(id: 'se', title: se.name, gameKey: se.key, steamAppId: se.steamApp, launchOptions: '-skipintro', useSteam: true),
+        def: se,
+        join: const JoinTarget(['+connect', '198.51.100.7:27016'], ipv4: '198.51.100.7', port: 27016),
+        windows: true,
+        steamClientExe: r'C:\Steam\steam.exe',
+      );
+      expect(sePlan.spec, isNull);
+      expect(sePlan.url, 'steam://connect/198.51.100.7:27016');
+
+      // Quake Live (steamNoConnect) always uses run() even when warmRunning is true.
+      final ql = c.byKey('quakelive')!;
+      final qlPlan = planStart(
+        JoinEntry(id: 'ql', title: ql.name, gameKey: ql.key, steamAppId: ql.steamApp, launchOptions: '+set r_fullscreen 0', useSteam: true),
+        def: ql,
+        join: const JoinTarget(['+connect', '198.51.100.7:27960'], ipv4: '198.51.100.7', port: 27960),
+        windows: true,
+        steamClientExe: r'C:\Steam\steam.exe',
+        warmRunning: true,
+      );
+      expect(qlPlan.spec?.file, r'C:\Steam\steam.exe');
+      expect(qlPlan.spec?.args, ['-applaunch', '${ql.steamApp}', '+set', 'r_fullscreen', '0', '+connect', '198.51.100.7:27960']);
+
+      // V Rising keeps StunBase64URL connect token path.
+      final vr = c.byKey('vrising')!;
+      final vrPlan = planStart(
+        JoinEntry(id: 'vr', title: vr.name, gameKey: vr.key, steamAppId: vr.steamApp, launchOptions: '-console', useSteam: true),
+        def: vr,
+        join: const JoinTarget([], ipv4: '198.51.100.7', port: 9876, gamePort: 9876, queryPort: 9877),
+        windows: true,
+        steamClientExe: r'C:\Steam\steam.exe',
+      );
+      expect(vrPlan.spec, isNull);
+      expect(vrPlan.url, startsWith('steam://run/1604030//connect='));
+    });
+
+    test('Install in Steam (steam://install) vs Steam Store (https) in Path A, Path B, delisted AppIDs, and precedence', () async {
+      expect(steamUrlRx.hasMatch('steam://install/550'), isTrue);
+      expect(steamUrlRx.hasMatch('steam://install/4465480'), isTrue);
+      expect(steamUrlRx.hasMatch('steam://install/13210'), isTrue);
+      expect(steamUrlRx.hasMatch('steam://install/abc'), isFalse);
+
+      // Path A (_steamOrExe): Steam client present -> Install in Steam -> steam://install/550, no History.
+      final clock1 = FakeClock();
+      final ui1 = ScriptUi()..answer = (t, b) => b.contains('Install in Steam') ? 'Install in Steam' : 'Cancel';
+      final launcher1 = FakeLauncher();
+      final history1 = History();
+      final flow1 = JoinFlow(
+        catalog: c,
+        clock: clock1,
+        ui: ui1,
+        launcher: launcher1,
+        passwords: SavedPasswords(MemStore()),
+        settings: const <String, String>{},
+        history: history1,
+        log: JoinLog(),
+        quick: (r) async => null,
+        steamInstalled: (_) => false,
+        hasSteamClient: () => true,
+      );
+      final out1 = await clock1.run(
+        () => flow1.connect(const JoinRow(host: '198.51.100.55', port: 27015, game: 'Left 4 Dead 2'), force: true, asked: true),
+      );
+      expect(out1.kind, 'steam');
+      expect(out1.detail, 'install');
+      expect(launcher1.opened.single, 'steam://install/550');
+      expect(history1.all, isEmpty);
+
+      // Path A (_steamOrExe): Steam client absent -> Steam Store -> https://store.steampowered.com/app/550/, no History.
+      final clock2 = FakeClock();
+      final ui2 = ScriptUi()..answer = (t, b) => b.contains('Steam Store') ? 'Steam Store' : 'Cancel';
+      final launcher2 = FakeLauncher();
+      final history2 = History();
+      final flow2 = JoinFlow(
+        catalog: c,
+        clock: clock2,
+        ui: ui2,
+        launcher: launcher2,
+        passwords: SavedPasswords(MemStore()),
+        settings: const <String, String>{},
+        history: history2,
+        log: JoinLog(),
+        quick: (r) async => null,
+        steamInstalled: (_) => false,
+        hasSteamClient: () => false,
+      );
+      final out2 = await clock2.run(
+        () => flow2.connect(const JoinRow(host: '198.51.100.55', port: 27015, game: 'Left 4 Dead 2'), force: true, asked: true),
+      );
+      expect(out2.kind, 'steam');
+      expect(out2.detail, 'store');
+      expect(launcher2.opened.single, 'https://store.steampowered.com/app/550/');
+      expect(history2.all, isEmpty);
+
+      // Path B (gameRequired / getGameLink): Steam present vs absent, delisted AppIDs, and download/client precedence.
+      final cod4 = c.byKey('callofduty4')!;
+      final cod4Steam = gameRequired(cod4.name, cod4, hasSteam: true);
+      expect((cod4Steam.second, cod4Steam.secondUrl), ('Install in Steam', 'steam://install/${cod4.steamApp}'));
+      final cod4NoSteam = gameRequired(cod4.name, cod4, hasSteam: false);
+      expect((cod4NoSteam.second, cod4NoSteam.secondUrl), ('Steam Store', 'https://store.steampowered.com/app/${cod4.steamApp}/'));
+
+      // Delisted AppIDs (4465480 CS:GO Legacy, 13210 UT3) use steam://install/<app> when Steam is present.
+      const delistedCsgo = GameDef(key: 'csgo_legacy', name: 'CS:GO Legacy', family: 'goldsrc', steamApp: 4465480);
+      const delistedUt3 = GameDef(key: 'ut3', name: 'Unreal Tournament 3', family: 'ut', steamApp: 13210);
+      expect(getGameLink(delistedCsgo, hasSteam: true), ('Install in Steam', 'steam://install/4465480'));
+      expect(getGameLink(delistedUt3, hasSteam: true), ('Install in Steam', 'steam://install/13210'));
+
+      // Precedence: d.download beats d.steamApp even when hasSteam is true.
+      for (final key in const ['ut99', 'ut2004', 'unreal']) {
+        final d = c.byKey(key);
+        if (d != null && (d.download?.isNotEmpty ?? false)) {
+          final r = gameRequired(d.name, d, hasSteam: true);
+          expect(r.second, 'Download Client', reason: key);
+          expect(r.secondUrl, d.download, reason: key);
+        }
+      }
+
+      // Precedence: gamedownloader manifest beats d.steamApp even when hasSteam is true.
+      final doom3 = c.byKey('doom3')!;
+      final fakeManifest = ClientManifest()
+        ..name = 'dhewm3'
+        ..games = const ['doom3']
+        ..items.add(ClientItem(name: 'dhewm3', spec: 'github:dhewm/dhewm3/dhewm3.zip', required: true));
+      final doom3Req = gameRequired(doom3.name, doom3, clients: [fakeManifest], hasSteam: true);
+      expect(doom3Req.second, GameRequired.installClientLabel);
+      expect(doom3Req.secondUrl, isNull);
+    });
+
+    test('H1: CS:S with -game cspromod joining vanilla CS:S strips wrong -game and syncs steamArgs with spec', () {
+      final css = c.byKey('cs_source')!;
+      const cssModEntry = JoinEntry(
+        id: 'css-mod',
+        title: 'Counter-Strike: Source',
+        exe: r'C:\Steam\steamapps\common\Counter-Strike Source\cstrike_win64.exe',
+        gameKey: 'cs_source',
+        steamAppId: 240,
+        launchOptions: '-game cspromod -console',
+        useSteam: true,
+      );
+      final plan = planStart(
+        cssModEntry,
+        def: css,
+        join: const JoinTarget(
+          ['-game', 'cstrike', '+connect', '198.51.100.24:27015'],
+          ipv4: '198.51.100.24',
+          port: 27015,
+          folder: 'cstrike',
+        ),
+        windows: true,
+        steamClientExe: r'C:\Steam\steam.exe',
+      );
+      expect(plan.kind, StartKind.steam);
+      expect(plan.spec?.file, r'C:\Steam\steam.exe');
+      expect(plan.spec?.args, ['-applaunch', '240', '-console', '+connect', '198.51.100.24:27015']);
+      expect(plan.steamArgs, ['-console', '+connect', '198.51.100.24:27015']);
+      expect(plan.joinArgs, ['+connect', '198.51.100.24:27015']);
+
+      // Repeated -game pairs and dangling trailing -game are all stripped cleanly.
+      final repeatedPlan = planStart(
+        cssModEntry.copyWith(launchOptions: '-GAME cspromod -novid -game other -game'),
+        def: css,
+        join: const JoinTarget(
+          ['-GAME', 'cstrike', '+connect', '198.51.100.24:27015'],
+          ipv4: '198.51.100.24',
+          port: 27015,
+          folder: 'cstrike',
+        ),
+        windows: true,
+        steamClientExe: r'C:\Steam\steam.exe',
+      );
+      expect(repeatedPlan.spec?.args, ['-applaunch', '240', '-novid', '+connect', '198.51.100.24:27015']);
+      expect(repeatedPlan.steamArgs, ['-novid', '+connect', '198.51.100.24:27015']);
+
+      // withGoldSrcMod checks -game case-insensitively.
+      final cs16 = c.byKey('counterstrike16')!;
+      const csDirect = JoinEntry(
+        id: 'cs-d',
+        title: 'Counter-Strike 1.6',
+        exe: r'C:\Steam\steamapps\common\Half-Life\hl.exe',
+        gameKey: 'counterstrike16',
+        steamAppId: 10,
+        direct: true,
+      );
+      expect(
+        withGoldSrcMod(cs16, csDirect, ['-GAME', 'cstrike', '+connect', '198.51.100.24:27015'], mod: 'cstrike'),
+        ['-GAME', 'cstrike', '+connect', '198.51.100.24:27015'],
+      );
+    });
+
+    test('H2: running CS 1.6 or WON hl.exe does not trigger false warm-start for other GoldSrc AppIDs, and isSteamAppRunning runs once', () async {
+      const dodEntry = JoinEntry(
+        id: 'dod-s',
+        title: 'Day of Defeat',
+        exe: r'C:\Steam\steamapps\common\Half-Life\hl.exe',
+        gameKey: 'dod_13',
+        steamAppId: 30,
+        launchOptions: '-game dod -console',
+        useSteam: true,
+      );
+      const dodRow = JoinRow(host: '198.51.100.30', port: 27015, game: 'Day of Defeat', folder: 'dod');
+
+      var calls = 0;
+      final clock1 = FakeClock();
+      final launcher1 = FakeLauncher();
+      final flow1 = JoinFlow(
+        catalog: c,
+        clock: clock1,
+        ui: ScriptUi(),
+        launcher: launcher1,
+        passwords: SavedPasswords(MemStore()),
+        settings: const <String, String>{},
+        history: History(),
+        log: JoinLog(),
+        entries: [dodEntry],
+        quick: (r) async => null,
+        resolve: (h, ms) async => '198.51.100.30',
+        findSteamExe: () => r'C:\Steam\steam.exe',
+        runningProcesses: () => const {'hl'},
+        isSteamAppRunning: (app, e, d) {
+          calls++;
+          return app == 10; // CS 1.6 running, DoD 30 is NOT running.
+        },
+      );
+      final out1 = await clock1.run(() => flow1.connect(dodRow, force: true, asked: true));
+      expect(out1.kind, 'steam');
+      expect(calls, 1, reason: 'isSteamAppRunning must be cached within _go() and called at most once');
+      expect(launcher1.opened, isEmpty, reason: 'must not warm-connect DoD when only CS 1.6 is running');
+      expect(launcher1.started.single.file, r'C:\Steam\steam.exe');
+      expect(launcher1.started.single.args, ['-applaunch', '30', '-console', '+connect', '198.51.100.30:27015']);
+
+      // Running WON hl.exe (isSteamAppRunning returns false for 10) must not warm-connect Steam CS 1.6.
+      const csDirectEntry = JoinEntry(
+        id: 'cs-direct',
+        title: 'Counter-Strike 1.6',
+        exe: r'C:\Steam\steamapps\common\Half-Life\hl.exe',
+        gameKey: 'counterstrike16',
+        steamAppId: 10,
+        launchOptions: '-game cstrike',
+        direct: true,
+      );
+      const csRow = JoinRow(host: '198.51.100.10', port: 27015, game: 'Counter-Strike 1.6', folder: 'cstrike');
+      final clock2 = FakeClock();
+      final launcher2 = FakeLauncher();
+      final flow2 = JoinFlow(
+        catalog: c,
+        clock: clock2,
+        ui: ScriptUi(),
+        launcher: launcher2,
+        passwords: SavedPasswords(MemStore()),
+        settings: const <String, String>{},
+        history: History(),
+        log: JoinLog(),
+        entries: const [csDirectEntry],
+        quick: (r) async => null,
+        resolve: (h, ms) async => '198.51.100.10',
+        runningProcesses: () => const {'hl'},
+        isSteamAppRunning: (_, _, _) => false,
+      );
+      final out2 = await clock2.run(() => flow2.connect(csRow, force: true, asked: true));
+      expect(out2.kind, 'started');
+      expect(launcher2.opened, isEmpty);
+      expect(launcher2.started.single.file, r'C:\Steam\steamapps\common\Half-Life\hl.exe');
+    });
+
+    test('M3: cold Steam join with empty launchOptions preserves non-base -game <mod> via -applaunch', () {
+      final hl = c.byKey('halflife_steam')!;
+      const hlEmpty = JoinEntry(
+        id: 'hl-empty',
+        title: 'Half-Life (Steam)',
+        exe: r'C:\Steam\steamapps\common\Half-Life\hl.exe',
+        gameKey: 'halflife_steam',
+        steamAppId: 70,
+        useSteam: true,
+      );
+      final nsPlan = planStart(
+        hlEmpty,
+        def: hl,
+        join: const JoinTarget(
+          ['-game', 'ns', '+connect', '198.51.100.70:27015'],
+          ipv4: '198.51.100.70',
+          port: 27015,
+          folder: 'ns',
+        ),
+        windows: true,
+        steamClientExe: r'C:\Steam\steam.exe',
+      );
+      expect(nsPlan.kind, StartKind.steam);
+      expect(nsPlan.spec?.file, r'C:\Steam\steam.exe');
+      expect(nsPlan.spec?.args, ['-applaunch', '70', '-game', 'ns', '+connect', '198.51.100.70:27015']);
+      expect(nsPlan.steamArgs, ['-game', 'ns', '+connect', '198.51.100.70:27015']);
+
+      // Base valve on HL 70 with empty options still uses steam://connect.
+      final valvePlan = planStart(
+        hlEmpty,
+        def: hl,
+        join: const JoinTarget(
+          ['-game', 'valve', '+connect', '198.51.100.70:27015'],
+          ipv4: '198.51.100.70',
+          port: 27015,
+          folder: 'valve',
+        ),
+        windows: true,
+        steamClientExe: r'C:\Steam\steam.exe',
+      );
+      expect(valvePlan.spec, isNull);
+      expect(valvePlan.url, 'steam://connect/198.51.100.70:27015');
+    });
+
+    test('M4: warm join with non-plain password stays on steam://connect and emits user-facing note', () async {
+      final l4d2 = c.byKey('left4dead2')!;
+      const l4d2Entry = JoinEntry(
+        id: 'l4d2',
+        title: 'Left 4 Dead 2',
+        exe: r'C:\Steam\steamapps\common\Left 4 Dead 2\left4dead2.exe',
+        gameKey: 'left4dead2',
+        steamAppId: 550,
+        useSteam: true,
+      );
+      final plan = planStart(
+        l4d2Entry,
+        def: l4d2,
+        join: const JoinTarget(
+          ['+password', 'a!b c', '+connect', '198.51.100.55:27015'],
+          ipv4: '198.51.100.55',
+          port: 27015,
+          password: 'a!b c',
+          locked: true,
+        ),
+        windows: true,
+        steamClientExe: r'C:\Steam\steam.exe',
+        warmRunning: true,
+      );
+      expect(plan.spec, isNull);
+      expect(plan.url, 'steam://connect/198.51.100.55:27015');
+      expect(plan.note, warmPasswordNotSentText);
+
+      // End-to-end through JoinFlow._go() also fires notice for GoldSrc warm start with non-plain password.
+      const csEntry = JoinEntry(
+        id: 'cs-warm',
+        title: 'Counter-Strike 1.6',
+        exe: r'C:\Steam\steamapps\common\Half-Life\hl.exe',
+        gameKey: 'counterstrike16',
+        steamAppId: 10,
+        direct: true,
+      );
+      final clock = FakeClock();
+      final launcher = FakeLauncher();
+      final notices = <String>[];
+      final flow = JoinFlow(
+        catalog: c,
+        clock: clock,
+        ui: ScriptUi(),
+        launcher: launcher,
+        passwords: SavedPasswords(MemStore()),
+        settings: const <String, String>{},
+        history: History(),
+        log: JoinLog(),
+        entries: const [csEntry],
+        quick: (r) async => null,
+        resolve: (h, ms) async => '198.51.100.10',
+        isSteamAppRunning: (app, e, d) => app == 10,
+      )..notice = notices.add;
+      final out = await clock.run(
+        () => flow.connect(
+          const JoinRow(host: '198.51.100.10', port: 27015, game: 'Counter-Strike 1.6', folder: 'cstrike', locked: true),
+          password: 'a!b c',
+          force: true,
+          asked: true,
+        ),
+      );
+      expect(out.kind, 'steam');
+      expect(launcher.opened.single, 'steam://connect/198.51.100.10:27015');
+      expect(notices, [warmPasswordNotSentText]);
+    });
+
+    test('M9 & LOW15: multi-root SteamLibrary.installedSteps() detects apps in second root and SteamInstalled.invalidate refreshes immediately', () {
+      final fs = MemLibFs()
+        ..mkdirs('/home/u/.steam/steam/steamapps')
+        ..mkdirs('/home/u/.var/app/com.valvesoftware.Steam/.local/share/Steam/steamapps');
+      fs.put(
+        '/home/u/.steam/steam/steamapps/appmanifest_240.acf',
+        utf8.encode('"AppState"\n{\n  "appid" "240"\n  "name" "Counter-Strike: Source"\n  "StateFlags" "4"\n  "installdir" "Counter-Strike Source"\n}\n'),
+      );
+      fs.put(
+        '/home/u/.var/app/com.valvesoftware.Steam/.local/share/Steam/steamapps/appmanifest_550.acf',
+        utf8.encode('"AppState"\n{\n  "appid" "550"\n  "name" "Left 4 Dead 2"\n  "StateFlags" "4"\n  "installdir" "Left 4 Dead 2"\n}\n'),
+      );
+      final steam = SteamLibrary(fs, home: '/home/u', windows: false);
+      final ids = {for (final a in steam.installed()) a.id};
+      expect(ids, containsAll(<int>[240, 550]));
+
+      const now = 1000;
+      final installed = SteamInstalled(steam, nowMs: () => now, everyMs: 60000);
+      expect(installed(440), isFalse);
+      fs.put(
+        '/home/u/.var/app/com.valvesoftware.Steam/.local/share/Steam/steamapps/appmanifest_440.acf',
+        utf8.encode('"AppState"\n{\n  "appid" "440"\n  "name" "Team Fortress 2"\n  "StateFlags" "4"\n  "installdir" "Team Fortress 2"\n}\n'),
+      );
+      expect(installed(440), isFalse, reason: 'cached within 60 s window');
+      installed.invalidate(440);
+      expect(installed(440), isTrue, reason: 'invalidate forces immediate re-read');
+    });
+
+    test('M12: urlQuery stripped password form (e.g. KF2 abc&123 -> abc123) is redacted by JoinLog and masked()', () {
+      final log = JoinLog()..hide('abc&123');
+      expect(log.redact('kf2.exe 198.51.100.8:7777?password=abc123'), isNot(contains('abc123')));
+      expect(log.redact('kf2.exe 198.51.100.8:7777?password=abc123'), contains('?password=****'));
+      expect(masked(['198.51.100.8:7777?password=abc123'], 'abc&123'), ['198.51.100.8:7777?password=****']);
+    });
+
+    test('LOW17: Path A _steamOrExe strips own base -game and respects isSteamAppRunning for warm start', () async {
+      // Cold Path A with password strips own base -game left4dead2.
+      final clock1 = FakeClock();
+      final launcher1 = FakeLauncher();
+      final ui1 = ScriptUi()..answer = (t, b) => b.contains('Steam') ? 'Steam' : 'Cancel';
+      final flow1 = JoinFlow(
+        catalog: c,
+        clock: clock1,
+        ui: ui1,
+        launcher: launcher1,
+        passwords: SavedPasswords(MemStore()),
+        settings: const <String, String>{},
+        history: History(),
+        log: JoinLog(),
+        quick: (r) async => null,
+        resolve: (h, ms) async => '198.51.100.55',
+        steamInstalled: (app) => app == 550,
+        findSteamExe: () => r'C:\Steam\steam.exe',
+        isSteamAppRunning: (_, _, _) => false,
+      );
+      final out1 = await clock1.run(
+        () => flow1.connect(
+          const JoinRow(host: '198.51.100.55', port: 27015, game: 'Left 4 Dead 2', folder: 'left4dead2', locked: true),
+          password: 'pw1',
+          force: true,
+          asked: true,
+        ),
+      );
+      expect(out1.kind, 'steam');
+      expect(launcher1.started.single.args, isNot(contains('-game')));
+      expect(launcher1.started.single.args, ['-applaunch', '550', '+password', 'pw1', '+connect', '198.51.100.55:27015']);
+
+      // Warm Path A with non-plain password opens steam://connect and emits notice.
+      final clock2 = FakeClock();
+      final launcher2 = FakeLauncher();
+      final notices = <String>[];
+      final ui2 = ScriptUi()..answer = (t, b) => b.contains('Steam') ? 'Steam' : 'Cancel';
+      final flow2 = JoinFlow(
+        catalog: c,
+        clock: clock2,
+        ui: ui2,
+        launcher: launcher2,
+        passwords: SavedPasswords(MemStore()),
+        settings: const <String, String>{},
+        history: History(),
+        log: JoinLog(),
+        quick: (r) async => null,
+        resolve: (h, ms) async => '198.51.100.55',
+        steamInstalled: (app) => app == 550,
+        findSteamExe: () => r'C:\Steam\steam.exe',
+        isSteamAppRunning: (app, _, _) => app == 550,
+      )..notice = notices.add;
+      final out2 = await clock2.run(
+        () => flow2.connect(
+          const JoinRow(host: '198.51.100.55', port: 27015, game: 'Left 4 Dead 2', folder: 'left4dead2', locked: true),
+          password: 'a!b c',
+          force: true,
+          asked: true,
+        ),
+      );
+      expect(out2.kind, 'steam');
+      expect(launcher2.started, isEmpty);
+      expect(launcher2.opened.single, 'steam://connect/198.51.100.55:27015');
+      expect(notices, [warmPasswordNotSentText]);
     });
   });
 }

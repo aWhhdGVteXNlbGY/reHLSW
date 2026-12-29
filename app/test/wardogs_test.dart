@@ -1,10 +1,13 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:flutter/gestures.dart' show kSecondaryButton;
 import 'package:flutter/services.dart' show LogicalKeyboardKey, SystemChannels;
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:rehlsw/core/join.dart';
+import 'package:rehlsw/core/net.dart';
 import 'package:rehlsw/core/rows.dart';
 import 'package:rehlsw/core/servers_model.dart';
 import 'package:rehlsw/core/ui_settings.dart';
@@ -15,7 +18,9 @@ import 'package:rehlsw/ui/servers/export_dialog.dart';
 import 'package:rehlsw/ui/servers/server_list.dart';
 import 'package:rehlsw/ui/widgets/controls.dart' show Label;
 import 'package:rehlsw/ui/widgets/menus.dart' show MenuShots;
+import 'package:rehlsw/web/web_join.dart' as web_join;
 import 'package:rehlsw_core/rehlsw_core.dart';
+import 'package:rehlsw_core/testing.dart' show FakeClock, FakeNetwork;
 import 'package:rehlsw_platform/rehlsw_platform.dart' as plat;
 
 import 'model_test.dart' show q3, q3Net;
@@ -1218,4 +1223,657 @@ void main() {
     expect(copied, startsWith('rehlsw://join/198.51.100.42:27960'));
     await tester.pumpWidget(const SizedBox());
   });
+
+  test('WARDOGS Quick refresh prioritizes Wave 0 (selected + visible 0-player rows), sets probeTarget, and force-refreshes visible viewport', () async {
+    final wd = catalog.byKey('wardogs')!;
+    // 70 rows total (> 25): 10 empty EU Central rows at top of view, plus 60 populated NA East rows (100/100).
+    final rows = <ServerRecord>[
+      for (var i = 0; i < 10; i++)
+        _wdRow('id%7Ceu-emp-$i', 'EU Empty $i', players: 0, region: 'EU Central', map: 'Bakurani'),
+      for (var i = 0; i < 60; i++)
+        _wdRow('id%7Cna-pop-${i.toString().padLeft(2, '0')}', 'NA Pop $i', players: 100, region: 'NA East', map: 'Ozeti'),
+    ];
+    final calls = <(String, bool)>[];
+    final seenTargets = <int>[];
+    final net = FakeNet(
+      internet: {wd.name: rows},
+      onWardogsDetail: (key, force) async {
+        calls.add((key, force));
+        return WardogsDetail(
+          record: _wdRow(key.split('key=').last, 'Server', players: 50, map: 'Bakurani (Clear, morning)'),
+          rules: const {'Weather': 'Clear, morning'},
+        );
+      },
+    );
+    final m = model(net: net)..wardogsQuickRefreshBatchGap = Duration.zero;
+    addTearDown(m.dispose);
+    m.chooseGame(wd.name);
+    await pumpEventQueue();
+
+    // Select an off-screen row (last row) and set viewport to first 12 rows (which includes all 10 0-player EU Central rows!).
+    final lastRow = m.view.last;
+    m.select(lastRow);
+    await pumpEventQueue();
+    calls.clear();
+    // Expire or clear by selecting another row only after checking selection priority on an un-enriched row:
+    final targetSelected = m.view[m.view.length - 2];
+    // Set viewport to rows 0..11 (12 visible rows, including all 10 empty EU Central rows).
+    m.setViewport(0, 12, userScroll: false);
+    // Select targetSelected via toggleSelect without triggering select()'s background fetch.
+    m.toggleSelect(targetSelected);
+
+    void trackProgress() {
+      final g = m.internetList;
+      if (g != null && g.scanning && g.probeTarget > 0) {
+        seenTargets.add(g.probeTarget);
+      }
+    }
+
+    m.progressTick.addListener(trackProgress);
+    await m.quickRefresh(auto: false);
+    m.progressTick.removeListener(trackProgress);
+
+    expect(calls.length, 60, reason: 'capped at 60 rows');
+    expect(seenTargets, isNotEmpty, reason: 'probeTarget must be set for N of M status');
+    expect(seenTargets.first, 60);
+    // Selected row comes first in Wave 0, followed by visible 0-player rows ahead of off-screen 100/100 rows.
+    expect(calls.first.$1, targetSelected.rec.invite);
+    final first12Keys = calls.take(12).map((c) => c.$1).toList();
+    for (var i = 0; i < 10; i++) {
+      expect(
+        first12Keys.any((k) => k.contains('eu-emp-$i')),
+        isTrue,
+        reason: 'visible 0-player row eu-emp-$i must be enriched in Wave 0 even when filtered.length > 25',
+      );
+    }
+    expect(calls.every((c) => c.$2 == true), isTrue, reason: 'expired/missing rows pass forceRefresh: true');
+
+    // Second manual click while Wave 0 is fully cached: force-refreshes selected/visible viewport rows bounded to viewport count (5)!
+    final smallSet = <ServerRecord>[
+      for (var i = 0; i < 15; i++)
+        _wdRow('id%7Cfresh-${i.toString().padLeft(2, '0')}', 'Fresh $i', players: 100 - i, region: 'EU Central', map: 'Bakurani'),
+    ];
+    net.internet[wd.name] = smallSet;
+    await m.refreshAll(purge: true);
+    await pumpEventQueue();
+    m.setViewport(0, 5, userScroll: false);
+    calls.clear();
+    // First click enriches all 15 rows (5 visible + 10 buffer).
+    await m.quickRefresh(auto: false);
+    expect(calls.length, 15);
+    calls.clear();
+    // Second manual click has no un-enriched rows in Wave 0 -> force-refreshes ONLY the 5 visible viewport rows!
+    await m.quickRefresh(auto: false);
+    expect(calls.length, 5, reason: 'manual click when Wave 0 is cached refreshes visible viewport count only');
+    expect(calls.every((c) => c.$2 == true), isTrue, reason: 'manual Wave 0 refresh forces fresh weather');
+  });
+
+  test('WARDOGS works in Lists and History: addToList, dedup, refreshEntries (rate-limited, 120s cache), refreshRow, and refreshRows', () async {
+    final wd = catalog.byKey('wardogs')!;
+    const k1 = 'id%7Cfav-1111';
+    const k2 = 'inst%7Cfav-2222';
+    const inv1 = 'https://wardogserverlist.com/join?key=$k1';
+    const inv2 = 'https://wardogserverlist.com/join?key=$k2';
+    var clockNow = DateTime.utc(2026, 12, 29, 12, 0);
+    final detailCalls = <(String, bool)>[];
+
+    final net = FakeNet(
+      internet: {
+        wd.name: [
+          _wdRow(k1, 'WD Fav One', players: 30, map: 'Bakurani', joinCode: 'fav-1111'),
+          _wdRow(k2, 'WD Fav Two', players: 40, map: 'Ozeti', joinCode: '771643'),
+        ],
+      },
+      onWardogsDetail: (key, force) async {
+        detailCalls.add((key, force));
+        return WardogsDetail(
+          record: _wdRow(
+            key.split('key=').last,
+            key == inv1 ? 'WD Fav One Live' : 'WD Fav Two Live',
+            players: key == inv1 ? 55 : 66,
+            map: key == inv1 ? 'Bakurani (Clear, morning)' : 'Ozeti (Rain, afternoon)',
+            joinCode: key == inv1 ? 'fav-1111' : '771643',
+          ),
+          rules: const {'Weather': 'Clear, morning'},
+        );
+      },
+    );
+
+    final m = model(net: net, now: () => clockNow)..wardogsQuickRefreshBatchGap = Duration.zero;
+    m.settings.set('servers.refreshSeconds', '30');
+    addTearDown(m.dispose);
+    m.chooseGame(wd.name);
+    await pumpEventQueue();
+    final internetRows = List<ListRow>.of(m.view);
+    expect(internetRows.length, 2);
+
+    // Add both WARDOGS servers to Favorites; verify distinct entries and isFavorite.
+    expect(m.addToList(ServersModel.favorites, internetRows), 2);
+    expect(m.lists.entries(ServersModel.favorites).length, 2);
+    expect(m.isFavorite(internetRows[0]), isTrue);
+    expect(m.isFavorite(internetRows[1]), isTrue);
+    // Adding again deduplicates cleanly.
+    expect(m.addToList(ServersModel.favorites, [internetRows[0]]), 0);
+
+    // Switch to Lists tab (let tab-open refresh settle), then run manual refreshEntries(all: true) -> uses WARDOGS batch, ZERO UDP probes!
+    m.setTab(ServersTab.lists);
+    await pumpEventQueue();
+    expect(m.view.length, 2);
+    expect(m.view.map((r) => r.key).toSet(), {inv1, inv2});
+    expect(net.probed, isEmpty, reason: 'tab-open refresh on WARDOGS favorites must never enter the UDP probe pool');
+    detailCalls.clear();
+    net.probed.clear();
+
+    await m.refreshEntries(all: true);
+    expect(net.probed, isEmpty, reason: 'WARDOGS favorites must never enter the UDP probe pool');
+    expect(detailCalls.length, 2);
+    expect(detailCalls.every((c) => c.$2 == true), isTrue, reason: 'manual refreshEntries(all: true) passes forceRefresh: true');
+    expect(m.view.firstWhere((r) => r.key == inv1).rec.map, 'Bakurani (Clear, morning)');
+    expect(m.view.firstWhere((r) => r.key == inv2).rec.map, 'Ozeti (Rain, afternoon)');
+
+    // Background auto-refresh tick 70 s later (< 120 s WARDOGS cache TTL): ZERO network requests!
+    clockNow = clockNow.add(const Duration(seconds: 70));
+    detailCalls.clear();
+    await m.refreshEntries(all: false);
+    expect(detailCalls, isEmpty, reason: 'background auto-refresh respects 120 s WARDOGS detail cache');
+
+    // After 130 s total (> 120 s TTL): background auto-refresh refreshes cleanly with forceRefresh: false.
+    clockNow = clockNow.add(const Duration(seconds: 60));
+    await m.refreshEntries(all: false);
+    expect(detailCalls.length, 2);
+    expect(detailCalls.every((c) => c.$2 == false), isTrue);
+
+    // Single-row refreshRow(force: true) and multi-row refreshRows force fresh fetches.
+    detailCalls.clear();
+    await m.refreshRow(m.view.first, force: true);
+    expect(detailCalls, [(m.view.first.key, true)]);
+
+    detailCalls.clear();
+    await m.refreshRows(m.view);
+    expect(detailCalls.length, 2);
+    expect(detailCalls.every((c) => c.$2 == true), isTrue);
+
+    // History tab with WARDOGS entry refreshes cleanly without UDP probes.
+    m.history.record('WARDOGS', '', 0, 0, 'WD Hist', invite: inv1, joinCode: 'fav-1111');
+    m.setTab(ServersTab.history);
+    await pumpEventQueue();
+    detailCalls.clear();
+    net.probed.clear();
+    await m.refreshEntries(all: true);
+    expect(net.probed, isEmpty);
+    expect(detailCalls, [(inv1, true)]);
+    expect(m.view.single.rec.map, 'Bakurani (Clear, morning)');
+  });
+
+  testWidgets('Desktop row menu enables Refresh and Refresh N servers for WARDOGS rows', (tester) async {
+    final wd = catalog.byKey('wardogs')!;
+    final calls = <(String, bool)>[];
+    final m = model(
+      net: FakeNet(
+        internet: {
+          wd.name: [
+            _wdRow('id%7Crm-1', 'Refresh One', players: 10, map: 'Bakurani', joinCode: 'rm-1'),
+            _wdRow('id%7Crm-2', 'Refresh Two', players: 20, map: 'Ozeti', joinCode: 'rm-2'),
+          ],
+        },
+        onWardogsDetail: (key, force) async {
+          calls.add((key, force));
+          final id = key.split('key=').last;
+          return WardogsDetail(
+            record: _wdRow(id, id.contains('rm-1') ? 'Refresh One' : 'Refresh Two', players: 33, map: 'Bakurani (Clear, midday)'),
+            rules: const {'Weather': 'Clear, midday'},
+          );
+        },
+      ),
+    )..wardogsQuickRefreshBatchGap = Duration.zero;
+    m.chooseGame(wd.name);
+    await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+    await pumpApp(tester, m, ui: UiSettings(m.settings)..setInfo(false));
+
+    MenuShots.on = true;
+    addTearDown(() => MenuShots.on = false);
+
+    // Single WARDOGS row: Refresh is enabled and triggers forceRefresh: true.
+    await tester.tap(find.descendant(of: find.byType(ServerList), matching: find.text('Refresh One')), buttons: kSecondaryButton);
+    await tester.pumpAndSettle();
+    expect(MenuShots.text, isNot(contains('~Refresh')));
+    calls.clear();
+    await tester.tap(find.byKey(const ValueKey<String>('row-menu:refresh')));
+    await tester.pumpAndSettle();
+    expect(calls, [('https://wardogserverlist.com/join?key=id%7Crm-1', true)]);
+
+    // Multi-selected WARDOGS rows: Refresh 2 servers is enabled and refreshes both with forceRefresh: true.
+    m.selectAll();
+    await tester.pump();
+    await tester.tap(find.descendant(of: find.byType(ServerList), matching: find.text('Refresh One')), buttons: kSecondaryButton);
+    await tester.pumpAndSettle();
+    expect(find.text('Refresh 2 servers'), findsOneWidget);
+    calls.clear();
+    await tester.tap(find.byKey(const ValueKey<String>('row-menu:refresh')));
+    await tester.pumpAndSettle();
+    expect(calls.length, 2);
+    expect(calls.every((c) => c.$2 == true), isTrue);
+
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  test('WARDOGS CoreNet map rotation does not roll back to stale core cache and _entryRow seeds from cache without evicting', () async {
+    final wd = catalog.byKey('wardogs')!;
+    final clock = FakeClock();
+    final rawNet = FakeNetwork(clock);
+    final env = QueryEnv(catalog: catalog, net: rawNet, clock: clock);
+    clearWardogsDetailCache(env, clearIdMap: true);
+    final coreNet = CoreNet(env);
+
+    var wallNow = DateTime.utc(2026, 12, 29, 12, 0);
+    var currentMap = 'Bakurani';
+    var detailHits = 0;
+
+    rawNet.web[wardogsUrl] = (_, _) => HttpAnswer(
+      200,
+      Uint8List.fromList(utf8.encode(jsonEncode({
+        'data': [
+          {
+            'id': 'inst-rot-1',
+            'serverId': 'srv-rot-1',
+            'name': 'Rotation Server',
+            'type': 'community',
+            'region': 'eu-central',
+            'players': 60,
+            'maxPlayers': 100,
+            'map': {'base': currentMap, 'variant': currentMap},
+          },
+        ],
+      }))),
+    );
+    rawNet.web['${wardogsDetailBaseUrl}srv-rot-1'] = (_, _) {
+      detailHits++;
+      return HttpAnswer(
+        200,
+        Uint8List.fromList(utf8.encode(jsonEncode({
+          'data': {
+            'id': 'inst-rot-1',
+            'serverId': 'srv-rot-1',
+            'name': 'Rotation Server',
+            'type': 'community',
+            'region': 'eu-central',
+            'players': 65,
+            'maxPlayers': 100,
+            'map': {'base': currentMap, 'variant': currentMap},
+            'attributes': {'Sky': 'str:DayEarlyClear'},
+          },
+        }))),
+      );
+    };
+
+    final m = ServersModel(
+      catalog: catalog,
+      net: coreNet,
+      settings: plat.Settings(),
+      fs: plat.MemFs(),
+      userDir: '/user',
+      now: () => wallNow,
+    )..wardogsQuickRefreshBatchGap = Duration.zero;
+    addTearDown(m.dispose);
+    m.chooseGame(wd.name);
+    await pumpEventQueue();
+
+    // Initial click populates both core and model caches with Bakurani.
+    await m.fetchWardogsDetail(m.view.single);
+    expect(m.view.single.rec.map, 'Bakurani (Clear, morning)');
+    expect(detailHits, 1);
+
+    // Add to Favorites and switch to Lists tab: _entryRow seeds from cache instead of evicting it (0 extra HTTP hits!).
+    m.addToList(ServersModel.favorites, [m.view.single]);
+    m.setTab(ServersTab.lists);
+    await pumpEventQueue();
+    expect(detailHits, 1, reason: 'Favorites row seeds from valid detail cache without evicting it');
+    expect(m.view.single.rec.map, 'Bakurani (Clear, morning)');
+    expect(m.view.single.rec.players, 65);
+
+    // Return to Internet, rotate map Bakurani -> Ozeti, refresh snapshot, then click row: must NOT roll back to Bakurani!
+    m.setTab(ServersTab.internet);
+    await pumpEventQueue();
+    currentMap = 'Ozeti';
+    wallNow = wallNow.add(const Duration(seconds: 20));
+    await m.refreshAll(purge: false);
+    expect(m.view.single.rec.map, 'Ozeti');
+
+    await m.fetchWardogsDetail(m.view.single);
+    expect(detailHits, 2, reason: 'core cache evicted on map rotation so click fetches fresh Ozeti');
+    expect(m.view.single.rec.map, 'Ozeti (Clear, morning)', reason: 'must never roll back to stale Bakurani');
+  });
+
+  test('WARDOGS 429 cooldown blocks 10 s Lists retries, propagates status to coalesced callers, and enforces shared max-4 concurrency', () async {
+    final wd = catalog.byKey('wardogs')!;
+    var wallNow = DateTime.utc(2026, 12, 29, 12, 0);
+    const k1 = 'id%7Ccool-1';
+    const inv1 = 'https://wardogserverlist.com/join?key=$k1';
+
+    final net1 = FakeNet(
+      internet: {
+        wd.name: [_wdRow(k1, 'Cooldown Server', players: 30, map: 'Ozeti', joinCode: 'cool-1')],
+      },
+    )..onWardogsDetailStatus = (_) => 429;
+
+    final m1 = model(net: net1, now: () => wallNow)..wardogsQuickRefreshBatchGap = Duration.zero;
+    m1.settings.set('servers.refreshSeconds', '10');
+    addTearDown(m1.dispose);
+    m1.lists.add(ServersModel.favorites, [
+      ListEntry(game: 'WARDOGS', host: '', port: 0, title: 'Cooldown Server', invite: inv1, joinCode: 'cool-1'),
+    ]);
+    m1.setTab(ServersTab.lists);
+    await pumpEventQueue();
+    expect(net1.wardogsDetailCalls.length, 1);
+
+    // Next 10 s / 20 s / 30 s auto-refresh ticks must NOT hit the 429 API during the 60 s cooldown.
+    for (final step in const [15, 15, 15]) {
+      wallNow = wallNow.add(Duration(seconds: step));
+      await m1.refreshEntries(all: false);
+    }
+    expect(net1.wardogsDetailCalls.length, 1, reason: 'cooldown blocks Lists/History retry storm');
+
+    // After 60 s cooldown expires, refresh resumes cleanly.
+    net1.onWardogsDetailStatus = null;
+    net1.onWardogsDetail = (_, _) async => WardogsDetail(
+      record: _wdRow(k1, 'Cooldown Server', players: 44, map: 'Ozeti (Clear, midday)', joinCode: 'cool-1'),
+      rules: const {'Weather': 'Clear, midday'},
+    );
+    wallNow = wallNow.add(const Duration(seconds: 25));
+    await m1.refreshEntries(all: false);
+    expect(net1.wardogsDetailCalls.length, 2);
+    expect(m1.view.single.rec.map, 'Ozeti (Clear, midday)');
+
+    // Coalesced callers across tabs both update their own ListRow AND both receive 429 status.
+    final gate = Completer<WardogsDetail?>();
+    final net2 = FakeNet(
+      internet: {
+        wd.name: [_wdRow(k1, 'Shared Server', players: 10, map: 'Bakurani', joinCode: 'cool-1')],
+      },
+      onWardogsDetail: (key, _) async {
+        final d = await gate.future;
+        return d;
+      },
+    );
+    final m2 = model(net: net2, now: () => wallNow)..wardogsQuickRefreshBatchGap = Duration.zero;
+    addTearDown(m2.dispose);
+    m2.chooseGame(wd.name);
+    await pumpEventQueue();
+    final internetRow = m2.view.single;
+    m2.addToList(ServersModel.favorites, [internetRow]);
+    final favRow = ListRow(
+      _wdRow(k1, 'Shared Server', players: 0, map: '', joinCode: 'cool-1'),
+      query: const Endpoint('', 0),
+      asked: false,
+    );
+
+    final fA = m2.fetchWardogsDetail(internetRow);
+    final fB = m2.fetchWardogsDetail(favRow);
+    expect(net2.wardogsDetailCalls.length, 1, reason: 'concurrent calls coalesce into one fetch');
+    gate.complete(WardogsDetail(
+      record: _wdRow(k1, 'Shared Server', players: 77, queue: 3, map: 'Bakurani (Rain, afternoon)', joinCode: 'cool-1'),
+      rules: const {'Weather': 'Rain, afternoon'},
+    ));
+    await Future.wait([fA, fB]);
+    expect(internetRow.rec.map, 'Bakurani (Rain, afternoon)');
+    expect(favRow.rec.map, 'Bakurani (Rain, afternoon)', reason: 'coalesced fetch updates second ListRow too');
+    expect(favRow.rec.players, 77);
+    expect(favRow.rec.queue, 3);
+
+    // Cache hit advances askedAt so refreshEntries does not re-queue fresh cached rows every 10 s.
+    wallNow = wallNow.add(const Duration(seconds: 40));
+    await m2.fetchWardogsDetail(favRow);
+    expect(favRow.askedAt, wallNow);
+
+    // Coalesced 429 propagates to waiting caller.
+    final gate429 = Completer<void>();
+    final statuses = <int>[];
+    final net3 = _CustomStatusWardogsNet(
+      internet: {
+        wd.name: [_wdRow(k1, 'RL Shared', players: 10, map: 'Bakurani', joinCode: 'cool-1')],
+      },
+      handler: (key, onStatus) async {
+        await gate429.future;
+        onStatus?.call(429);
+        return null;
+      },
+    );
+    final m3 = model(net: net3, now: () => wallNow);
+    addTearDown(m3.dispose);
+    m3.chooseGame(wd.name);
+    await pumpEventQueue();
+    final r3 = m3.view.single;
+    final p1 = m3.fetchWardogsDetail(r3, onStatus: statuses.add);
+    final p2 = m3.fetchWardogsDetail(r3, onStatus: statuses.add);
+    gate429.complete();
+    await Future.wait([p1, p2]);
+    expect(statuses, [429, 429], reason: 'both primary and coalesced callers receive 429');
+
+    // Shared model-level concurrency gate never exceeds 4 concurrent fetches even across overlapping calls.
+    var active = 0;
+    var peak = 0;
+    final releaseGates = <Completer<WardogsDetail?>>[];
+    final net4 = FakeNet(
+      internet: {
+        wd.name: [
+          for (var i = 0; i < 8; i++) _wdRow('id%7Cconc-$i', 'Conc $i', players: 50, map: 'Ozeti', joinCode: 'conc-$i'),
+        ],
+      },
+      onWardogsDetail: (key, _) async {
+        active++;
+        if (active > peak) peak = active;
+        final c = Completer<WardogsDetail?>();
+        releaseGates.add(c);
+        try {
+          return await c.future;
+        } finally {
+          active--;
+        }
+      },
+    );
+    final m4 = model(net: net4)..wardogsQuickRefreshBatchGap = Duration.zero;
+    addTearDown(m4.dispose);
+    m4.chooseGame(wd.name);
+    await pumpEventQueue();
+    final allFuts = <Future<WardogsDetail?>>[
+      for (final r in m4.view) m4.fetchWardogsDetail(r, forceRefresh: true),
+    ];
+    await pumpEventQueue();
+    expect(peak, 4, reason: 'shared concurrency gate caps concurrent WARDOGS detail fetches at 4');
+    expect(releaseGates.length, 4);
+    for (var i = 0; i < 4; i++) {
+      releaseGates[i].complete(null);
+    }
+    await pumpEventQueue();
+    expect(peak, 4);
+    expect(releaseGates.length, 8);
+    for (var i = 4; i < 8; i++) {
+      releaseGates[i].complete(null);
+    }
+    await Future.wait(allFuts);
+    expect(peak, 4);
+  });
+
+  test('WARDOGS Quick refresh aborts on snapshot failure, force-refreshes visible rows despite no-sky/buffer misses, and cancels on tab switch', () async {
+    final wd = catalog.byKey('wardogs')!;
+
+    // M3: Snapshot failure aborts Quick refresh with 0 detail calls.
+    final netFail = FakeNet(
+      internet: {
+        wd.name: [_wdRow('id%7Cfail-1', 'Fail One', players: 40, map: 'Ozeti')],
+      },
+    );
+    final mFail = model(net: netFail)..wardogsQuickRefreshBatchGap = Duration.zero;
+    addTearDown(mFail.dispose);
+    mFail.chooseGame(wd.name);
+    await pumpEventQueue();
+    netFail.scanError = StateError('snapshot 503');
+    await mFail.quickRefresh(auto: false);
+    expect(netFail.wardogsDetailCalls, isEmpty, reason: 'snapshot failure must abort detail batch');
+
+    // M4: Visible row without " (" (no sky attribute) + uncached buffer row must NOT disable manual Wave 0 force-refresh.
+    final calls = <(String, bool)>[];
+    final rowsM4 = <ServerRecord>[
+      for (var i = 0; i < 8; i++) _wdRow('id%7Cm4-$i', 'M4 $i', players: 50 - i, map: 'Bakurani'),
+    ];
+    final netM4 = FakeNet(
+      internet: {wd.name: rowsM4},
+      onWardogsDetail: (key, force) async {
+        calls.add((key, force));
+        // Row 0 has no Sky attribute (map stays bare 'Bakurani' with no ' (').
+        // Buffer row 6 returns 404 (null, never cached).
+        if (key.contains('m4-6')) return null;
+        final map = key.contains('m4-0') ? 'Bakurani' : 'Bakurani (Clear, midday)';
+        return WardogsDetail(
+          record: _wdRow(key.split('key=').last, 'Server', players: 40, map: map),
+          rules: const {'Region': 'EU Central'},
+        );
+      },
+    );
+    final m4 = model(net: netM4)..wardogsQuickRefreshBatchGap = Duration.zero;
+    addTearDown(m4.dispose);
+    m4.chooseGame(wd.name);
+    await pumpEventQueue();
+    m4.setViewport(0, 3, userScroll: false);
+    await m4.quickRefresh(auto: false);
+    calls.clear();
+    // Second manual click: all 3 visible rows are cached (row 0 has no ' (', buffer row 6 was 404/uncached).
+    // All 3 visible rows MUST be force-refreshed!
+    await m4.quickRefresh(auto: false);
+    final forcedVisible = calls.where((c) => c.$2 && (c.$1.contains('m4-0') || c.$1.contains('m4-1') || c.$1.contains('m4-2'))).toList();
+    expect(forcedVisible.length, 3, reason: 'visible rows force-refresh even when one has no sky suffix and a buffer row 404d');
+
+    // M9: Tab switch away from Internet cancels active WARDOGS Quick refresh batch.
+    final tabGate = Completer<WardogsDetail?>();
+    final netTab = FakeNet(
+      internet: {
+        wd.name: [for (var i = 0; i < 10; i++) _wdRow('id%7Ctab-$i', 'Tab $i', players: 50, map: 'Ozeti')],
+      },
+      onWardogsDetail: (_, _) => tabGate.future,
+    );
+    final mTab = model(net: netTab)..wardogsQuickRefreshBatchGap = Duration.zero;
+    addTearDown(mTab.dispose);
+    mTab.chooseGame(wd.name);
+    await pumpEventQueue();
+    final qr = mTab.quickRefresh(auto: false);
+    await pumpEventQueue();
+    expect(mTab.scanning, isTrue);
+    mTab.setTab(ServersTab.lists);
+    tabGate.complete(null);
+    await qr;
+    expect(netTab.wardogsDetailCalls.length, lessThanOrEqualTo(4), reason: 'tab switch cancels remaining Quick refresh batches');
+    expect(mTab.internetList!.scanning, isFalse);
+
+    // M9: Tab switch away from Lists cancels active WARDOGS refreshEntries batch and does not write a rate-limit note onto the new tab.
+    final listGate = Completer<void>();
+    final netListsTab = _CustomStatusWardogsNet(
+      internet: const {},
+      handler: (key, onStatus) async {
+        await listGate.future;
+        onStatus?.call(429);
+        return null;
+      },
+    );
+    final mListsTab = model(net: netListsTab)..wardogsQuickRefreshBatchGap = Duration.zero;
+    addTearDown(mListsTab.dispose);
+    mListsTab.lists.add(ServersModel.favorites, [
+      for (var i = 0; i < 8; i++)
+        ListEntry(
+          game: 'WARDOGS',
+          host: '',
+          port: 0,
+          title: 'Fav RL $i',
+          invite: 'https://wardogserverlist.com/join?key=id%7Cfav-rl-$i',
+          joinCode: 'fav-rl-$i',
+        ),
+    ]);
+    mListsTab.setTab(ServersTab.lists);
+    await pumpEventQueue();
+    mListsTab.setTab(ServersTab.internet);
+    listGate.complete();
+    await pumpEventQueue();
+    expect(netListsTab.wardogsDetailCalls.length, lessThanOrEqualTo(4), reason: 'tab switch cancels remaining Lists WARDOGS batches');
+    expect(mListsTab.note, isEmpty, reason: 'cancelled Lists batch must not write rate-limit note onto Internet tab');
+  });
+
+  test('SS14/OpenTTD favorites skip UDP probes, DetailsController updates changed rule values, and Web Lite records WARDOGS history', () async {
+    // M6: SS14 and OpenTTD invite-only rows in Lists skip UDP probing and remain online.
+    final net = FakeNet();
+    final m = model(net: net);
+    addTearDown(m.dispose);
+    m.lists.add(ServersModel.favorites, [
+      ListEntry(game: 'Space Station 14', host: '', port: 0, title: 'SS14 Station', invite: 'ss14://5.196.40.85:1212'),
+      ListEntry(game: 'OpenTTD', host: '', port: 0, title: 'OpenTTD Co-op', invite: '+ABC123'),
+    ]);
+    m.setTab(ServersTab.lists);
+    await pumpEventQueue();
+    await m.refreshEntries(all: true);
+    expect(net.probed, isEmpty, reason: 'SS14 and OpenTTD invite rows must never be UDP-probed');
+    expect(m.view.length, 2);
+    expect(m.view.every((r) => r.online), isTrue);
+
+    // L16: DetailsController._onModelRowsTick updates rules when value changes with equal rule count.
+    final wd = catalog.byKey('wardogs')!;
+    const key = 'id%7Crule-val-1';
+    final wdNet = FakeNet(
+      internet: {
+        wd.name: [
+          _wdRow(key, 'Rule Value Test', players: 40, map: 'Bakurani (Clear, morning)', joinCode: 'rule-val-1')
+              .copyWith(raw: const {'Weather': 'Clear, morning', 'Queue': '1 waiting'}),
+        ],
+      },
+      onWardogsDetail: (_, _) async => WardogsDetail(
+        record: _wdRow(key, 'Rule Value Test', players: 40, map: 'Bakurani (Clear, morning)', joinCode: 'rule-val-1')
+            .copyWith(raw: const {'Weather': 'Clear, morning', 'Queue': '9 waiting'}),
+        rules: const {'Weather': 'Clear, morning', 'Queue': '9 waiting'},
+      ),
+    );
+    final mRules = model(net: wdNet);
+    addTearDown(mRules.dispose);
+    mRules.chooseGame(wd.name);
+    await pumpEventQueue();
+    final ctl = DetailsController(mRules);
+    addTearDown(ctl.dispose);
+    final row = mRules.view.single;
+    mRules.select(row);
+    ctl.follow(true);
+    await pumpEventQueue();
+    expect(ctl.live?.rule('Queue'), '9 waiting');
+    // Mutate same-length rule value on row and bump rowsTick.
+    row.rec = row.rec.copyWith(raw: const {'Weather': 'Clear, morning', 'Queue': '15 waiting'});
+    mRules.rowTouched(row);
+    expect(ctl.live?.rule('Queue'), '15 waiting', reason: 'same-length rule value changes must refresh DetailsController');
+
+    // M8: Web Lite JoinController records WARDOGS joins into History with invite and joinCode.
+    final webLauncher = _StubLauncher();
+    final webJoin = web_join.JoinController(
+      model: mRules,
+      ui: _StubUi(),
+      launcher: webLauncher,
+      store: _MemStore(),
+    );
+    addTearDown(webJoin.dispose);
+    final out = await webJoin.connect(row);
+    expect(out.kind, 'url');
+    expect(mRules.history.all.length, 1);
+    expect(mRules.history.all.single.invite, row.rec.invite);
+    expect(mRules.history.all.single.joinCode, 'rule-val-1');
+  });
+}
+
+class _CustomStatusWardogsNet extends FakeNet {
+  _CustomStatusWardogsNet({required super.internet, required this.handler});
+  final Future<WardogsDetail?> Function(String key, void Function(int status)? onStatus) handler;
+
+  @override
+  Future<WardogsDetail?> wardogsDetail(
+    GameDef d,
+    String serverKey, {
+    bool forceRefresh = false,
+    void Function(int status)? onStatus,
+    void Function(int seconds)? onRetryAfter,
+  }) {
+    wardogsDetailCalls.add(serverKey);
+    return handler(serverKey, onStatus);
+  }
 }

@@ -8,6 +8,8 @@ import '../catalog/game_def.dart';
 import '../common/text.dart' show compareNatural;
 import '../join/join_templates.dart';
 import '../query/family.dart' show tableMode;
+import '../query/l4d2.dart'
+    show isL4d1Server, isL4d2OfficialServer, isL4d2Server, l4d2OfficialServerHint, l4dDifficultyFromRules;
 import '../query/q3.dart' show Q3Text;
 import '../query/record.dart';
 import '../query/rehldswon.dart';
@@ -34,7 +36,13 @@ String yesNo(String? v) {
 
 /// The detail lines of a server (S1 to S7): Limits, the family lines, AddOns, Anticheat, Mutators; empty values left out.
 /// [rconVersion]: a version read by rcon (wins for GoldSrc, its own line else).
-List<(String, String)> detailLines(Catalog c, GameDef d, LiveResult r, {String rconVersion = ''}) {
+List<(String, String)> detailLines(
+  Catalog c,
+  GameDef d,
+  LiveResult r, {
+  String rconVersion = '',
+  int valveIpClusterCount = 0,
+}) {
   final l = <(String, String)>[];
   String? rr(String k) => r.rule(k);
   void add(String a, String? b) {
@@ -137,6 +145,24 @@ List<(String, String)> detailLines(Catalog c, GameDef d, LiveResult r, {String r
       add('Version', gv.isNotEmpty ? '$gv${meta.isNotEmpty ? ' ($meta)' : ''}' : meta);
       if (rwInfo != null && rwInfo.clients.isNotEmpty) {
         add('Clients', formatWonClients(rwInfo.clients));
+      }
+      final info = r.info;
+      final isL4d2 = isL4d2Server(game: d.key, folder: info?.folder ?? '', appId: info?.appId ?? d.steamApp);
+      final isL4d1 = isL4d1Server(game: d.key, folder: info?.folder ?? '', appId: info?.appId ?? d.steamApp);
+      if (isL4d1 || isL4d2) {
+        final diff = l4dDifficultyFromRules(rr('z_difficulty') ?? info?.raw?['z_difficulty']);
+        if (diff.isNotEmpty) add('Difficulty', diff);
+      }
+      if (isL4d2 &&
+          info != null &&
+          isL4d2OfficialServer(
+            name: info.name,
+            host: info.host,
+            maxPlayers: info.max,
+            answered: true,
+            valveIpClusterCount: valveIpClusterCount,
+          )) {
+        add('Server', l4d2OfficialServerHint);
       }
       final p = r.info?.proto ?? 0;
       if (p > 0 && p < 40) add('Server version', r.info!.version);

@@ -42,16 +42,17 @@ class GameOptions {
   }
 
   /// The parameters the window offers (GAME CONFIG): the template's list without fields to fill in, each once
-  /// (G23e: the first of two with the same values).
-  static List<TemplateParam> paramsOf(JoinTemplates t, GameDef? d) {
+  /// (G23e: the first of two with the same values). Xash3D executables always resolve XASH3D parameters.
+  static List<TemplateParam> paramsOf(JoinTemplates t, GameDef? d, {String exePath = ''}) {
+    final effective = d != null && isXash3DExe(exePath) ? (t.catalog.byKey('halflife_xash3d') ?? d) : d;
     final seen = <String>{};
     return [
-      for (final p in t.params(d))
+      for (final p in t.params(effective))
         if (p.values.isNotEmpty && !p.values.any((v) => v.contains('<')) && seen.add(p.values.join(' '))) p,
     ];
   }
 
-  List<TemplateParam> params(JoinTemplates t) => paramsOf(t, preset);
+  List<TemplateParam> params(JoinTemplates t) => paramsOf(t, preset, exePath: entry.exePath);
 
   /// A parameter is on when its values stand in the launch options in this order.
   static bool paramOn(TemplateParam p, String options) {
@@ -87,6 +88,18 @@ class GameOptions {
 
     strip(p.values);
     if (on) {
+      if (p.values.length == 2 && p.values[0].startsWith('+')) {
+        final flagLow = p.values[0].toLowerCase();
+        if (!const <String>{'+set', '+seta', '+setu', '+sets', '+exec', '+vstr'}.contains(flagLow)) {
+          for (var i = 0; i + 1 < t.length;) {
+            if (t[i].toLowerCase() == flagLow && !t[i + 1].startsWith('-') && !t[i + 1].startsWith('+')) {
+              t.removeRange(i, i + 2);
+            } else {
+              i++;
+            }
+          }
+        }
+      }
       if (all.isNotEmpty) {
         final blocked = p.incompatibleNames.toSet();
         for (final other in all) {
@@ -149,9 +162,23 @@ class GameOptions {
   }
 }
 
-/// When joining a server, for games with a launcher in front: "" ask each time, direct, launcher (setting join.mode.GAME).
+/// When joining a server, for games with a launcher in front: "" ask each time (or automatic for Arma 3/DayZ),
+/// direct, launcher (setting join.mode.GAME).
 const List<String> joinModes = ['', 'direct', 'launcher'];
 const List<String> joinModeNames = ['Ask each time', 'Start the game directly', 'Open the launcher only'];
+
+/// Available `join.mode.<key>` values offered in Game Options for [gameKey].
+List<String> joinModesFor(String gameKey) => switch (gameKey) {
+      'arma3' || 'dayz' => const ['', 'launcher'],
+      _ => joinModes,
+    };
+
+/// Display labels corresponding to [joinModesFor] for [gameKey].
+List<String> joinModeNamesFor(String gameKey) => switch (gameKey) {
+      'arma3' => const ['Automatic', 'Arma 3 Launcher'],
+      'dayz' => const ['Automatic', 'DayZ Launcher'],
+      _ => joinModeNames,
+    };
 
 /// The values of an entry as the options window shows them (G23).
 typedef _Shown = ({
@@ -198,7 +225,7 @@ class OptionsDraft {
 
   GameDef? get preset => _gameKey.isEmpty ? null : options.catalog.byKey(_gameKey);
   bool get launcherGame => isLauncherGame(preset) && !isLauncherOnlyGame(preset);
-  List<TemplateParam> params(JoinTemplates t) => GameOptions.paramsOf(t, preset);
+  List<TemplateParam> params(JoinTemplates t) => GameOptions.paramsOf(t, preset, exePath: exe.trim());
   String get presetText => GameOptions.presetTextOf(preset);
   String get presetNote => GameOptions.presetNoteOf(preset);
 

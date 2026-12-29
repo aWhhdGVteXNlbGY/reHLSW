@@ -150,4 +150,47 @@ void main() {
     jc.dispose();
     m.dispose();
   });
+
+  test('LOW16: Linux _watchSteamByName tracks 15-char truncated comm names (e.g. left4dead2_linu)', () async {
+    final fs = MemLibFs();
+    final lib = Library(fs, '/home/u/.config/rehlsw')
+      ..entries.add(
+        LibraryEntry(id: '66666666-6666-4666-8666-666666666666')
+          ..title = 'Left 4 Dead 2'
+          ..gameKey = 'left4dead2'
+          ..exePath = '/home/u/.steam/steam/steamapps/common/Left 4 Dead 2/left4dead2_linux'
+          ..steamAppId = 550,
+      );
+    final clock = FakeClock();
+    final sys = FakeSystem()..withJob = false;
+    final m = model();
+    final launcher = FakeLauncher();
+    final jc = JoinController(
+      model: m,
+      ui: ScriptUi(),
+      launcher: launcher,
+      store: MemStore(),
+      system: sys,
+      library: AppLibrary(catalog, lib, fs: fs, windows: false),
+      clock: clock,
+      windows: false,
+    );
+    final row = ListRow(
+      const ServerRecord(name: 'L4D2 Coop', game: 'Left 4 Dead 2', players: 2, max: 4, map: 'c1m1_hotel', pingMs: 20, host: '198.51.100.55', port: 27015),
+      query: const Endpoint('198.51.100.55', 27015),
+    );
+    await clock.run(() async {
+      final out = await jc.connect(row, force: true);
+      expect(out.kind, 'steam');
+      expect(m.playing, isNotEmpty);
+      sys.names = <String>{'left4dead2_linu'};
+      await clock.delay(100000);
+      expect(m.playing, isNotEmpty, reason: '15-char truncated comm must match left4dead2_linux and keep playing past 90 s');
+      sys.names = <String>{};
+      await clock.delay(10000);
+      expect(m.playing, '');
+    });
+    jc.dispose();
+    m.dispose();
+  });
 }

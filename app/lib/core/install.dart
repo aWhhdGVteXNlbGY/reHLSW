@@ -1403,19 +1403,41 @@ Future<LibraryEntry?> _install(
     }
     final normTarget = pnorm(target).toLowerCase();
     final normExe = resolvedExe.isNotEmpty ? pnorm(resolvedExe).toLowerCase() : '';
-    final reuse = existing ??
-        env.library.entries.where((e) {
-          if (e.gameKey != plan.game.key || env.library.modOf(e).isNotEmpty) {
+    final manifestMod = m.options.isEmpty ? '' : env.library.modOf(LibraryEntry(id: '')..launchOptions = m.options).toLowerCase();
+    bool baseMatch(LibraryEntry e) {
+      final entryMod = env.library.modOf(e).toLowerCase();
+      if (e.gameKey != plan.game.key || (entryMod.isNotEmpty && entryMod != manifestMod)) {
+        return false;
+      }
+      return pnorm(e.path).toLowerCase() == normTarget;
+    }
+
+    LibraryEntry? findReuse() {
+      if (existing != null) {
+        return existing;
+      }
+      if (normExe.isNotEmpty) {
+        final byExe = env.library.entries
+            .where((e) => baseMatch(e) && pnorm(e.exePath).toLowerCase() == normExe)
+            .firstOrNull;
+        if (byExe != null) {
+          return byExe;
+        }
+      }
+      if (m.name.isNotEmpty) {
+        final wantClient = m.name.toLowerCase();
+        return env.library.entries.where((e) {
+          if (!baseMatch(e) || e.clientName.toLowerCase() != wantClient) {
             return false;
           }
-          if (pnorm(e.path).toLowerCase() != normTarget) {
-            return false;
-          }
-          if (m.name.isNotEmpty && e.clientName.toLowerCase() == m.name.toLowerCase()) {
-            return true;
-          }
-          return normExe.isNotEmpty && pnorm(e.exePath).toLowerCase() == normExe;
+          final exe = e.exePath.trim();
+          return exe.isEmpty || !fs.exists(exe);
         }).firstOrNull;
+      }
+      return null;
+    }
+
+    final reuse = findReuse();
     final g = reuse ?? (LibraryEntry(id: env.newId())..title = plan.game.name);
     g
       ..gameKey = plan.game.key

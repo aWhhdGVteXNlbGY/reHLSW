@@ -408,37 +408,63 @@ class _GamesWindowState extends State<GamesWindow> {
     }
   }
 
-  /// The install windows of a game (menu, double click on an available game), in their own window.
+  /// The install windows of a game (menu, double click on an available game), in their own non-modal window.
   void _install(GameRow r, {LibraryEntry? existing}) => unawaited(() async {
-    final resolvedKey = clientGameKeyFor(widget.library, r);
+    final lib = widget.library;
+    final updates = _updates;
+    final flows = _flows;
+    final launchAction = widget.actions.launch;
+    final resolvedKey = clientGameKeyFor(lib, r);
     final dialogTitle = 'Install - ${r.title.replaceFirst(versionTailRx, '')}';
     if (DebugLog.enabled) {
       DebugLog.log('install', 'open game=$resolvedKey title=${DebugLog.safeVal('title', r.title, maxLen: 48)}');
     }
-    LibraryEntry? toLaunch;
     await runInDialogWindow(
       context,
       title: dialogTitle,
       size: const Size(440, 556),
+      modal: false,
+      windowKey: existing == null ? 'install:$resolvedKey' : 'install:$resolvedKey:${existing.id}',
       run: (host) async {
-        await _flows.install(
+        await flows.install(
           host,
           resolvedKey,
           existing: existing,
-          onLaunch: widget.actions.launch == null
+          onLaunch: launchAction == null
               ? null
-              : (g) {
-                  toLaunch = g;
+              : (g) async {
+                  final row = gameRows(lib, updates: updates).mine.where((x) => x.id == g.id).firstOrNull ??
+                      GameRow(id: g.id, gameKey: g.gameKey, title: entryName(lib.lib, g), version: '', entry: g);
+                  final missing = flows.checkMissingExecutable(g);
+                  if (missing != null) {
+                    if (host.mounted) {
+                      await flows.showMissingExe(host, g, info: missing);
+                    } else if (mounted) {
+                      await flows.showMissingExe(context, g, info: missing);
+                    }
+                    return;
+                  }
+                  if (!await flows.beforeLaunch(host, g)) {
+                    return;
+                  }
+                  final err = await launchAction(row);
+                  if (err != null && err.isNotEmpty) {
+                    if (GamesFlows.isMissingExeError(err)) {
+                      if (host.mounted) {
+                        await flows.showMissingExe(host, g);
+                      } else if (mounted) {
+                        await flows.showMissingExe(context, g);
+                      }
+                    } else if (mounted) {
+                      _say(err);
+                    } else if (host.mounted) {
+                      await flows.showLaunchError(host, g, err);
+                    }
+                  }
                 },
         );
       },
     );
-    if (toLaunch != null && mounted) {
-      final g = toLaunch!;
-      final row = gameRows(widget.library, updates: _updates).mine.where((x) => x.id == g.id).firstOrNull ??
-          GameRow(id: g.id, gameKey: g.gameKey, title: entryName(widget.library.lib, g), version: '', entry: g);
-      await _launch(row);
-    }
   }());
 
   /// A game just added: selected and scrolled into view.

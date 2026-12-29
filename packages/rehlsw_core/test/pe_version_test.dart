@@ -57,4 +57,18 @@ void main() {
     expect(GameVersions(fs).fileVersionOf('/g/a.exe'), '2.22');
     expect(GameVersions(fs).detectAny('doom', '/g/u.exe'), '5.0.3');
   });
+
+  test('skips PE FileVersion for Xash3D executables regardless of gameKey', () {
+    final fs = MemLibFs()
+      ..writeAtomic('/g/xash3d.exe', bigPe(64 << 10, 32 << 10, '1.00'))
+      ..writeAtomic('/g/xash3d', bigPe(64 << 10, 32 << 10, '1.00'))
+      ..writeAtomic('/g/xash3d.sh', bigPe(64 << 10, 32 << 10, '1.00'));
+    final v = GameVersions(fs);
+    for (final exe in const ['/g/xash3d.exe', '/g/xash3d', '/g/xash3d.sh']) {
+      expect(v.fileVersionOf(exe), '');
+      expect(v.detectAny('counterstrike16', exe), '');
+      expect(v.detectAny('halflife_xash3d', exe), '');
+      expect(v.detectAny('custom_mod', exe), '');
+    }
+  });
 }

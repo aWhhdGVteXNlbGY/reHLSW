@@ -2,7 +2,8 @@ import 'dart:ffi';
 import 'dart:io';
 
 import 'package:ffi/ffi.dart';
-import 'package:rehlsw_core/rehlsw_core.dart' show JobObject;
+import 'package:rehlsw_core/rehlsw_core.dart'
+    show JobObject, isUniqueSteamExeRunning, matchesProcessName, sharedSteamProcessNames;
 
 /// Windows parts the join needs: the open file dialog, a job object per started game, the running program names,
 /// the rehlsw:// registration. Every call bounded; nothing runs through a command shell.
@@ -409,10 +410,136 @@ abstract final class Win32 {
   static const int _regSz = 1;
   static const int _rrfRtRegSz = 0x00000002;
   static const int _rrfRtRegExpandSz = 0x00000004;
+  static const int _rrfRtRegDword = 0x00000010;
   static const int _rrfNoExpand = 0x10000000;
 
   /// RegGetValueW flags used when reading HKCU string values (RRF_NOEXPAND is required alongside RRF_RT_REG_EXPAND_SZ).
   static const int hkcuReadFlags = _rrfRtRegSz | _rrfRtRegExpandSz | _rrfNoExpand;
+
+  static int? _readHkcuDword(String subKey, String valueName) {
+    if (!Platform.isWindows) {
+      return null;
+    }
+    try {
+      final adv = DynamicLibrary.open('advapi32.dll');
+      final getVal = adv.lookupFunction<
+          Int32 Function(IntPtr, Pointer<Utf16>, Pointer<Utf16>, Uint32, Pointer<Uint32>, Pointer<Void>, Pointer<Uint32>),
+          int Function(int, Pointer<Utf16>, Pointer<Utf16>, int, Pointer<Uint32>, Pointer<Void>, Pointer<Uint32>)>('RegGetValueW');
+      final sub = subKey.toNativeUtf16();
+      final val = valueName.toNativeUtf16();
+      final out = calloc<Uint32>();
+      final size = calloc<Uint32>()..value = 4;
+      try {
+        if (getVal(_hkeyCurrentUser, sub, val, _rrfRtRegDword, nullptr, out.cast(), size) != 0 || size.value != 4) {
+          return null;
+        }
+        return out.value;
+      } finally {
+        calloc
+          ..free(sub)
+          ..free(val)
+          ..free(out)
+          ..free(size);
+      }
+    } on Object {
+      return null;
+    }
+  }
+
+  static bool _isPidAlive(int pid) {
+    if (!Platform.isWindows || pid <= 0) {
+      return false;
+    }
+    try {
+      final openP = _k32.lookupFunction<IntPtr Function(Uint32, Int32, Uint32), int Function(int, int, int)>('OpenProcess');
+      final getExit = _k32.lookupFunction<Int32 Function(IntPtr, Pointer<Uint32>), int Function(int, Pointer<Uint32>)>('GetExitCodeProcess');
+      final close = _k32.lookupFunction<Int32 Function(IntPtr), int Function(int)>('CloseHandle');
+      // PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+      final h = openP(0x1000, 0, pid);
+      if (h == 0) {
+        return false;
+      }
+      final code = calloc<Uint32>();
+      try {
+        // STILL_ACTIVE = 259
+        return getExit(h, code) != 0 && code.value == 259;
+      } finally {
+        calloc.free(code);
+        close(h);
+      }
+    } on Object {
+      return false;
+    }
+  }
+
+  /// Exact per-AppID running check via Steam's HKCU registry keys (`Apps\<appId>\Running` and `RunningAppID`),
+  /// verified against live Steam and unique game process state so stale registry flags never trigger a false
+  /// warm start. Returns null when Steam registry state is unavailable.
+  static bool? isSteamAppRunning(
+    int appId, {
+    String exePath = '',
+    int? Function(String subKey, String valueName)? readDword,
+    bool Function(int pid)? isPidAlive,
+    Set<String> Function()? runningProcessNames,
+  }) {
+    if (appId <= 0) {
+      return false;
+    }
+    final reader = readDword ?? (Platform.isWindows ? _readHkcuDword : null);
+    if (reader == null) {
+      return null;
+    }
+    final appRunning = reader('Software\\Valve\\Steam\\Apps\\$appId', 'Running');
+    final activeApp = reader(r'Software\Valve\Steam', 'RunningAppID');
+    final steamPid = reader(r'Software\Valve\Steam\ActiveProcess', 'pid');
+    if (appRunning == null && activeApp == null && steamPid == null) {
+      return null;
+    }
+    // Explicit Apps\<appId>\Running == 0 overrides a stale RunningAppID.
+    if (appRunning == 0) {
+      return false;
+    }
+    final regClaimsRunning = appRunning == 1 || activeApp == appId;
+    if (!regClaimsRunning) {
+      return false;
+    }
+
+    final liveWindows = readDword == null && Platform.isWindows;
+    final pidChecker = isPidAlive ?? (liveWindows ? _isPidAlive : null);
+    final procReader = runningProcessNames ?? (liveWindows ? runningNames : null);
+    Set<String>? cachedProcs;
+    Set<String> procs() => cachedProcs ??= procReader!();
+
+    var steamAlive = true;
+    if (steamPid == 0) {
+      steamAlive = false;
+    } else if (steamPid != null && steamPid > 0) {
+      if (pidChecker != null) {
+        steamAlive = pidChecker(steamPid);
+      }
+      if (steamAlive && procReader != null) {
+        steamAlive = procs().any((p) => matchesProcessName(p, 'steam.exe'));
+      }
+    } else if (procReader != null) {
+      steamAlive = procs().any((p) => matchesProcessName(p, 'steam.exe'));
+    }
+    if (!steamAlive) {
+      return false;
+    }
+
+    final cleanExe = exePath.trim();
+    if (cleanExe.isNotEmpty && procReader != null) {
+      final base = cleanExe.replaceAll(r'\', '/').split('/').last.toLowerCase();
+      final stem = base.endsWith('.exe') ? base.substring(0, base.length - 4) : base;
+      final isShared = base.isEmpty ||
+          sharedSteamProcessNames.contains(base) ||
+          sharedSteamProcessNames.contains(stem);
+      if (!isShared) {
+        return isUniqueSteamExeRunning(cleanExe, procs());
+      }
+    }
+    return true;
+  }
 
   static String? _readHkcuDefault(String subKey) {
     final adv = DynamicLibrary.open('advapi32.dll');

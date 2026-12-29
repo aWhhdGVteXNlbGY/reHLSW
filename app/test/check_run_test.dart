@@ -135,6 +135,8 @@ class CountingDesktop extends StubDesktopPlatform {
   void revealFile(String filePath) => calls.add('revealFile');
   @override
   void openHttpsUrl(String url) => calls.add('openHttpsUrl');
+  @override
+  bool? isSteamAppRunning(int appId, {String exePath = '', String modFolder = ''}) => appId == 550;
 }
 
 void main() {
@@ -261,6 +263,8 @@ void main() {
       ..openHttpsUrl('https://example.org/');
     await d.registerDeepLink('/mock/bin/rehlsw.exe');
     await d.unregisterDeepLink('/mock/bin/rehlsw.exe');
+    expect(d.isSteamAppRunning(550), isTrue);
+    expect(d.isSteamAppRunning(240), isFalse);
     expect(real.calls, isEmpty);
     expect(identical(const CheckRun().desktop(real), real), isTrue);
   });

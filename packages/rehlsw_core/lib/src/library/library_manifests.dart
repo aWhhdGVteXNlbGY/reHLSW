@@ -214,7 +214,7 @@ class ClientManifest {
 
 final RegExp _keyRx = RegExp(r'^[A-Za-z0-9_\-]{1,30}$'), _cvarRx = RegExp(r'^[A-Za-z0-9_]{1,40}$');
 final RegExp _valRx = RegExp(r'^[A-Za-z0-9_.\-^~` ]{1,60}$'), _pathRx = RegExp(r'^[A-Za-z0-9_.\-/]{1,120}$');
-final RegExp _optRx = RegExp(r'^-[A-Za-z0-9._\- ]{1,100}$');
+final RegExp _optRx = RegExp(r'^[-+][A-Za-z0-9._\-+ ]{1,120}$');
 final RegExp _linkRx = RegExp(r'\[([^\[\]]{1,80})\]\(([^()\s]{1,300})\)');
 const List<String> headingStyles = ['caps-colon', 'caps', 'plain', 'plain-colon'];
 
