@@ -12,7 +12,7 @@ import '../widgets/menus.dart';
 import 'rcon_console_tab.dart';
 import 'rcon_table.dart';
 
-/// Live-log tab body: compact LAN/Internet, bind port, UPnP, re-log, and disk-archiving strip + selectable log lines.
+/// Live-log tab body: compact LAN/Internet, bind port, UPnP, re-log, start-on-connect, and disk-saving strip + selectable log lines.
 class RconLogView extends StatelessWidget {
   const RconLogView({
     super.key,
@@ -24,6 +24,9 @@ class RconLogView extends StatelessWidget {
   final RconController controller;
   final TextEditingController bindPortController;
   final VoidCallback onClear;
+
+  static const String _saveLogTooltip =
+      'Saves daily logs under logs\\<server> (up to 30 days, 250 MB max). Raw server logs include player IPs.';
 
   @override
   Widget build(BuildContext context) {
@@ -39,7 +42,8 @@ class RconLogView extends StatelessWidget {
     }
 
     final isInternet = controller.logMode == RconLogAddressMode.internet;
-    final canEditSetup = !controller.logging;
+    final canEditSetup = !controller.logging && !controller.startingLog;
+    final hasOverlay = Overlay.maybeOf(context) != null;
 
     Widget modeChip(String label, bool active, String keyName, VoidCallback? onTap) => Interactive(
       key: ValueKey<String>(keyName),
@@ -55,6 +59,16 @@ class RconLogView extends StatelessWidget {
         child: Label(label, style: t.secondary, color: active ? c.onAccent : c.textSecondary),
       ),
     );
+
+    Widget saveToggle = CheckLabel(
+      'Save log to disk',
+      key: const ValueKey<String>('rcon:log-archive'),
+      checked: controller.archiveLogs,
+      onChanged: controller.setArchiveLogs,
+    );
+    if (hasOverlay) {
+      saveToggle = HoverTip(message: () => _saveLogTooltip, child: saveToggle);
+    }
 
     final controlStrip = !controller.canLog
         ? null
@@ -105,17 +119,25 @@ class RconLogView extends StatelessWidget {
                   ),
                   SizedBox(width: m.px(8)),
                   CheckLabel(
+                    'Start on connect',
+                    key: const ValueKey<String>('rcon:log-start-on-connect'),
+                    checked: controller.startLogOnConnect,
+                    onChanged: controller.setStartLogOnConnect,
+                  ),
+                  SizedBox(width: m.px(8)),
+                  CheckLabel(
                     'Re-log on map change',
                     key: const ValueKey<String>('rcon:log-relog'),
                     checked: controller.relogOnMapChange,
                     onChanged: controller.setRelogOnMapChange,
                   ),
                   SizedBox(width: m.px(8)),
-                  CheckLabel(
-                    'Archive',
-                    key: const ValueKey<String>('rcon:log-archive'),
-                    checked: controller.archiveLogs,
-                    onChanged: controller.setArchiveLogs,
+                  saveToggle,
+                  SizedBox(width: m.px(8)),
+                  RconTabActionButton(
+                    key: const ValueKey<String>('rcon:log-open-folder'),
+                    label: 'Open logs folder',
+                    onTap: controller.logsFolderExists ? controller.openLogsFolder : null,
                   ),
                   if (controller.isHttpLogTarget) ...<Widget>[
                     SizedBox(width: m.px(8)),
@@ -126,12 +148,70 @@ class RconLogView extends StatelessWidget {
             ),
           );
 
+    Widget? inlineHintStrip;
+    if (controller.logPortInUseError != null) {
+      inlineHintStrip = Container(
+        padding: EdgeInsets.symmetric(horizontal: m.px(8), vertical: m.px(3)),
+        decoration: BoxDecoration(
+          border: Border(bottom: BorderSide(color: c.separator)),
+        ),
+        child: Row(
+          children: <Widget>[
+            Expanded(
+              child: Label(
+                'Log port ${controller.logPortInUseError} is already in use by another RCON session.',
+                style: t.secondary,
+                color: c.pingBad,
+                ellipsis: true,
+              ),
+            ),
+            SizedBox(width: m.px(8)),
+            RconTabActionButton(
+              key: const ValueKey<String>('rcon:log-use-auto-port'),
+              label: 'Use auto port',
+              onTap: () => unawaited(controller.useAutoLogPort()),
+            ),
+          ],
+        ),
+      );
+    } else if (controller.logDroppedPackets > 0) {
+      inlineHintStrip = Container(
+        padding: EdgeInsets.symmetric(horizontal: m.px(8), vertical: m.px(3)),
+        decoration: BoxDecoration(
+          border: Border(bottom: BorderSide(color: c.separator)),
+        ),
+        child: Label(
+          controller.logCompactStatus,
+          key: const ValueKey<String>('rcon:log-dropped-hint'),
+          style: t.secondary,
+          color: c.pingBad,
+          ellipsis: true,
+        ),
+      );
+    } else if (controller.logAutoSkipHint.isNotEmpty && !controller.logging) {
+      inlineHintStrip = Container(
+        padding: EdgeInsets.symmetric(horizontal: m.px(8), vertical: m.px(3)),
+        decoration: BoxDecoration(
+          border: Border(bottom: BorderSide(color: c.separator)),
+        ),
+        child: Label(
+          controller.logAutoSkipHint,
+          key: const ValueKey<String>('rcon:log-skip-hint'),
+          style: t.secondary,
+          color: c.textMuted,
+          ellipsis: true,
+        ),
+      );
+    }
+
     final Widget body;
     if (controller.log.isEmpty) {
       body = Padding(
         padding: EdgeInsets.fromLTRB(m.px(8), m.px(6), m.px(8), 0),
         child: PText(
-          on ? 'Press Start log to see the server log here.' : 'Connect and press Start log to see the server log here.',
+          on
+              ? (controller.startingLog ? 'Starting live log ...' : 'Press Start log to see the server log here.')
+              : 'Connect and press Start log to see the server log here.',
           style: t.body.copyWith(color: c.textMuted),
         ),
       );
@@ -160,13 +240,14 @@ class RconLogView extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
         ?controlStrip,
+        ?inlineHintStrip,
         Expanded(child: body),
       ],
     );
   }
 }
 
-/// Bottom action bar for the Log tab: Start/Stop log, external IP field, honest UDP vs CS2 HTTP listening label.
+/// Bottom action bar for the Log tab: Start/Stop log, external IP field, and compact live-log status.
 class RconLogBottomBar extends StatelessWidget {
   const RconLogBottomBar({
     super.key,
@@ -184,15 +265,26 @@ class RconLogBottomBar extends StatelessWidget {
     final c = RehlswTheme.of(context);
     final m = RehlswTheme.metricsOf(context);
     final t = RehlswTheme.textOf(context);
-    final statusNote = !controller.logging
-        ? ''
-        : (controller.loggingHttp ? 'Listening HTTP on ${controller.logWhere}' : 'Listening on ${controller.logWhere}');
+    final String statusNote;
+    if (controller.startingLog) {
+      statusNote = 'Starting ...';
+    } else if (!controller.logging) {
+      statusNote = controller.connected && controller.canLog ? 'Log off' : '';
+    } else if (controller.logDroppedPackets > 0) {
+      statusNote = controller.logCompactStatus;
+    } else if (controller.logCompactStatus == 'No log data received') {
+      statusNote = 'No log data received';
+    } else if (controller.logCompactStatus == 'Live') {
+      statusNote = controller.loggingHttp ? 'Live HTTP on ${controller.logWhere}' : 'Live on ${controller.logWhere}';
+    } else {
+      statusNote = controller.loggingHttp ? 'Listening HTTP on ${controller.logWhere}' : 'Listening on ${controller.logWhere}';
+    }
 
     return ClipRow(
       children: <Widget>[
         SkinButton(
           key: const ValueKey<String>('rcon:log'),
-          label: controller.logging ? 'Stop log' : 'Start log',
+          label: controller.logging || controller.startingLog ? 'Stop log' : 'Start log',
           onTap: controller.connected && controller.canLog ? onToggleLog : null,
         ),
         if (controller.canLog) ...<Widget>[
@@ -204,10 +296,10 @@ class RconLogBottomBar extends StatelessWidget {
             controller: logAddrController,
             width: 140,
             maxLength: 21,
-            enabled: !controller.logging,
-            onChanged: (v) => controller.logAddress = v,
+            enabled: !controller.logging && !controller.startingLog,
+            onChanged: controller.setLogAddress,
             onSubmitted: (_) {
-              if (controller.connected && controller.canLog && !controller.logging) {
+              if (controller.connected && controller.canLog && !controller.logging && !controller.startingLog) {
                 onToggleLog();
               }
             },
@@ -216,7 +308,12 @@ class RconLogBottomBar extends StatelessWidget {
         if (statusNote.isNotEmpty)
           Padding(
             padding: EdgeInsets.only(left: m.px(8)),
-            child: Label(statusNote, key: const ValueKey<String>('rcon:log-status'), style: t.secondary, color: c.textMuted),
+            child: Label(
+              statusNote,
+              key: const ValueKey<String>('rcon:log-status'),
+              style: t.secondary,
+              color: controller.logDroppedPackets > 0 ? c.pingBad : c.textMuted,
+            ),
           ),
       ],
     );

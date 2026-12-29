@@ -721,21 +721,41 @@ class MatchStore {
 
   List<String> _files() => [for (final f in fs.files(folder)) if (f.startsWith('match-') && f.endsWith('.json')) f]..sort((a, b) => b.compareTo(a));
 
-  /// Writes the match and removes the oldest above 200; the file name, "" on a failure.
+  List<String> _csvFiles() => [for (final f in fs.files(folder)) if (f.startsWith('match-') && f.endsWith('.csv')) f]..sort((a, b) => b.compareTo(a));
+
+  void _pruneOrphanCsvs(List<String> keptJson) {
+    final keptStems = {for (final f in keptJson) f.substring(0, f.length - 5)};
+    final oldestKeptStem = keptJson.length >= maxFiles ? keptJson.last.substring(0, keptJson.last.length - 5) : null;
+    final csvs = _csvFiles();
+    for (var i = 0; i < csvs.length; i++) {
+      final f = csvs[i];
+      final stem = f.substring(0, f.length - 4);
+      if (keptStems.contains(stem)) continue;
+      if (i >= maxFiles || (oldestKeptStem != null && stem.compareTo(oldestKeptStem) < 0)) {
+        fs.delete(pjoin(folder, f));
+      }
+    }
+  }
+
+  /// Writes the match and removes the oldest above 200; the file name, "" on a failure or if over 512 KB.
   String save(GameMatch m) {
     try {
+      final payload = utf8.encode(jsonEncode(m.toJson()));
+      if (payload.length > maxFileBytes) return '';
       fs.mkdirs(folder);
       final stem = 'match-${_stamp()}-${safe(m.map)}';
       var name = '$stem.json';
       for (var n = 2; fs.exists(pjoin(folder, name)) && n < 100; n++) {
         name = '$stem-$n.json';
       }
-      fs.writeAtomic(pjoin(folder, name), utf8.encode(jsonEncode(m.toJson())));
+      fs.writeAtomic(pjoin(folder, name), payload);
       m.file = name;
-      for (final f in _files().skip(maxFiles)) {
+      final allJson = _files();
+      for (final f in allJson.skip(maxFiles)) {
         fs.delete(pjoin(folder, f));
         fs.delete(pjoin(folder, '${f.substring(0, f.length - 5)}.csv'));
       }
+      _pruneOrphanCsvs(allJson.take(maxFiles).toList());
       return name;
     } on Object {
       return '';
@@ -764,6 +784,7 @@ class MatchStore {
       final stem = m.file.isNotEmpty ? m.file.substring(0, m.file.length - 5) : 'match-${_stamp()}-${safe(m.map)}';
       final p = pjoin(folder, '$stem.csv');
       fs.writeAtomic(p, [0xEF, 0xBB, 0xBF, ...utf8.encode(MatchesFormat.csv(m))]);
+      _pruneOrphanCsvs(_files().take(maxFiles).toList());
       return p;
     } on Object {
       return '';

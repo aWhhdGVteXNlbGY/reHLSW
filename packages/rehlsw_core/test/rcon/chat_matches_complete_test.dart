@@ -14,21 +14,23 @@ void main() {
       expect(say.team, 'CT');
       expect(say.isTeamChat, isFalse);
       expect(say.isAdminAlert, isFalse);
-      expect(say.format(), '[20:01:05] Alice: hello team');
+      expect(say.format(), '[20:01:05] [CT] Alice <STEAM_0:1:55>: hello team');
 
       final adminTeam = parseRconChatLine('L 11/24/2026 - 20:01:10: "Bob<3><[U:1:99]><TERRORIST>" say_team "@cheater on B" (dead)')!;
       expect(adminTeam.isTeamChat, isTrue);
       expect(adminTeam.isAdminAlert, isTrue);
       expect(adminTeam.isDead, isTrue);
-      expect(adminTeam.format(), '[20:01:10] [ADMIN] [DEAD] [T] Bob: @cheater on B');
+      expect(adminTeam.format(), '[20:01:10] [T] Bob <[U:1:99]> (team) (dead): @cheater on B');
 
       final srv = parseRconChatLine('L 11/24/2026 - 20:02:00: Server say "Live on 3"')!;
       expect(srv.isServer, isTrue);
-      expect(srv.format(), '[20:02:00] [SERVER] Live on 3');
+      expect(srv.isAdminAlert, isFalse);
+      expect(srv.format(), '[20:02:00] Server: Live on 3');
 
       final console = parseRconChatLine('L 11/24/2026 - 20:02:05: "Console<0><Console><Console>" say "restarting"')!;
       expect(console.isServer, isTrue);
       expect(console.sender, 'Console');
+      expect(console.isAdminAlert, isFalse);
 
       // Tricky name containing quotes and brackets still parses accurately.
       final tricky = parseRconChatLine('L 11/24/2026 - 20:03:00: "A" <x><4><STEAM_0:0:9><CT>" say "gg"')!;
@@ -37,6 +39,46 @@ void main() {
 
       // Non-chat lines return null.
       expect(parseRconChatLine('L 11/24/2026 - 20:03:05: World triggered "Round_Start"'), isNull);
+    });
+
+    test('strips GoldSrc stray Server say trailing quote, normalizes sentinel IDs and numeric DM teams, rejects empty player chat, and blocks server admin alerts', () {
+      // GoldSrc live wire bug: Server say "msg"" -> odd quote count strips one trailing quote.
+      expect(parseRconChatLine('L 12/29/2026 - 20:00:00: Server say "hello world""')?.text, 'hello world');
+      expect(parseRconChatLine('L 12/29/2026 - 20:00:00: Console say "restart now""')?.text, 'restart now');
+      // Balanced inner quotes stay intact; balanced inner quotes + stray trailing quote strips only the stray one.
+      expect(parseRconChatLine('L 12/29/2026 - 20:00:00: Server say "he said "hi""')?.text, 'he said "hi"');
+      expect(parseRconChatLine('L 12/29/2026 - 20:00:00: Server say "he said "hi"""')?.text, 'he said "hi"');
+
+      // Server/Console say starting with @ is NEVER an admin alert.
+      expect(parseRconChatLine('L 12/29/2026 - 20:00:01: Server say "@notice"')?.isAdminAlert, isFalse);
+      expect(parseRconChatLine('L 12/29/2026 - 20:00:01: Console say "@notice"')?.isAdminAlert, isFalse);
+      expect(parseRconChatLine('L 12/29/2026 - 20:00:01: "Console<0><Console><Console>" say "@notice"')?.isAdminAlert, isFalse);
+
+      // Sentinel / non-unique IDs (including WONID 4294967295) normalize to empty steamId.
+      for (final sid in const [
+        '4294967295',
+        '0',
+        'BOT',
+        'HLTV',
+        'UNKNOWN',
+        'STEAM_ID_LAN',
+        'STEAM_ID_PENDING',
+        'VALVE_ID_LAN',
+        'VALVE_ID_PENDING',
+      ]) {
+        final m = parseRconChatLine('L 12/29/2026 - 20:00:02: "Player<1><$sid><CT>" say "hi"')!;
+        expect(m.steamId, '', reason: 'sentinel ID $sid must normalize to empty');
+      }
+
+      // All-digit HL1 DM team names (<12>) normalize to empty team.
+      final dm = parseRconChatLine('L 12/29/2026 - 20:00:03: "Freeman<1><4294967295><12>" say "nice shot"')!;
+      expect(dm.team, '');
+      expect(dm.steamId, '');
+      expect(dm.format(), '[20:00:03] Freeman: nice shot');
+
+      // Empty or whitespace-only player messages are rejected.
+      expect(parseRconChatLine('L 12/29/2026 - 20:00:04: "Alice<1><STEAM_0:1:55><CT>" say ""'), isNull);
+      expect(parseRconChatLine('L 12/29/2026 - 20:00:04: "Alice<1><STEAM_0:1:55><CT>" say "   "'), isNull);
     });
   });
 

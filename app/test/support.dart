@@ -378,6 +378,14 @@ class FakeNet implements ServerNet {
   bool Function()? lastLanCancelled;
   void Function(ServerRecord row)? _lanFound;
 
+  /// Recorded two-tier parameters of every [lanSearch] call.
+  final List<({bool includePingSweep, bool forcePingSweep})> lanSearchCalls =
+      <({bool includePingSweep, bool forcePingSweep})>[];
+
+  /// Active and peak concurrent [lanSearch] calls (verifies strict serialization).
+  int _activeLanSearches = 0;
+  int maxConcurrentLanSearches = 0;
+
   /// Emits one LAN server row while [lanHold] is pending.
   void emitLan(ServerRecord row) => _lanFound?.call(row);
 
@@ -387,25 +395,37 @@ class FakeNet implements ServerNet {
     void Function(String)? status,
     void Function(ServerRecord row)? found,
     bool Function()? cancelled,
+    bool includePingSweep = true,
+    bool forcePingSweep = false,
   }) async {
     lanSearches++;
+    lanSearchCalls.add((includePingSweep: includePingSweep, forcePingSweep: forcePingSweep));
+    _activeLanSearches++;
+    if (_activeLanSearches > maxConcurrentLanSearches) {
+      maxConcurrentLanSearches = _activeLanSearches;
+    }
     lanGames = [for (final g in games) g.name];
     lastLanCancelled = cancelled;
     _lanFound = found;
     status?.call('Looking for computers');
-    if (lanHold != null) {
-      await lanHold!.future;
+    try {
+      final hold = lanHold;
+      if (hold != null) {
+        await hold.future;
+      }
+      if (cancelled?.call() ?? false) {
+        return const [];
+      }
+      for (final r in lan) {
+        found?.call(r);
+      }
+      if (lanError != null) {
+        throw lanError!;
+      }
+      return lanEndEmpty ? const [] : List.of(lan);
+    } finally {
+      _activeLanSearches--;
     }
-    if (cancelled?.call() ?? false) {
-      return const [];
-    }
-    for (final r in lan) {
-      found?.call(r);
-    }
-    if (lanError != null) {
-      throw lanError!;
-    }
-    return lanEndEmpty ? const [] : List.of(lan);
   }
 
   /// The search reports its rows only through found.
@@ -420,6 +440,11 @@ class FakeNet implements ServerNet {
 
   @override
   bool get lanNetworkDown => lanDown;
+
+  int lanEpoch = 0;
+
+  @override
+  int get lanNetworkEpoch => lanEpoch;
 
   @override
   (String, String) get lanKnown => ('192.168.1.20', 'q3@192.168.1.20:27960');

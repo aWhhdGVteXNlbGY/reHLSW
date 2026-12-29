@@ -289,6 +289,16 @@ class RconCommandHistory {
     return true;
   }
 
+  /// Removes the oldest entry if non-empty.
+  bool removeOldest() {
+    if (_entries.isEmpty) return false;
+    _entries.removeAt(0);
+    return true;
+  }
+
+  /// Clears all persisted history entries.
+  void clear() => _entries.clear();
+
   String toJsonString() => jsonEncode(_entries);
 
   static RconCommandHistory fromJsonString(String raw, {int maxEntries = rconMaxPersistentHistory}) {

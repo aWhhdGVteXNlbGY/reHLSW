@@ -382,5 +382,66 @@ void main() {
       expect(tabsCanvas().sig, isNot(equals(before)));
       await t.pump(const Duration(seconds: 1));
     });
+
+    testWidgets('$look Original: Chat tab has compact rcon:log button, checks canLog/logging, bypasses ^1 nameRuns, and exposes Copy SteamID', (t) async {
+      await faces(t);
+      const hl = 'Half-Life (Steam)';
+      final m = model(net: FakeNet(internet: <String, List<ServerRecord>>{
+        hl: <ServerRecord>[rec('HL Server', '198.51.100.40', 27015, game: hl)],
+      }));
+      m.settings
+        ..set('ui.skin', look)
+        ..set('ui.theme', '$look Original');
+      m.chooseGame(hl);
+      await t.runAsync(() => Future<void>.delayed(Duration.zero));
+      m.select(m.view.first);
+      final ui = UiSettings(m.settings)..setRcon(true);
+      await pumpApp(t, m, ui: ui, store: MemStore(), rconOpen: open);
+      await t.pump();
+
+      await t.enterText(key('rcon:password'), 'secret');
+      await t.tap(key('rcon:connect'));
+      await t.pump();
+      await t.pump();
+
+      await t.tap(key('rcon-tab:Chat'));
+      await t.pump();
+      // Compact rcon:log button sits beside Send on the Chat tab.
+      expect(key('rcon:log'), findsOneWidget);
+      expect(key('rcon:chat-send'), findsOneWidget);
+      expect((t.widget(key('rcon:log')) as dynamic).label, 'Start log');
+
+      await t.tap(key('rcon:log'));
+      await t.pump();
+      await t.pump();
+      expect(links.last.logOn, isTrue);
+      expect((t.widget(key('rcon:log')) as dynamic).label, 'Stop log');
+
+      // Emit a chat line containing ^1 color code and a real SteamID.
+      links.last.logLine('L 12/29/2026 - 20:10:00: "Alice<1><STEAM_0:1:777><CT>" say "^1red attempt"');
+      await t.pump(const Duration(milliseconds: 100));
+
+      String? copied;
+      t.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+        if (call.method == 'Clipboard.setData') {
+          copied = (call.arguments as Map)['text'] as String;
+        }
+        return null;
+      });
+
+      // Right-click chat line: Copy line preserves literal ^1 (nameRuns bypassed), and Copy SteamID is shown.
+      final chatTopLeft = t.getTopLeft(key('rcon:chat-list'));
+      await t.tapAt(chatTopLeft + const Offset(20, 8), buttons: kSecondaryButton);
+      await t.pumpAndSettle();
+      final menu = uxInventory(t).menus.single;
+      expect(menu.entries.map((e) => e.label).toList(), <String?>['Copy line', 'Copy SteamID', 'Copy all', 'Clear']);
+      menu.entries[0].onTap!();
+      expect(copied, contains('^1red attempt'));
+      menu.entries[1].onTap!();
+      expect(copied, 'STEAM_0:1:777');
+      await t.sendKeyEvent(LogicalKeyboardKey.escape);
+      await t.pumpAndSettle();
+      await t.pump(const Duration(seconds: 1));
+    });
   }
 }

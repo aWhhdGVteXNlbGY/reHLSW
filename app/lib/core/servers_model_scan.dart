@@ -6,11 +6,24 @@ mixin _ServersModelScan on _ServersModelBase {
   /// When [purge] is true (explicit Refresh all), existing LAN rows are cleared immediately so fresh answers stream in
   /// from zero while known LAN hosts and servers stay intact in [net] for unicast probing.
   @override
-  Future<void> searchLan({bool purge = true}) async {
+  Future<void> searchLan({
+    bool purge = true,
+    bool includePingSweep = true,
+    bool forcePingSweep = false,
+  }) async {
+    if (isTrafficPaused) {
+      _lanDiscoveryPending = true;
+      if (forcePingSweep) {
+        _lanForcePending = true;
+      }
+      return;
+    }
     if (lan.scanning) {
       return;
     }
+    _cancelLanRediscovery(markPending: false);
     final gen = ++lan.scanGen;
+    _lanForegroundForced = forcePingSweep;
     bool cancelled() => _disposed || lan.scanGen != gen;
     // the LAN search asks for every game with LAN ports; a game chosen on the left only filters the rows
     final games = [
@@ -37,6 +50,15 @@ mixin _ServersModelScan on _ServersModelBase {
       for (var i = 0; i < lan.rows.length; i++) lan.rows[i].key: i,
     };
     try {
+      while (_lanSearchInFlight != null) {
+        await _lanSearchInFlight!.catchError((Object _) {});
+        if (cancelled()) {
+          return;
+        }
+      }
+      rowIndex
+        ..clear()
+        ..addEntries([for (var i = 0; i < lan.rows.length; i++) MapEntry(lan.rows[i].key, i)]);
       // each server shows as soon as it answers; the end result settles the rows
       void put(ServerRecord found) {
         if (cancelled()) {
@@ -65,7 +87,25 @@ mixin _ServersModelScan on _ServersModelBase {
       }
 
       // every step reads ServersModel.lanScanStatus: the core's step texts are not shown
-      final found = await net.lanSearch(games, found: put, cancelled: cancelled);
+      final gate = Completer<void>();
+      _lanSearchInFlight = gate.future;
+      final List<ServerRecord> found;
+      try {
+        found = await net.lanSearch(
+          games,
+          found: put,
+          cancelled: cancelled,
+          includePingSweep: includePingSweep,
+          forcePingSweep: forcePingSweep,
+        );
+      } finally {
+        if (identical(_lanSearchInFlight, gate.future)) {
+          _lanSearchInFlight = null;
+        }
+        if (!gate.isCompleted) {
+          gate.complete();
+        }
+      }
       if (cancelled()) {
         return;
       }
@@ -116,10 +156,12 @@ mixin _ServersModelScan on _ServersModelBase {
       }
       _changed();
       final (hosts, servers) = net.lanKnown;
-      settings
-        ..set('lan.knownHosts', hosts)
-        ..set('lan.knownServers', servers);
-      _save();
+      if (settings.get('lan.knownHosts') != hosts || settings.get('lan.knownServers') != servers) {
+        settings
+          ..set('lan.knownHosts', hosts)
+          ..set('lan.knownServers', servers);
+        _save();
+      }
       // every row the search found is asked once more alone (L26); the missed ones were just asked
       final again = [for (final x in lan.rows) if (seen.contains(x.key)) x];
       for (var i = 0; i < again.length; i += lanRepingParallel) {
@@ -135,6 +177,14 @@ mixin _ServersModelScan on _ServersModelBase {
       if (cancelled()) {
         return;
       }
+      final doneMono = _mono();
+      _lastLanScanMono = doneMono;
+      if (includePingSweep && !net.lanNetworkDown) {
+        _lastLanFullSweepMono = doneMono;
+        _lastLanFullSweepEpoch = net.lanNetworkEpoch;
+      }
+      _lanDiscoveryPending = false;
+      _lanForcePending = false;
       lan
         ..at = now()
         ..note = lan.rows.isEmpty ? (net.lanNetworkDown ? 'No network here.' : 'No servers found on the LAN.') : '';
@@ -151,11 +201,199 @@ mixin _ServersModelScan on _ServersModelBase {
       lan.note = 'The LAN search stopped. Search again.';
     } finally {
       if (!_disposed && lan.scanGen == gen) {
+        _lanForegroundForced = false;
         lan
           ..scanning = false
           ..status = ''
           ..listed = 0;
         _changed();
+        _scheduleLanRediscovery();
+      }
+    }
+  }
+
+  /// Silent background LAN rediscovery pass: never flips [lan.scanning], merges rows in place without purging,
+  /// throttles background ICMP ping sweeps to once per 120 s, and serializes with foreground LAN scans.
+  @override
+  Future<void> _backgroundLanRediscovery() async {
+    if (_disposed ||
+        !_autoRefreshActive ||
+        tab != ServersTab.lan ||
+        isViewportRefreshPaused ||
+        isTrafficPaused ||
+        lan.scanning ||
+        _lanBgScanning) {
+      return;
+    }
+    _lanRediscoveryTimer?.cancel();
+    _lanRediscoveryTimer = null;
+    final games = [
+      for (final g in catalog.games)
+        if (g.lanPorts.isNotEmpty) g,
+    ];
+    if (games.isEmpty) {
+      return;
+    }
+    final gen = ++_lanBgGen;
+    _lanBgScanning = true;
+    bool cancelled() =>
+        _disposed ||
+        !_autoRefreshActive ||
+        _lanBgGen != gen ||
+        tab != ServersTab.lan ||
+        lan.scanning ||
+        isViewportRefreshPaused ||
+        isTrafficPaused;
+
+    final monoStart = _mono();
+    final forceSweep = _lanForcePending;
+    final startEpoch = net.lanNetworkEpoch;
+    final usePingSweep = forceSweep ||
+        _lastLanFullSweepMono == null ||
+        _lastLanFullSweepEpoch != startEpoch ||
+        (monoStart - _lastLanFullSweepMono!) >= _ServersModelBase.lanBackgroundFullSweepInterval;
+
+    final rowIndex = <String, int>{};
+    final seenViaPut = <String>{};
+    final addedRows = <ListRow>[];
+    var rowsDirty = false;
+
+    void put(ServerRecord found) {
+      if (cancelled()) {
+        return;
+      }
+      final name = shownGameName(catalog, found.game, found.map, iwad: found.raw?['iwad'] ?? '');
+      final f = name == found.game ? found : found.copyWith(game: name);
+      final key = rowKey(f.host, f.port);
+      seenViaPut.add(key);
+      final idx = rowIndex[key];
+      if (idx != null && idx < lan.rows.length && lan.rows[idx].key == key) {
+        lan.rows[idx].answer(f, at: now(), mono: _mono());
+      } else {
+        rowIndex[key] = lan.rows.length;
+        final row = ListRow(f, query: queryOf(_families, catalog, f), no: lan.rows.length)
+          ..answeredAt = now()
+          ..answeredMono = _mono();
+        if (f.pingMs > 0) {
+          row.pings.add(f.pingMs);
+        }
+        lan.rows.add(row);
+        addedRows.add(row);
+      }
+      if (lan.note.isNotEmpty) {
+        lan.note = '';
+      }
+      rowsDirty = true;
+      lan.bump();
+      _changed();
+    }
+
+    try {
+      while (_lanSearchInFlight != null) {
+        await _lanSearchInFlight!.catchError((Object _) {});
+        if (cancelled()) {
+          return;
+        }
+      }
+      rowIndex
+        ..clear()
+        ..addEntries([for (var i = 0; i < lan.rows.length; i++) MapEntry(lan.rows[i].key, i)]);
+
+      final prevFullSweepMono = _lastLanFullSweepMono;
+      final prevFullSweepEpoch = _lastLanFullSweepEpoch;
+      var stampedAttempt = false;
+      if (usePingSweep && !forceSweep && !net.lanNetworkDown) {
+        _lastLanFullSweepMono = _mono();
+        _lastLanFullSweepEpoch = net.lanNetworkEpoch;
+        stampedAttempt = true;
+      }
+
+      final gate = Completer<void>();
+      _lanSearchInFlight = gate.future;
+      final List<ServerRecord> found;
+      try {
+        found = await net.lanSearch(
+          games,
+          found: put,
+          cancelled: cancelled,
+          includePingSweep: usePingSweep,
+          forcePingSweep: forceSweep,
+        );
+      } finally {
+        if (identical(_lanSearchInFlight, gate.future)) {
+          _lanSearchInFlight = null;
+        }
+        if (!gate.isCompleted) {
+          gate.complete();
+        }
+      }
+      if (cancelled()) {
+        return;
+      }
+      for (final f in found) {
+        final name = shownGameName(catalog, f.game, f.map, iwad: f.raw?['iwad'] ?? '');
+        final shaped = name == f.game ? f : f.copyWith(game: name);
+        final key = rowKey(shaped.host, shaped.port);
+        if (!seenViaPut.contains(key)) {
+          put(shaped);
+        }
+      }
+      final (hosts, servers) = net.lanKnown;
+      if (settings.get('lan.knownHosts') != hosts || settings.get('lan.knownServers') != servers) {
+        settings
+          ..set('lan.knownHosts', hosts)
+          ..set('lan.knownServers', servers);
+        _save();
+      }
+      if (addedRows.isNotEmpty) {
+        await _lanRehldsWonFollowUp(addedRows, cancelled: cancelled);
+        if (cancelled()) {
+          return;
+        }
+      }
+      final doneMono = _mono();
+      _lastLanScanMono = doneMono;
+      if (usePingSweep) {
+        if (net.lanNetworkDown) {
+          if (stampedAttempt) {
+            _lastLanFullSweepMono = prevFullSweepMono;
+            _lastLanFullSweepEpoch = prevFullSweepEpoch;
+          }
+        } else {
+          _lastLanFullSweepMono = doneMono;
+          _lastLanFullSweepEpoch = net.lanNetworkEpoch;
+        }
+      }
+      _lanDiscoveryPending = false;
+      _lanForcePending = false;
+      final nextNote = lan.rows.isEmpty
+          ? (net.lanNetworkDown ? 'No network here.' : 'No servers found on the LAN.')
+          : '';
+      final noteChanged = lan.note != nextNote;
+      if (noteChanged) {
+        lan.note = nextNote;
+      }
+      if (rowsDirty || lan.at == null) {
+        lan.at = now();
+      }
+      if (noteChanged) {
+        _changed(view: false);
+      }
+    } on Object catch (e) {
+      if (cancelled()) {
+        return;
+      }
+      try {
+        BoundLog.sink?.call('LAN background rediscovery failed: $e');
+      } on Object {
+        // ignore log failures
+      }
+    } finally {
+      if (_lanBgGen == gen) {
+        _lanBgScanning = false;
+      }
+      if (!_disposed && _lanBgGen == gen && !lan.scanning) {
+        _scheduleLanRediscovery();
       }
     }
   }
@@ -165,7 +403,7 @@ mixin _ServersModelScan on _ServersModelBase {
   Future<void> refreshAll({bool purge = true}) async {
     note = '';
     if (tab == ServersTab.lan) {
-      return searchLan(purge: purge);
+      return searchLan(purge: purge, includePingSweep: true, forcePingSweep: purge);
     }
     if (tab != ServersTab.internet) {
       return refreshEntries(all: true);
@@ -678,7 +916,10 @@ mixin _ServersModelScan on _ServersModelBase {
 
   /// Stops an active refresh/scan on the current tab immediately, keeping rows received so far.
   @override
-  void stopRefresh() {
+  void stopRefresh() => _stopRefresh(rearmLan: true);
+
+  @override
+  void _stopRefresh({bool rearmLan = true}) {
     if (tab == ServersTab.internet) {
       final g = internetList;
       if (g == null || !g.scanning) {
@@ -722,10 +963,15 @@ mixin _ServersModelScan on _ServersModelBase {
       return;
     }
     if (tab == ServersTab.lan) {
+      _cancelLanRediscovery(markPending: false);
       if (!lan.scanning) {
+        if (rearmLan) {
+          _scheduleLanRediscovery();
+        }
         return;
       }
       lan.scanGen++;
+      _lanForegroundForced = false;
       for (final r in lan.rows) {
         r.pending = false;
       }
@@ -739,6 +985,9 @@ mixin _ServersModelScan on _ServersModelBase {
         ..probeTarget = 0
         ..bump();
       _changed();
+      if (rearmLan) {
+        _scheduleLanRediscovery();
+      }
       return;
     }
     final run = _entryRuns[_entryKey(tab)];
@@ -1345,6 +1594,7 @@ mixin _ServersModelScan on _ServersModelBase {
       if (lan.scanning || lan.rows.isEmpty) {
         return;
       }
+      _cancelLanRediscovery(markPending: false);
       final gen = ++lan.scanGen;
       bool cancelled() => _disposed || lan.scanGen != gen;
       final rows = List.of(lan.rows);
@@ -1354,6 +1604,12 @@ mixin _ServersModelScan on _ServersModelBase {
       _changed();
       var lanSortDirty = false;
       try {
+        while (_lanSearchInFlight != null) {
+          await _lanSearchInFlight!.catchError((Object _) {});
+          if (cancelled()) {
+            return;
+          }
+        }
         for (var i = 0; i < rows.length; i += lanRepingParallel) {
           if (cancelled()) {
             return;
@@ -1400,6 +1656,7 @@ mixin _ServersModelScan on _ServersModelBase {
             _changed(view: false);
             rowsTick.value++;
           }
+          _scheduleLanRediscovery();
         }
       }
       return;
@@ -2778,6 +3035,7 @@ mixin _ServersModelScan on _ServersModelBase {
     _auto?.cancel();
     _auto = null;
     _cancelViewportRefresh();
+    _cancelLanRediscovery(markPending: false);
     _unfocusPauseTimer?.cancel();
     _unfocusPauseTimer = null;
   }
@@ -2819,6 +3077,7 @@ mixin _ServersModelScan on _ServersModelBase {
     _autoRefreshActive = true;
     _auto ??= Timer.periodic(const Duration(seconds: refreshCheckSeconds), (_) => unawaited(refreshEntries()));
     _syncPeriodicViewportTimer();
+    _scheduleLanRediscovery();
   }
 
 }

@@ -441,6 +441,8 @@ class WebNet extends ServerNet {
     void Function(String)? status,
     void Function(ServerRecord row)? found,
     bool Function()? cancelled,
+    bool includePingSweep = true,
+    bool forcePingSweep = false,
   }) async => const <ServerRecord>[];
 
   @override

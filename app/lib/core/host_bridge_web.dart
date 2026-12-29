@@ -166,7 +166,7 @@ class RconController extends ChangeNotifier {
     MatchStore? matches,
     void Function(ListRow row, String version)? onVersion,
     void Function(ListRow row)? onChanged,
-    VoidCallback? onRulesRefresh,
+    void Function(ListRow row)? onRulesRefresh,
     void Function(({String sender, String text}) message)? onAdminAlert,
   });
 
@@ -210,7 +210,7 @@ class RconBand extends StatelessWidget {
     required ValueChanged<double> onResize,
     VoidCallback? onResizeEnd,
     required VoidCallback onCollapse,
-    VoidCallback? onConnectServer,
+    void Function(ListRow row)? onConnectServer,
   });
 
   final RconController controller;

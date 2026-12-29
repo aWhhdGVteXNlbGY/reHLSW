@@ -105,4 +105,22 @@ void main() {
       expect(File('${realSub.path}${Platform.pathSeparator}errors.log').existsSync(), isFalse);
     }
   });
+
+  test('errors.log rotates to errors.prev.log at maxBytes instead of deleting all history', () {
+    final dir = Directory.systemTemp.createTempSync('rehlsw-errlog-rotate');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    final logPath = '${dir.path}${Platform.pathSeparator}errors.log';
+    final prevPath = '${dir.path}${Platform.pathSeparator}errors.prev.log';
+    final log = ErrorLog(maxBytes: 120)..path = logPath;
+
+    log.add('first entry ${'a' * 130}');
+    expect(File(logPath).existsSync(), isTrue);
+    expect(File(prevPath).existsSync(), isFalse);
+
+    log.add('second entry after rotation');
+    expect(File(prevPath).existsSync(), isTrue);
+    expect(File(prevPath).readAsStringSync(), contains('first entry'));
+    expect(File(logPath).readAsStringSync(), contains('second entry after rotation'));
+    expect(File(logPath).readAsStringSync(), isNot(contains('first entry')));
+  });
 }

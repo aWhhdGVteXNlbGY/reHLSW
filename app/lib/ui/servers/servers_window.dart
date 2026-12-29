@@ -194,12 +194,7 @@ class _ServersWindowState extends State<ServersWindow> with WidgetsBindingObserv
       _m.touched();
     },
     onChanged: (r) => unawaited(_details.refreshRow(r, full: false)),
-    onRulesRefresh: () {
-      final r = _rcon.row;
-      if (r != null) {
-        unawaited(_details.refreshRow(r, full: true));
-      }
-    },
+    onRulesRefresh: (r) => unawaited(_details.refreshRow(r, full: true)),
     onAdminAlert: (msg) {
       _m.note = 'Admin alert from ${msg.sender}: ${msg.text}';
       _m.noteOnly(notify: false);
@@ -722,10 +717,7 @@ class _ServersWindowState extends State<ServersWindow> with WidgetsBindingObserv
   }
 
   void _onWindowRestored() {
-    if (_m.minimizedNoTraffic) {
-      _m.setMinimizedNoTraffic(false);
-    }
-    _m.setAppLifecycle(hidden: false, inactive: false);
+    _m.setAppLifecycle(hidden: false, inactive: false, stateName: 'window_restored');
     RconController.setTrafficPaused(_m.isTrafficPaused);
     _details.follow(_detailsShown);
   }
@@ -742,9 +734,6 @@ class _ServersWindowState extends State<ServersWindow> with WidgetsBindingObserv
         _m.setAppLifecycle(hidden: false, inactive: true, stateName: state.name);
         RconController.setTrafficPaused(_m.isTrafficPaused);
       case AppLifecycleState.resumed:
-        if (_m.minimizedNoTraffic) {
-          _m.setMinimizedNoTraffic(false);
-        }
         _m.setAppLifecycle(hidden: false, inactive: false, stateName: state.name);
         RconController.setTrafficPaused(_m.isTrafficPaused);
         _details.follow(_detailsShown);
@@ -2290,12 +2279,14 @@ class _ServersWindowState extends State<ServersWindow> with WidgetsBindingObserv
       if (tab == 0) {
         await _rcon.send('status');
       } else if (tab == 1) {
-        await _rcon.loadPlayers();
+        await _rcon.startLog();
       } else if (tab == 2) {
-        await _rcon.loadMaps();
+        await _rcon.loadPlayers();
       } else if (tab == 3) {
+        await _rcon.loadMaps();
+      } else if (tab == 4) {
         await _rcon.loadBans();
-      } else if (tab >= 4) {
+      } else if (tab >= 5) {
         await _rcon.startLog();
       }
     }());
@@ -3122,7 +3113,7 @@ class _ServersWindowState extends State<ServersWindow> with WidgetsBindingObserv
               onResize: (dy) => drag(Band.rcon, dy),
               onResizeEnd: () => _endBand(Band.rcon),
               onCollapse: () => _setRcon(false),
-              onConnectServer: () => _connect(_rcon.row),
+              onConnectServer: _connect,
             ),
             Band.filters => FilterBand(
               model: _m,

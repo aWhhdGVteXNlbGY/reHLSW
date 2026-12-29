@@ -1,11 +1,17 @@
 import 'dart:async';
 import 'dart:io' show InternetAddress, InternetAddressType;
 
-import 'package:rehlsw_core/io.dart' show openHttpLogServer, openLogSocket;
+import 'package:rehlsw_core/io.dart' show LogPortInUseException, openHttpLogServer, openLogSocket;
 import 'package:rehlsw_core/rehlsw_core.dart';
 
 const String rconLogOnly = 'The live log works for GoldSrc and Source servers only.';
 const String rconChoose = 'Choose a server in the list.';
+
+/// Error thrown when a fixed live-log bind port is already in use.
+class RconLogPortInUseError extends RconError {
+  const RconLogPortInUseError(this.port) : super('Log port $port is already in use by another RCON session.');
+  final int port;
+}
 
 /// Validates an IPv4 address, IPv6 address, or CIDR subnet (`ip/prefix`).
 bool isValidBanIpOrCidr(String raw) {
@@ -68,6 +74,16 @@ abstract interface class RconLogAdvertise {
   set advertiseAddress(String value);
 }
 
+/// Optional hook on an [RconLink] for passing the server's self-reported IP from `status` (`tcp/ip` or `udp/ip`).
+abstract interface class RconLogServerIp {
+  set serverReportedIp(String value);
+}
+
+/// Optional hook on an [RconLink] exposing the connected peer's resolved IPv4/IPv6 address.
+abstract interface class RconResolvedPeer {
+  String get resolvedIp;
+}
+
 /// Optional live-log configuration hook supporting fixed bind port, LAN/Internet mode, CS2 HTTP log, and UPnP setup.
 abstract interface class RconLogConfig {
   set bindPort(int value);
@@ -87,6 +103,17 @@ abstract interface class RconLogConfig {
   Future<void> relog();
 }
 
+/// Optional live-log telemetry & GoldSrc chat-logging hook implemented by [CoreRconLink].
+abstract interface class RconLogTelemetry {
+  int get droppedPackets;
+  String get lastDroppedHost;
+  set onLogDropped(void Function(int count, String host)? cb);
+  set onLogNote(void Function(String note)? cb);
+
+  /// Non-fatal GoldSrc `mp_logmessages` probe-then-set (e.g. after map change).
+  Future<bool> ensureChatLogging();
+}
+
 /// Optional advanced ban / command-set hook implemented by [CoreRconLink].
 abstract interface class RconBanAdvanced {
   RconSet get rconSet;
@@ -96,7 +123,8 @@ abstract interface class RconBanAdvanced {
 }
 
 /// The core's rcon client and live log behind [RconLink].
-class CoreRconLink implements RconLink, RconLogAdvertise, RconLogConfig, RconBanAdvanced {
+class CoreRconLink
+    implements RconLink, RconLogAdvertise, RconLogConfig, RconLogServerIp, RconResolvedPeer, RconLogTelemetry, RconBanAdvanced {
   CoreRconLink(
     this.client, {
     this.openLog,
@@ -113,6 +141,8 @@ class CoreRconLink implements RconLink, RconLogAdvertise, RconLogConfig, RconBan
   @override
   String advertiseAddress;
   @override
+  String serverReportedIp = '';
+  @override
   int bindPort = 0;
   @override
   RconLogAddressMode addressMode = RconLogAddressMode.lan;
@@ -122,8 +152,13 @@ class CoreRconLink implements RconLink, RconLogAdvertise, RconLogConfig, RconBan
   int appId = 0;
   @override
   Future<String?> Function(String localIp, int localPort, String protocol)? beforeLogRegister;
+  @override
+  void Function(int count, String host)? onLogDropped;
+  @override
+  void Function(String note)? onLogNote;
 
   RconLiveLog? _log;
+  int _logGen = 0;
   bool _closed = false;
   bool _isHttp = false;
   int _listeningPort = 0;
@@ -133,11 +168,17 @@ class CoreRconLink implements RconLink, RconLogAdvertise, RconLogConfig, RconBan
   @override
   RconSet get rconSet => client.set;
   @override
+  String get resolvedIp => client.resolvedIp ?? '';
+  @override
   bool get isHttpLog => _isHttp;
   @override
   int get listeningPort => _listeningPort;
   @override
   String get listeningProtocol => _listeningProtocol;
+  @override
+  int get droppedPackets => _log?.dropped ?? 0;
+  @override
+  String get lastDroppedHost => _log?.lastDroppedHost ?? '';
 
   @override
   String get protocol => client.protocol;
@@ -228,19 +269,36 @@ class CoreRconLink implements RconLink, RconLogAdvertise, RconLogConfig, RconBan
     if (_closed) {
       throw const RconError(rconLostMessage);
     }
-    final ip = await client.net.resolve(client.host, 5000);
+    final gen = ++_logGen;
+    final ip = client.resolvedIp ?? await client.net.resolve(client.host, 5000);
     if (ip == null) {
       throw const RconError('Host not found.');
     }
+    if (_closed || gen != _logGen) {
+      throw const RconError(rconLostMessage);
+    }
 
     final wantHttp = RconLiveLog.shouldUseHttpLog(gameId: gameId, appId: appId);
+    final effectiveAdv = advertiseAddress.trim();
     if (wantHttp) {
-      final opener = openHttpLog ?? openHttpLogServer;
-      final recv = await opener(ip, port: bindPort, serverId: 'srv');
+      final HttpLogReceiver? recv;
+      try {
+        recv = openHttpLog != null
+            ? await openHttpLog!(ip, port: bindPort, serverId: 'srv')
+            : await openHttpLogServer(
+                ip,
+                port: bindPort,
+                serverId: 'srv',
+                serverReportedIp: serverReportedIp,
+                advertiseAddress: addressMode == RconLogAddressMode.internet && effectiveAdv.isEmpty ? 'internet' : effectiveAdv,
+              );
+      } on LogPortInUseException catch (e) {
+        throw RconLogPortInUseError(e.port);
+      }
       if (recv == null) {
         throw const RconError('No local address reaches the server: could not start HTTP live log.');
       }
-      if (_closed) {
+      if (_closed || gen != _logGen) {
         await recv.close();
         throw const RconError(rconLostMessage);
       }
@@ -257,7 +315,7 @@ class CoreRconLink implements RconLink, RconLogAdvertise, RconLogConfig, RconBan
           rethrow;
         }
       }
-      if (_closed) {
+      if (_closed || gen != _logGen) {
         await recv.close();
         throw const RconError(rconLostMessage);
       }
@@ -277,7 +335,7 @@ class CoreRconLink implements RconLink, RconLogAdvertise, RconLogConfig, RconBan
         await recv.close();
         rethrow;
       }
-      if (_closed) {
+      if (_closed || gen != _logGen) {
         await l.stop();
         throw const RconError(rconLostMessage);
       }
@@ -290,17 +348,26 @@ class CoreRconLink implements RconLink, RconLogAdvertise, RconLogConfig, RconBan
     }
 
     final LogSocket? s;
-    if (bindPort > 0) {
-      s = await (openLogOnPort ?? openLogSocket)(ip, port: bindPort);
-    } else if (openLog != null) {
-      s = await openLog!(ip);
-    } else {
-      s = await (openLogOnPort ?? openLogSocket)(ip, port: 0);
+    final sockAdv = addressMode == RconLogAddressMode.internet && effectiveAdv.isEmpty ? 'internet' : effectiveAdv;
+    try {
+      if (bindPort > 0) {
+        s = openLogOnPort != null
+            ? await openLogOnPort!(ip, port: bindPort)
+            : await openLogSocket(ip, port: bindPort, serverReportedIp: serverReportedIp, advertiseAddress: sockAdv);
+      } else if (openLog != null && openLog != openLogSocket) {
+        s = await openLog!(ip);
+      } else if (openLogOnPort != null) {
+        s = await openLogOnPort!(ip, port: 0);
+      } else {
+        s = await openLogSocket(ip, port: 0, serverReportedIp: serverReportedIp, advertiseAddress: sockAdv);
+      }
+    } on LogPortInUseException catch (e) {
+      throw RconLogPortInUseError(e.port);
     }
     if (s == null) {
       throw const RconError('No local address reaches the server: no live log.');
     }
-    if (_closed) {
+    if (_closed || gen != _logGen) {
       s.close();
       throw const RconError(rconLostMessage);
     }
@@ -317,7 +384,7 @@ class CoreRconLink implements RconLink, RconLogAdvertise, RconLogConfig, RconBan
         rethrow;
       }
     }
-    if (_closed) {
+    if (_closed || gen != _logGen) {
       s.close();
       throw const RconError(rconLostMessage);
     }
@@ -330,14 +397,18 @@ class CoreRconLink implements RconLink, RconLogAdvertise, RconLogConfig, RconBan
       addressMode: addressMode,
       gameId: gameId,
       appId: appId,
-    )..onLine = onLine;
+      serverReportedIp: serverReportedIp,
+    )
+      ..onLine = onLine
+      ..onNote = onLogNote
+      ..onDropped = onLogDropped;
     try {
       await l.start(serverIp: ip);
     } on Object {
       s.close();
       rethrow;
     }
-    if (_closed) {
+    if (_closed || gen != _logGen) {
       await l.stop();
       throw const RconError(rconLostMessage);
     }
@@ -351,15 +422,27 @@ class CoreRconLink implements RconLink, RconLogAdvertise, RconLogConfig, RconBan
   }
 
   @override
+  Future<bool> ensureChatLogging() async {
+    if (_closed || _log == null) {
+      return false;
+    }
+    return _log!.ensureGoldSrcChatLogging();
+  }
+
+  @override
   Future<void> relog() async {
     if (_closed || _log == null || _lastRegisterCmd.isEmpty) {
       return;
     }
     await client.exec(_lastRegisterCmd);
+    if (client.protocol == 'HL') {
+      await _log?.ensureGoldSrcChatLogging();
+    }
   }
 
   @override
   Future<void> stopLog() async {
+    _logGen++;
     final l = _log;
     _log = null;
     _lastRegisterCmd = '';
@@ -371,6 +454,7 @@ class CoreRconLink implements RconLink, RconLogAdvertise, RconLogConfig, RconBan
   @override
   void close() {
     _closed = true;
+    _logGen++;
     if (_log == null) {
       client.close();
       return;

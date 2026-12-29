@@ -647,6 +647,10 @@ abstract class _ServersModelBase extends ChangeNotifier {
   static const Duration viewportStaleAge = Duration(seconds: 60);
   static const Duration viewportDeadBackoff = Duration(seconds: 120);
   static const Duration viewportCacheFlushEvery = Duration(minutes: 5);
+  static const Duration lanRediscoveryEmptyInterval = Duration(seconds: 15);
+  static const Duration lanRediscoveryPopulatedInterval = Duration(seconds: 60);
+  static const Duration lanBackgroundFullSweepInterval = Duration(seconds: 120);
+  static const Duration lanResumeCooldown = Duration(seconds: 3);
   static const int viewportPerIpMax = 16;
   static const List<int> autoRefreshChoices = <int>[0, 30, 60, 120, 300];
 
@@ -661,6 +665,21 @@ abstract class _ServersModelBase extends ChangeNotifier {
   final Map<String, int> _viewportIpOffset = <String, int>{};
   bool _viewportCacheDirty = false;
   Duration? _lastCacheSaveMono;
+  Timer? _lanRediscoveryTimer;
+  bool _lanBgScanning = false;
+  int _lanBgGen = 0;
+  bool _lanDiscoveryPending = false;
+  bool _lanForcePending = false;
+  bool _lanForegroundForced = false;
+  Duration? _lastLanScanMono;
+  Duration? _lastLanFullSweepMono;
+  int _lastLanFullSweepEpoch = -1;
+  Duration? _lastLanResumeMono;
+  Future<void>? _lanSearchInFlight;
+  bool _wasHiddenBeforeResume = false;
+
+  @visibleForTesting
+  bool get lanBackgroundScanning => _lanBgScanning;
 
   /// Optional periodic viewport auto-refresh interval in seconds (0 = Off, 30, 60, 120, 300).
   int get autoRefreshSeconds {
@@ -723,6 +742,7 @@ abstract class _ServersModelBase extends ChangeNotifier {
       _unfocusPauseTimer?.cancel();
       _unfocusPauseTimer = null;
       _appInactive = false;
+      _wasHiddenBeforeResume = true;
       if (!_appHidden) {
         _appHidden = true;
         if (_auto != null) {
@@ -764,6 +784,7 @@ abstract class _ServersModelBase extends ChangeNotifier {
           }
           _unfocusedPaused = true;
           _cancelViewportRefresh();
+          _cancelLanRediscovery(markPending: _lanBgScanning);
           if (DebugLog.enabled) {
             DebugLog.log('app', 'lifecycle state=unfocused_timeout trafficPaused=$isTrafficPaused viewportPaused=$isViewportRefreshPaused');
           }
@@ -782,12 +803,17 @@ abstract class _ServersModelBase extends ChangeNotifier {
     }
     _unfocusPauseTimer?.cancel();
     _unfocusPauseTimer = null;
-    final wasPaused = prevPaused || _appHidden || _unfocusedPaused || _minimizedNoTraffic;
+    final wasPaused = prevPaused || _appHidden || _wasHiddenBeforeResume || _unfocusedPaused || _minimizedNoTraffic;
     _appHidden = false;
+    _wasHiddenBeforeResume = false;
     _appInactive = false;
     _unfocusedPaused = false;
     if (_minimizedNoTraffic) {
-      setMinimizedNoTraffic(false);
+      _minimizedNoTraffic = false;
+      if (_note == 'Minimized (no traffic).') {
+        _note = '';
+        _noteAt = null;
+      }
     }
     if (!isTrafficPaused && _autoRefreshWanted && !_disposed) {
       _auto ??= Timer.periodic(const Duration(seconds: refreshCheckSeconds), (_) => unawaited(refreshEntries()));
@@ -804,9 +830,97 @@ abstract class _ServersModelBase extends ChangeNotifier {
     if (wasPaused && hostHasQueries && tab == ServersTab.internet && !isViewportRefreshPaused) {
       unawaited(refreshViewportIfStale(trigger: 'resume'));
     }
+    if (tab == ServersTab.lan && !isViewportRefreshPaused && !isTrafficPaused) {
+      if (wasPaused || _lanDiscoveryPending) {
+        _maybeResumeLanDiscovery();
+      } else if (_lanRediscoveryTimer == null) {
+        _scheduleLanRediscovery();
+      }
+    }
     if (prevPaused != isTrafficPaused) {
       _changed(view: false);
     }
+  }
+
+  void _cancelLanRediscovery({bool markPending = false, bool markForcePending = false}) {
+    _lanRediscoveryTimer?.cancel();
+    _lanRediscoveryTimer = null;
+    _lanBgGen++;
+    _lanBgScanning = false;
+    if (markPending) {
+      _lanDiscoveryPending = true;
+    }
+    if (markForcePending) {
+      _lanForcePending = true;
+    }
+  }
+
+  Duration _lanRediscoveryInterval() =>
+      lan.rows.isEmpty ? lanRediscoveryEmptyInterval : lanRediscoveryPopulatedInterval;
+
+  bool _isLanScanStale(Duration monoNow) {
+    final last = _lastLanScanMono;
+    if (last == null) {
+      return true;
+    }
+    return (monoNow - last) >= _lanRediscoveryInterval();
+  }
+
+  void _scheduleLanRediscovery() {
+    _lanRediscoveryTimer?.cancel();
+    _lanRediscoveryTimer = null;
+    if (_disposed ||
+        !_autoRefreshActive ||
+        tab != ServersTab.lan ||
+        isViewportRefreshPaused ||
+        isTrafficPaused ||
+        lan.scanning ||
+        _lanBgScanning) {
+      return;
+    }
+    final interval = _lanRediscoveryInterval();
+    var delay = interval;
+    final last = _lastLanScanMono;
+    if (last != null) {
+      final elapsed = _mono() - last;
+      if (elapsed > Duration.zero && elapsed < interval) {
+        delay = interval - elapsed;
+      }
+    }
+    _lanRediscoveryTimer = Timer(delay, () {
+      _lanRediscoveryTimer = null;
+      unawaited(_backgroundLanRediscovery());
+    });
+  }
+
+  void _maybeResumeLanDiscovery() {
+    if (_disposed || !_autoRefreshActive || tab != ServersTab.lan || isViewportRefreshPaused || isTrafficPaused) {
+      return;
+    }
+    if (lan.scanning || _lanBgScanning) {
+      return;
+    }
+    final monoNow = _mono();
+    final lastResume = _lastLanResumeMono;
+    if (lastResume != null && (monoNow - lastResume) < lanResumeCooldown) {
+      if (_lanDiscoveryPending) {
+        final remaining = lanResumeCooldown - (monoNow - lastResume);
+        _lanRediscoveryTimer?.cancel();
+        _lanRediscoveryTimer = Timer(remaining, () {
+          _lanRediscoveryTimer = null;
+          _maybeResumeLanDiscovery();
+        });
+      } else if (_lanRediscoveryTimer == null) {
+        _scheduleLanRediscovery();
+      }
+      return;
+    }
+    if (_lanDiscoveryPending || _isLanScanStale(monoNow)) {
+      _lastLanResumeMono = monoNow;
+      unawaited(_backgroundLanRediscovery());
+      return;
+    }
+    _scheduleLanRediscovery();
   }
 
   void _cancelViewportRefresh() {
@@ -875,10 +989,13 @@ abstract class _ServersModelBase extends ChangeNotifier {
 
   /// Stops active refreshes and background scans across every tab (Internet games, LAN, Lists, History).
   void stopAllRefreshes() {
+    final hadLanScan = lan.scanning || _lanBgScanning;
+    final hadForcedLan = lan.scanning && _lanForegroundForced;
     _cancelViewportRefresh();
+    _cancelLanRediscovery(markPending: hadLanScan, markForcePending: hadForcedLan);
     _rowRefreshGen++;
     _wakeWardogsWaiters();
-    stopRefresh();
+    _stopRefresh(rearmLan: false);
     var stoppedAny = false;
     final stopAt = now();
     final stopMono = _mono();
@@ -975,6 +1092,9 @@ abstract class _ServersModelBase extends ChangeNotifier {
         _auto ??= Timer.periodic(const Duration(seconds: refreshCheckSeconds), (_) => unawaited(refreshEntries()));
       }
       _syncPeriodicViewportTimer();
+      if (!isTrafficPaused && !isViewportRefreshPaused && tab == ServersTab.lan) {
+        _maybeResumeLanDiscovery();
+      }
     }
     if (DebugLog.enabled) {
       DebugLog.log(
@@ -1004,6 +1124,9 @@ abstract class _ServersModelBase extends ChangeNotifier {
         _auto ??= Timer.periodic(const Duration(seconds: refreshCheckSeconds), (_) => unawaited(refreshEntries()));
       }
       _syncPeriodicViewportTimer();
+      if (!isViewportRefreshPaused && tab == ServersTab.lan) {
+        _maybeResumeLanDiscovery();
+      }
     }
     if (DebugLog.enabled && (wasPlaying != nowPlaying || wasPaused != nowPaused)) {
       DebugLog.log(
@@ -2688,6 +2811,9 @@ abstract class _ServersModelBase extends ChangeNotifier {
     if (t == tab) {
       return;
     }
+    if (tab == ServersTab.lan && t != ServersTab.lan) {
+      _cancelLanRediscovery(markPending: false);
+    }
     _viewportGen++;
     _scrollViewportTimer?.cancel();
     _scrollViewportTimer = null;
@@ -4196,8 +4322,10 @@ abstract class _ServersModelBase extends ChangeNotifier {
   bool hasUdpQuery(GameDef? d) => d != null && _hasUdpCarrier(d);
 
   void stopRefresh();
+  void _stopRefresh({bool rearmLan = true});
   Future<void> refreshEntries({bool all = false});
-  Future<void> searchLan({bool purge = true});
+  Future<void> searchLan({bool purge = true, bool includePingSweep = true, bool forcePingSweep = false});
+  Future<void> _backgroundLanRediscovery();
   bool get quickAdd;
   bool get classicBar;
 
@@ -5133,6 +5261,7 @@ abstract class _ServersModelBase extends ChangeNotifier {
     _auto = null;
     _autoRefreshActive = false;
     _cancelViewportRefresh();
+    _cancelLanRediscovery(markPending: false);
     _unfocusPauseTimer?.cancel();
     _unfocusPauseTimer = null;
     _viewportIpOffset.clear();

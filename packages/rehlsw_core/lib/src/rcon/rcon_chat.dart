@@ -34,26 +34,72 @@ class RconChatMessage {
   final bool isAdminAlert;
   final bool isDead;
 
-  /// Human-readable single-line formatting for the Chat tab.
+  /// Short uppercase display form of a team label (empty for unassigned/blank).
+  static String shortTeam(String raw) {
+    final t = raw.trim();
+    if (t.isEmpty) return '';
+    return switch (t.toUpperCase()) {
+      'TERRORIST' => 'T',
+      'SPECTATOR' || 'SPEC' => 'SPEC',
+      'UNASSIGNED' => '',
+      _ => t,
+    };
+  }
+
+  /// Human-readable single-line formatting for copy, archive, and classic chat views.
   String format() {
     final sb = StringBuffer();
     if (timestamp.isNotEmpty) sb.write('[$timestamp] ');
     if (isServer) {
-      sb.write('[SERVER] $text');
+      sb.write('$sender: $text');
       return sb.toString();
     }
-    if (isAdminAlert) sb.write('[ADMIN] ');
-    if (isDead) sb.write('[DEAD] ');
-    if (isTeamChat) {
-      final label = team.isEmpty ? 'TEAM' : (team == 'TERRORIST' ? 'T' : team);
-      sb.write('[$label] ');
-    }
-    sb.write('$sender: $text');
+    final teamLabel = shortTeam(team);
+    if (teamLabel.isNotEmpty) sb.write('[$teamLabel] ');
+    sb.write(sender);
+    if (steamId.isNotEmpty) sb.write(' <$steamId>');
+    if (isTeamChat) sb.write(' (team)');
+    if (isDead) sb.write(' (dead)');
+    sb.write(': $text');
     return sb.toString();
   }
 }
 
 final RegExp _logPrefixRx = RegExp(r'^(?:L\s+)?\d{2}/\d{2}/\d{4}\s+-\s+(\d{2}:\d{2}:\d{2}):\s*');
+final RegExp _allDigitsRx = RegExp(r'^\d+$');
+
+const Set<String> _nonUniqueChatIds = <String>{
+  '4294967295',
+  '0',
+  'BOT',
+  'HLTV',
+  'UNKNOWN',
+  'STEAM_ID_LAN',
+  'STEAM_ID_PENDING',
+  'VALVE_ID_LAN',
+  'VALVE_ID_PENDING',
+};
+
+String _stripExtraServerQuote(String payload) {
+  if (!payload.endsWith('"')) return payload;
+  var quotes = 0;
+  for (var i = 0; i < payload.length; i++) {
+    if (payload.codeUnitAt(i) == 0x22) quotes++;
+  }
+  return quotes.isOdd ? payload.substring(0, payload.length - 1) : payload;
+}
+
+String _normalizeChatSteamId(String raw) {
+  final s = TextSafe.clean(raw, 48).trim();
+  if (s.isEmpty || _nonUniqueChatIds.contains(s.toUpperCase())) return '';
+  return s;
+}
+
+String _normalizeChatTeam(String raw) {
+  final t = TextSafe.clean(raw, 32).trim();
+  if (t.isEmpty || _allDigitsRx.hasMatch(t)) return '';
+  return t;
+}
 
 /// Parses a single HLDS/SRCDS/CS2 live log line into an [RconChatMessage], or null if it is not a chat line.
 RconChatMessage? parseRconChatLine(String line) {
@@ -63,27 +109,27 @@ RconChatMessage? parseRconChatLine(String line) {
   final body = (prefix != null ? line.substring(prefix.end) : line).trim();
   if (body.isEmpty) return null;
 
-  // Server say "text" or Console say "text"
+  // Server say "text" or Console say "text" (GoldSrc live wire often appends one stray trailing quote)
   if (body.startsWith('Server say "') && body.endsWith('"') && body.length >= 13) {
-    final text = _cleanText(body.substring(12, body.length - 1));
+    final text = _cleanText(_stripExtraServerQuote(body.substring(12, body.length - 1)));
     if (text.isEmpty) return null;
     return RconChatMessage(
       timestamp: ts,
       sender: 'Server',
       text: text,
       isServer: true,
-      isAdminAlert: text.startsWith('@'),
+      isAdminAlert: false,
     );
   }
   if (body.startsWith('Console say "') && body.endsWith('"') && body.length >= 14) {
-    final text = _cleanText(body.substring(13, body.length - 1));
+    final text = _cleanText(_stripExtraServerQuote(body.substring(13, body.length - 1)));
     if (text.isEmpty) return null;
     return RconChatMessage(
       timestamp: ts,
       sender: 'Console',
       text: text,
       isServer: true,
-      isAdminAlert: text.startsWith('@'),
+      isAdminAlert: false,
     );
   }
 
@@ -115,19 +161,21 @@ RconChatMessage? parseRconChatLine(String line) {
     }
 
     final text = _cleanText(payload);
+    if (text.isEmpty) return null;
     final sender = TextSafe.clean(ref.name, _chatMaxName).trim();
-    final team = TextSafe.clean(ref.team, 32).trim();
-    final sid = TextSafe.clean(ref.steamId, 48).trim();
-    final isConsole = sender.toLowerCase() == 'console' && sid.toLowerCase() == 'console';
+    final rawSid = TextSafe.clean(ref.steamId, 48).trim();
+    final isConsole = sender.toLowerCase() == 'console' && rawSid.toLowerCase() == 'console';
+    final team = isConsole ? '' : _normalizeChatTeam(ref.team);
+    final sid = isConsole ? '' : _normalizeChatSteamId(rawSid);
     return RconChatMessage(
       timestamp: ts,
       sender: isConsole ? 'Console' : (sender.isEmpty ? '?' : sender),
-      steamId: isConsole ? '' : sid,
-      team: isConsole ? '' : team,
+      steamId: sid,
+      team: team,
       text: text,
       isTeamChat: !isConsole && isTeam,
       isServer: isConsole,
-      isAdminAlert: text.startsWith('@'),
+      isAdminAlert: !isConsole && text.startsWith('@'),
       isDead: isDead,
     );
   }

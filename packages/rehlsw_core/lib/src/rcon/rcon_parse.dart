@@ -423,6 +423,22 @@ String parseRconVersion(String text) {
   return TextSafe.clean(first ?? (pv != null ? 'Protocol ${pv.group(1)}' : ''), 80);
 }
 
+final RegExp _statusIpRx = RegExp(
+  r'^\s*(?:tcp|udp)/ip\s*:\s*(\d{1,3}(?:\.\d{1,3}){3})(?::\d{1,5})?(?:\s|$)',
+  caseSensitive: false,
+  multiLine: true,
+);
+
+/// Extracts the server's self-reported IPv4 address from a GoldSrc/Source `status` reply (`tcp/ip` or `udp/ip`).
+String parseRconStatusIp(String text) {
+  if (text.trim().isEmpty) return '';
+  final t = _cap(text).replaceAll('\r', '');
+  final m = _statusIpRx.firstMatch(t);
+  if (m == null) return '';
+  final ip = m.group(1)!;
+  return parseIPv4(ip) != null ? ip : '';
+}
+
 final RegExp _logStamp = RegExp(r'L \d\d/\d\d/\d{4} - \d\d:\d\d:\d\d:.*', dotAll: true);
 
 /// A live log packet as a line (R27): the header up to the time stamp and control/format/Bidi characters (tab kept) go.

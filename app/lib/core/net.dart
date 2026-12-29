@@ -661,6 +661,8 @@ class CoreNet implements ServerNet {
     void Function(String)? status,
     void Function(ServerRecord row)? found,
     bool Function()? cancelled,
+    bool includePingSweep = true,
+    bool forcePingSweep = false,
   }) async {
     final s = _search;
     if (s == null) {
@@ -678,6 +680,8 @@ class CoreNet implements ServerNet {
       games,
       status: status,
       cancelled: cancelled,
+      includePingSweep: includePingSweep,
+      forcePingSweep: forcePingSweep,
       found: (row) {
         _learn(row);
         found?.call(row);
@@ -701,4 +705,7 @@ class CoreNet implements ServerNet {
 
   @override
   bool get lanNetworkDown => _lan != null && _lan.networks().isEmpty;
+
+  @override
+  int get lanNetworkEpoch => _search?.networkEpoch ?? 0;
 }

@@ -117,6 +117,7 @@ class RconClient {
   bool get supported => rconBuilt.contains(protocol);
   bool get fellBackToGoldSrc => _effectiveProtocol == 'HL' && set.protocol == 'HL2';
   bool? get sourceEndsAnswers => _sourceEndsAnswers;
+  String? get resolvedIp => _ip;
 
   String? _ip;
   String? _effectiveProtocol;

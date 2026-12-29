@@ -216,8 +216,7 @@ void main() {
       '1 local folder detected. Tick to copy.',
       '3 local folders detected. Tick to choose one or browse.',
       'Matches (4): sv_gravity, sv_cheats',
-      'RCON Console & Chat',
-      'RCON Console & Chat - 127.0.0.1:27015',
+      'Log port 27500 is already in use by another RCON session.',
       r'Could not write C:\data\lang: Access denied',
     ];
     for (final lang in plat.Languages.builtIn) {

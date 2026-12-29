@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -7,6 +8,7 @@ import 'package:rehlsw/core/error_log.dart' show redactAll;
 import 'package:rehlsw/core/rcon.dart';
 import 'package:rehlsw/core/rows.dart';
 import 'package:rehlsw/core/shutdown_hooks.dart';
+import 'package:rehlsw_core/io.dart' show FirewallDiagnosis, FirewallStatus;
 import 'package:rehlsw_core/rehlsw_core.dart';
 import 'package:rehlsw_core/testing.dart';
 
@@ -413,6 +415,7 @@ void main() {
     final srv = hlServer(net, {'status': hlStatus});
     final sock = LogSock();
     final c = controller(log: sock)..follow(row('R', '127.0.0.1', 27015, 'Half-Life (Steam)'));
+    addTearDown(c.dispose);
     c.password = 'pw';
     await clock.run(c.connect);
 
@@ -429,12 +432,13 @@ void main() {
     await clock.run(c.startLog);
     expect(c.logging, isTrue);
     expect(c.logWhere, '203.0.113.5:27500');
-    expect(hlCommands(srv), ['logaddress_add 203.0.113.5 27500', 'log on']);
+    expect(hlCommands(srv), ['logaddress_add 203.0.113.5 27500', 'log on', 'mp_logmessages']);
     expect(store.data[rconLogAddressStoreName], '203.0.113.5:27500');
     await clock.run(c.stopLog);
 
     // Persisted value loads into a fresh controller.
     final c2 = controller(log: LogSock());
+    addTearDown(c2.dispose);
     expect(c2.logAddress, '203.0.113.5:27500');
   });
 
@@ -672,6 +676,465 @@ void main() {
     c.dispose();
     expect(ShutdownHooks.count, beforeHooks);
   });
+
+  test('RconDiskArchiver enforces daily log/chat caps, 30-day & global quota pruning, RAM cap, shared instance, and NEVER touches crash files', () async {
+    final dir = Directory.systemTemp.createTempSync('rehlsw-arch-caps');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    final today = DateTime(2026, 12, 29);
+    final warnings = <String>[];
+    final archiver = RconDiskArchiver(
+      dataDir: dir.path,
+      now: () => today,
+      maxDailyLogBytes: 80,
+      maxDailyChatBytes: 60,
+      maxArchiveBytes: 250,
+      maxArchiveDays: 30,
+      maxPendingBytes: 400,
+      onWarning: warnings.add,
+    );
+
+    // Place a crash report directly inside <dataDir>/logs/ — must NEVER be touched by pruning.
+    final logsRoot = Directory('${dir.path}${Platform.pathSeparator}logs')..createSync(recursive: true);
+    final crashFile = File('${logsRoot.path}${Platform.pathSeparator}reHLSW_crash_20250101.txt')..writeAsStringSync('keep crash report');
+
+    // Create an unrelated user folder inside logs/ without archive marker — pruning must NEVER delete it.
+    final userBackupDir = Directory('${logsRoot.path}${Platform.pathSeparator}backups')..createSync(recursive: true);
+    final userOldLog = File('${userBackupDir.path}${Platform.pathSeparator}2025-01-01.log')..writeAsStringSync('user backup');
+
+    // Create old (>30d), medium (closed), invalid-date, and non-matching files in a server subfolder.
+    final srvDir = Directory('${logsRoot.path}${Platform.pathSeparator}192.168.1.5_27015')..createSync(recursive: true);
+    final oldLog = File('${srvDir.path}${Platform.pathSeparator}2026-11-01.log')..writeAsStringSync('o' * 120);
+    final closed1 = File('${srvDir.path}${Platform.pathSeparator}2026-12-20.log')..writeAsStringSync('a' * 150);
+    final closed2 = File('${srvDir.path}${Platform.pathSeparator}2026-12-25.log')..writeAsStringSync('b' * 150);
+    final badDate = File('${srvDir.path}${Platform.pathSeparator}2024-13-45.log')..writeAsStringSync('bad date');
+    final customTxt = File('${srvDir.path}${Platform.pathSeparator}notes.txt')..writeAsStringSync('keep notes');
+
+    // Daily log cap writes [Daily log limit reached] once and stops appending.
+    archiver.appendLog('192.168.1.5:27015', 'line1 ${'x' * 40}');
+    archiver.appendLog('192.168.1.5:27015', 'line2 ${'y' * 40}');
+    archiver.appendLog('192.168.1.5:27015', 'line3 ${'z' * 40}');
+    // Daily chat cap writes [Daily log limit reached] once and stops appending.
+    archiver.appendChat('192.168.1.5:27015', const RconChatMessage(timestamp: '20:00:00', sender: 'Alice', text: 'first message here'));
+    archiver.appendChat('192.168.1.5:27015', const RconChatMessage(timestamp: '20:00:01', sender: 'Bob', text: 'second message hits cap'));
+    await archiver.flush();
+
+    final todayLog = File(archiver.logPath('192.168.1.5:27015')).readAsStringSync();
+    expect(todayLog, contains('line1'));
+    expect(todayLog, contains(RconDiskArchiver.dailyLimitMarker));
+    expect(todayLog, isNot(contains('line3')));
+
+    final todayChat = File(archiver.logPath('192.168.1.5:27015', chat: true)).readAsStringSync();
+    expect(todayChat, contains('Alice'));
+    expect(todayChat, contains(RconDiskArchiver.dailyLimitMarker));
+
+    // Pruning deleted >30d log and oldest closed logs to fit quota, while preserving crash file, user backup dir, bad-date file, and notes.txt.
+    expect(oldLog.existsSync(), isFalse);
+    expect(closed1.existsSync(), isFalse);
+    expect(closed2.existsSync(), isFalse);
+    expect(crashFile.existsSync(), isTrue);
+    expect(crashFile.readAsStringSync(), 'keep crash report');
+    expect(userOldLog.existsSync(), isTrue);
+    expect(badDate.existsSync(), isTrue);
+    expect(customTxt.existsSync(), isTrue);
+
+    // Pending RAM queue cap drops overflow and emits a one-time warning.
+    for (var i = 0; i < 20; i++) {
+      archiver.appendLog('192.168.1.9:27015', 'overflow-$i-${'q' * 50}');
+    }
+    expect(warnings, hasLength(1));
+    await archiver.flush();
+
+    // Shared instance per dataDir across controllers and spawnPopout.
+    final s1 = RconDiskArchiver.sharedFor(dir.path);
+    final s2 = RconDiskArchiver.sharedFor(dir.path);
+    expect(identical(s1, s2), isTrue);
+  });
+
+  test('RconHistoryStore enforces 256 KB byte cap, writes atomically, and exposes clear()', () {
+    final dir = Directory.systemTemp.createTempSync('rehlsw-hist-cap');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    final hs = RconHistoryStore(dataDir: dir.path, maxBytes: 120);
+    for (var i = 0; i < 20; i++) {
+      hs.record('say command_$i');
+    }
+    final file = File('${dir.path}${Platform.pathSeparator}rcon-history.json');
+    expect(file.existsSync(), isTrue);
+    expect(file.lengthSync(), lessThanOrEqualTo(120));
+    expect(dir.listSync().where((e) => e.path.contains('.tmp.')), isEmpty);
+
+    hs.clear();
+    expect(hs.history.entries, isEmpty);
+    final reloaded = RconHistoryStore(dataDir: dir.path, maxBytes: 120)..load();
+    expect(reloaded.history.entries, isEmpty);
+  });
+
+  test('startLog buffers early lines arriving before startLog resolves (no startup race drop) and rate-limits @ admin alerts per sender', () async {
+    final link = _EarlyLineFakeLink();
+    final alerts = <RconChatMessage>[];
+    final c = RconController(
+      catalog: catalog,
+      store: store,
+      open: (_, _, _, _, {user = ''}) => link,
+      onAdminAlert: alerts.add,
+      adminAlertCooldown: const Duration(seconds: 60),
+    );
+    addTearDown(c.dispose);
+    c
+      ..follow(row('LAN', '192.168.1.50', 27015, 'Half-Life (Steam)'))
+      ..password = 'secret';
+    await c.connect();
+    await c.startLog();
+
+    expect(c.logging, isTrue);
+    expect(c.log.any((l) => l.contains('Log file started')), isTrue);
+    expect(c.logCompactStatus, 'Live');
+
+    // Rapid @ alerts from the same sender are rate-limited; a different sender still fires.
+    link.emit('L 12/29/2026 - 20:01:00: "Alice<1><STEAM_0:1:1><CT>" say "@help 1"');
+    link.emit('L 12/29/2026 - 20:01:01: "Alice<1><STEAM_0:1:1><CT>" say "@help 2"');
+    link.emit('L 12/29/2026 - 20:01:02: "Bob<2><STEAM_0:1:2><TERRORIST>" say "@help 3"');
+    expect(c.chatMessages.where((m) => m.sender == 'Alice'), hasLength(2));
+    expect(alerts.map((m) => m.text).toList(), ['@help 1', '@help 3']);
+    expect(c.unreadAdminAlerts, 2);
+  });
+
+  test('ensureLog lazy auto-start, user pause, public-LAN silent skip, Start on connect, fixed-port fallback, quiet 15s diagnosis, and say local echo', () async {
+    var fwCalls = 0;
+    final link = _LazyFakeLink();
+    final c = RconController(
+      catalog: catalog,
+      store: store,
+      open: (_, _, _, _, {user = ''}) => link,
+      noLogTimeout: const Duration(milliseconds: 25),
+      firewallChecker: ({required int port, String protocol = 'udp'}) async {
+        fwCalls++;
+        return FirewallDiagnosis(
+          status: FirewallStatus.blocked,
+          backend: 'Windows Firewall',
+          port: port,
+          protocol: protocol,
+          summary: 'Blocked',
+          allowCommand: 'allow $port',
+        );
+      },
+    );
+    addTearDown(c.dispose);
+
+    // 1. Public server in LAN mode with empty logAddress: ensureLog skips silently with inline hint.
+    c
+      ..follow(row('Pub', '198.51.100.10', 27015, 'Half-Life (Steam)'))
+      ..password = 'secret';
+    await c.connect();
+    await c.ensureLog(fromTab: true);
+    expect(c.logging, isFalse);
+    expect(c.logAutoSkipHint, contains('LAN mode'));
+
+    // Sending say while logging is off adds local echo and status note.
+    await c.say('hello server');
+    expect(c.chatMessages, hasLength(1));
+    expect(c.chatMessages.single.isServer, isTrue);
+    expect(c.chatMessages.single.text, 'hello server');
+    expect(c.status, contains('live log is off'));
+
+    // 2. LAN server: entering Chat/Log/Stats auto-starts live log; Stop pauses for current connection.
+    c
+      ..follow(row('LAN', '192.168.1.196', 27102, 'Half-Life (Steam)'))
+      ..password = 'secret';
+    await c.connect();
+    c.onWorkspaceTabSelected(1); // Chat tab (Log tab is NOT active)
+    await Future<void>.delayed(const Duration(milliseconds: 10));
+    expect(c.logging, isTrue);
+
+    // Quiet 15s diagnosis: while Log tab is inactive, firewallChecker is NOT called and status becomes No log data received.
+    await Future<void>.delayed(const Duration(milliseconds: 45));
+    expect(fwCalls, 0);
+    expect(c.logCompactStatus, 'No log data received');
+    expect(c.log.any((l) => l.startsWith('[Diagnosis]')), isFalse);
+
+    // Switching to Log tab runs firewallChecker ONCE and emits [Diagnosis]; first log line clears [Diagnosis] immediately.
+    c.setLogTabActive(true);
+    await Future<void>.delayed(const Duration(milliseconds: 15));
+    expect(fwCalls, 1);
+    expect(c.log.any((l) => l.startsWith('[Diagnosis]')), isTrue);
+    link.emit('L 12/29/2026 - 20:05:00: Server say "live now"');
+    expect(c.logCompactStatus, 'Live');
+    expect(c.log.any((l) => l.startsWith('[Diagnosis]')), isFalse);
+
+    // Switching away from Chat/Log/Stats to Console/Players keeps logging active.
+    c.onWorkspaceTabSelected(0);
+    expect(c.logging, isTrue);
+
+    // Manual Stop pauses auto-start for the current connection; entering Chat does not restart until manual Start.
+    await c.stopLog();
+    expect(c.logging, isFalse);
+    expect(c.logPausedByUser, isTrue);
+    await c.ensureLog(fromTab: true);
+    expect(c.logging, isFalse);
+
+    // 3. Fixed port in use: LAN mode auto-falls back to port 0 with note; Internet mode without UPnP surfaces explicit error.
+    link.busyPort = 27500;
+    c
+      ..setLogMode(RconLogAddressMode.lan)
+      ..setLogBindPort(27500);
+    await c.startLog();
+    expect(c.logging, isTrue);
+    expect(c.status, 'Port 27500 in use, using 41234');
+    await c.stopLog();
+
+    c
+      ..setLogMode(RconLogAddressMode.internet)
+      ..setLogAddress('203.0.113.5')
+      ..setUpnpEnabled(false)
+      ..setLogBindPort(27500);
+    await c.startLog();
+    expect(c.logging, isFalse);
+    expect(c.logPortInUseError, 27500);
+    await c.useAutoLogPort();
+    expect(c.logging, isTrue);
+    expect(c.logBindPort, 0);
+    expect(c.logPortInUseError, isNull);
+    await c.stopLog();
+
+    // 4. Dropped packet telemetry surfaces when no valid lines arrive and clears to Live once valid lines flow.
+    link.busyPort = 0;
+    c.setLogMode(RconLogAddressMode.lan);
+    await c.startLog();
+    link.onLogDropped?.call(3, '172.18.0.1');
+    expect(c.logCompactStatus, 'Ignored 3 packets from 172.18.0.1');
+    link.emit('L 12/29/2026 - 20:06:00: Server say "real line"');
+    expect(c.logCompactStatus, 'Live');
+    await c.stopLog();
+  });
+
+  test('rconSafeServerFolder avoids long-hostname port collisions, redactRconSecrets masks dotted values, and parseLogStartedMap ignores chat spoofing', () {
+    const longHost = 'very-long-dedicated-counter-strike-community-hostname-example.org';
+    final f1 = rconSafeServerFolder('$longHost:27015');
+    final f2 = rconSafeServerFolder('$longHost:27016');
+    expect(f1.length, lessThanOrEqualTo(64));
+    expect(f2.length, lessThanOrEqualTo(64));
+    expect(f1, isNot(equals(f2)));
+
+    expect(redactRconSecrets('sv_password alpha.beta'), 'sv_password ****');
+    expect(redactRconSecrets('api_key tok.123.456; status'), 'api_key ****; status');
+
+    expect(parseLogStartedMap('L 12/29/2026 - 20:00:00: Started map "de_dust2" (CRC "1")'), 'de_dust2');
+    expect(parseLogStartedMap('L 12/29/2026 - 20:00:00: "Troll<1><STEAM_0:1:1><CT>" say "Started map "de_fake""'), isNull);
+    expect(parseLogStartedMap('L 12/29/2026 - 20:00:00: Loading map "de_dust2"'), isNull);
+  });
+
+  test('RconDiskArchiver enforces global archive cap across today files', () async {
+    final dir = Directory.systemTemp.createTempSync('rehlsw-arch-global');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    final today = DateTime(2026, 12, 29);
+    final archiver = RconDiskArchiver(
+      dataDir: dir.path,
+      now: () => today,
+      maxDailyLogBytes: 100,
+      maxArchiveBytes: 120,
+    );
+    archiver.appendLog('192.168.1.1:27015', 'a' * 70);
+    archiver.appendLog('192.168.1.2:27015', 'b' * 70);
+    await archiver.flush();
+    // Global quota (120 bytes) is now exceeded by today's files -> subsequent writes today are blocked.
+    archiver.appendLog('192.168.1.3:27015', 'c' * 40);
+    await archiver.flush();
+    expect(File(archiver.logPath('192.168.1.3:27015')).existsSync(), isFalse);
+  });
+
+  test('stale startLog, mid-start cancellation/undock handoff, _logWanted scoping, and explicit advertise port conflict', () async {
+    final links = <_SlowStartFakeLink>[];
+    final c = RconController(
+      catalog: catalog,
+      store: store,
+      open: (_, _, _, _, {user = ''}) {
+        final l = _SlowStartFakeLink();
+        links.add(l);
+        return l;
+      },
+    );
+    addTearDown(c.dispose);
+
+    // 1. Stale startLog on server A finishing after switching to server B must NOT corrupt server B's active log.
+    c
+      ..follow(row('A', '192.168.1.10', 27015, 'Half-Life (Steam)'))
+      ..password = 'secret';
+    await c.connect();
+    expect(c.connected, isTrue);
+    final startA = c.startLog();
+    expect(c.startingLog, isTrue);
+
+    c
+      ..follow(row('B', '192.168.1.20', 27015, 'Half-Life (Steam)'))
+      ..password = 'secret';
+    await c.connect();
+    expect(c.connected, isTrue);
+    final startB = c.startLog();
+    links[1].completeStart('192.168.1.1:40002');
+    await startB;
+    expect(c.logging, isTrue);
+
+    // Now server A's stale start resolves late: server B MUST stay logging, and link A must be stopped!
+    links[0].completeStart('192.168.1.1:40001');
+    await startA;
+    expect(c.logging, isTrue);
+    expect(links[0].stopCount, greaterThanOrEqualTo(1));
+
+    // 2. Cancelling/suspending during an in-flight startLog stops the link once it resolves and resume restores auto-log.
+    await c.stopLog();
+    final inFlight = c.startLog();
+    expect(c.startingLog, isTrue);
+    final suspendFuture = c.suspendLogForPopout();
+    links[1].completeStart('192.168.1.1:40003');
+    await Future.wait(<Future<void>>[inFlight, suspendFuture]);
+    expect(c.logging, isFalse);
+    expect(c.logPausedByUser, isFalse);
+    expect(links[1].stopCount, greaterThanOrEqualTo(2));
+    // While suspended by popout, ensureLog stays off; resuming restores auto-log eligibility.
+    await c.ensureLog(fromTab: true);
+    expect(c.logging, isFalse);
+    c.resumeLogAfterPopout();
+    final resumed = c.ensureLog(fromTab: true);
+    links[1].completeStart('192.168.1.1:40004');
+    await resumed;
+    expect(c.logging, isTrue);
+    await c.stopLog();
+
+    // 3. _logWanted does not leak to a new server when user returned to Console tab before switching servers.
+    c.onWorkspaceTabSelected(0); // Console tab
+    c
+      ..follow(row('C', '192.168.1.30', 27015, 'Half-Life (Steam)'))
+      ..password = 'secret';
+    await c.connect();
+    expect(c.connected, isTrue);
+    expect(c.logWanted, isFalse);
+    expect(c.logging, isFalse);
+    expect(c.startingLog, isFalse);
+
+    // 4. LAN mode with explicit IP:PORT in logAddress must NOT silently fall back to a random port.
+    links.last.busyPort = 27500;
+    c
+      ..setLogMode(RconLogAddressMode.lan)
+      ..setLogAddress('192.168.1.1:27500')
+      ..setLogBindPort(27500);
+    await c.startLog();
+    expect(c.logging, isFalse);
+    expect(c.logPortInUseError, 27500);
+  });
+}
+
+class _SlowStartFakeLink extends FakeRcon implements RconLogConfig {
+  _SlowStartFakeLink() : super('secret', 'HL');
+  Completer<String>? _pending;
+  int stopCount = 0;
+  int busyPort = 0;
+
+  @override
+  int bindPort = 0;
+  @override
+  RconLogAddressMode addressMode = RconLogAddressMode.lan;
+  @override
+  String gameId = '';
+  @override
+  int appId = 0;
+  @override
+  Future<String?> Function(String localIp, int localPort, String protocol)? beforeLogRegister;
+  @override
+  bool get isHttpLog => false;
+  @override
+  int get listeningPort => bindPort > 0 ? bindPort : 40001;
+  @override
+  String get listeningProtocol => 'udp';
+
+  @override
+  Future<String> startLog(void Function(String line) onLine, MatchLog matches) async {
+    if (busyPort > 0 && bindPort == busyPort) {
+      throw RconLogPortInUseError(bindPort);
+    }
+    final c = Completer<String>();
+    _pending = c;
+    return c.future;
+  }
+
+  void completeStart(String where) {
+    final c = _pending;
+    _pending = null;
+    if (c != null && !c.isCompleted) {
+      c.complete(where);
+    }
+  }
+
+  @override
+  Future<void> stopLog() async {
+    stopCount++;
+    await super.stopLog();
+  }
+
+  @override
+  Future<void> relog() async {}
+}
+
+class _EarlyLineFakeLink extends FakeRcon {
+  _EarlyLineFakeLink() : super('secret', 'HL');
+  void Function(String)? _onLine;
+
+  @override
+  Future<String> startLog(void Function(String line) onLine, MatchLog matches) async {
+    _onLine = onLine;
+    // Emit an early packet synchronously BEFORE startLog resolves!
+    onLine('L 12/29/2026 - 20:00:00: Log file started (file "logs/L1229000.log") (game "cstrike")');
+    await Future<void>.delayed(Duration.zero);
+    return '192.168.1.10:40000';
+  }
+
+  void emit(String line) => _onLine?.call(line);
+}
+
+class _LazyFakeLink extends FakeRcon implements RconLogConfig, RconLogTelemetry {
+  _LazyFakeLink() : super('secret', 'HL');
+  void Function(String)? _onLine;
+  int busyPort = 0;
+
+  @override
+  int bindPort = 0;
+  @override
+  RconLogAddressMode addressMode = RconLogAddressMode.lan;
+  @override
+  String gameId = '';
+  @override
+  int appId = 0;
+  @override
+  Future<String?> Function(String localIp, int localPort, String protocol)? beforeLogRegister;
+  @override
+  bool get isHttpLog => false;
+  @override
+  int get listeningPort => bindPort > 0 ? bindPort : 41234;
+  @override
+  String get listeningProtocol => 'udp';
+  @override
+  int droppedPackets = 0;
+  @override
+  String lastDroppedHost = '';
+  @override
+  void Function(int count, String host)? onLogDropped;
+  @override
+  void Function(String note)? onLogNote;
+
+  @override
+  Future<String> startLog(void Function(String line) onLine, MatchLog matches) async {
+    if (busyPort > 0 && bindPort == busyPort) {
+      throw RconLogPortInUseError(bindPort);
+    }
+    _onLine = onLine;
+    return '192.168.1.10:$listeningPort';
+  }
+
+  void emit(String line) => _onLine?.call(line);
+
+  @override
+  Future<bool> ensureChatLogging() async => false;
+
+  @override
+  Future<void> relog() async {}
 }
 
 class _ReconnectFakeLink extends FakeRcon {

@@ -6,9 +6,11 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
+import '../common/ip.dart';
 import '../common/text.dart';
 import '../common/json_bounded.dart';
 import '../join/join_flow.dart' show ProtectedStore;
+import '../lan/lan_hosts.dart' show lanPrivateV4;
 import '../library/library_fs.dart';
 import '../query/record.dart';
 import 'rcon_client.dart';
@@ -236,6 +238,11 @@ abstract interface class CloseableLogSocket implements LogSocket {
   bool get isClosed;
 }
 
+/// Optional host interface IPv4 list exposed by a live-log [LogSocket] for loopback Docker/VM sender validation.
+abstract interface class LocalIpsLogSocket implements LogSocket {
+  List<String> get localIps;
+}
+
 /// An HTTP/1.1 log receiver for CS2 `logaddress_add_http`. The real implementation lives in `rcon_http_log.dart`.
 abstract class HttpLogReceiver {
   String get address;
@@ -246,6 +253,65 @@ abstract class HttpLogReceiver {
   Stream<String> get lines;
   String urlFor({String? host, int? port});
   Future<void> close();
+}
+
+bool _isLoopbackIp(String ip) {
+  final v4 = v4OfAny(ip);
+  if (v4 != null) return v4[0] == 127;
+  final v6 = parseIPv6(ip);
+  if (v6 == null) return false;
+  return v6.sublist(0, 15).every((x) => x == 0) && v6[15] == 1;
+}
+
+bool _sameV4(List<int> a, List<int> b) => a[0] == b[0] && a[1] == b[1] && a[2] == b[2] && a[3] == b[3];
+
+/// Whether a UDP live-log packet from [senderHost] is accepted for target [serverIp].
+/// Remote targets require an exact IP match (with IPv4-mapped IPv6 normalization).
+/// When the target is this machine (`serverIp` is loopback or in [localIps]), accepts loopback senders
+/// (when target is loopback), exact matches in [localIps], and exact `/32` matches to [serverReportedIp]
+/// only when [serverReportedIp] is an RFC 1918 private LAN IPv4 address.
+bool rconLogSenderAllowed(
+  String senderHost,
+  String serverIp, {
+  String? localAddress,
+  Iterable<String> localIps = const <String>[],
+  String? serverReportedIp,
+}) {
+  if (senderHost == serverIp) return true;
+  final senderV4 = v4OfAny(senderHost);
+  final targetV4 = v4OfAny(serverIp);
+  if (senderV4 != null && targetV4 != null && _sameV4(senderV4, targetV4)) return true;
+  final senderCanon = canonicalIp(senderHost);
+  final targetCanon = canonicalIp(serverIp);
+  if (senderCanon != null && targetCanon != null && senderCanon == targetCanon) return true;
+
+  bool inLocalIps(String rawIp, List<int>? v4) {
+    for (final ip in localIps) {
+      final t = ip.trim();
+      if (t.isEmpty) continue;
+      if (t == rawIp) return true;
+      if (v4 != null) {
+        final ipV4 = v4OfAny(t);
+        if (ipV4 != null && _sameV4(v4, ipV4)) return true;
+      }
+    }
+    return false;
+  }
+
+  final targetIsLoopback = _isLoopbackIp(serverIp);
+  final targetIsLocalHost = targetIsLoopback || inLocalIps(serverIp, targetV4);
+  if (!targetIsLocalHost) return false;
+
+  if (targetIsLoopback && _isLoopbackIp(senderHost)) return true;
+  if (senderV4 == null) return false;
+  if (inLocalIps(senderHost, senderV4)) return true;
+
+  final rep = serverReportedIp?.trim() ?? '';
+  final repCanon = rep.isEmpty ? null : lanPrivateV4(rep);
+  final repV4 = repCanon == null ? null : parseIPv4(repCanon);
+  if (repV4 != null && _sameV4(senderV4, repV4)) return true;
+
+  return false;
 }
 
 /// The live log (R26, R27, R44): UDP `logaddress_add` for GoldSrc/Source and HTTP `logaddress_add_http` for CS2.
@@ -263,9 +329,13 @@ class RconLiveLog {
     this.gameId = '',
     this.appId = 0,
     bool? useHttpLog,
+    Iterable<String> localIps = const <String>[],
+    String serverReportedIp = '',
   })  : matches = matches ?? MatchLog(),
         _advertise = advertiseAddress.trim(),
-        _useHttpFlag = useHttpLog;
+        _useHttpFlag = useHttpLog,
+        _localIps = List<String>.unmodifiable(localIps),
+        _serverReportedIp = serverReportedIp.trim();
 
   /// Creates an HTTP-only live log session for CS2 (`logaddress_add_http`).
   RconLiveLog.http(
@@ -280,7 +350,9 @@ class RconLiveLog {
   })  : socket = null,
         matches = matches ?? MatchLog(),
         _advertise = advertiseAddress.trim(),
-        _useHttpFlag = true;
+        _useHttpFlag = true,
+        _localIps = const <String>[],
+        _serverReportedIp = '';
 
   final RconClient client;
   final LogSocket? socket;
@@ -292,11 +364,42 @@ class RconLiveLog {
   final String gameId;
   final int appId;
   final bool? _useHttpFlag;
+  final List<String> _localIps;
+  final String _serverReportedIp;
   final StreamController<String> _lineCtrl = StreamController<String>.broadcast();
   StreamSubscription<String>? _httpSub;
   void Function(String line)? onLine;
+  void Function(String note)? onNote;
+  void Function(int dropped, String host)? onDropped;
   bool _on = false;
   int dropped = 0;
+  String lastDroppedHost = '';
+
+  static final RegExp _mpLogMessagesOffRx = RegExp(
+    r'^\s*"mp_logmessages"\s+is\s*:?\s*"0"(?:\s|$)',
+    caseSensitive: false,
+    multiLine: true,
+  );
+
+  /// Probes `mp_logmessages` on GoldSrc (`HL`) servers and enables it only if explicitly `"0"`.
+  /// Never runs on `HL2`/CS2 and never throws. Returns true if `mp_logmessages 1` was sent and accepted.
+  Future<bool> ensureGoldSrcChatLogging() async {
+    if (client.protocol != 'HL') return false;
+    try {
+      final reply = await client.exec('mp_logmessages');
+      if (_mpLogMessagesOffRx.hasMatch(reply.replaceAll('\r', ''))) {
+        final setReply = (await client.exec('mp_logmessages 1')).toLowerCase();
+        if (setReply.contains('unknown command') || setReply.contains('bad rcon') || setReply.contains('denied')) {
+          return false;
+        }
+        onNote?.call('Chat logging was off on this server. Set mp_logmessages 1.');
+        return true;
+      }
+    } on Object {
+      // Non-fatal: some GoldSrc mods do not expose mp_logmessages or reject the probe.
+    }
+    return false;
+  }
 
   /// Broadcast stream of cleaned log lines (identical across UDP and CS2 HTTP modes).
   Stream<String> get lineStream => _lineCtrl.stream;
@@ -387,17 +490,32 @@ class RconLiveLog {
       sock.close();
       rethrow;
     }
+    if (client.protocol == 'HL') {
+      await ensureGoldSrcChatLogging();
+    }
   }
 
   Future<void> _pump(LogSocket sock, String serverIp) async {
+    final sockIps = sock is LocalIpsLogSocket ? sock.localIps : const <String>[];
+    final effectiveLocalIps = _localIps.isEmpty
+        ? sockIps
+        : (sockIps.isEmpty ? _localIps : <String>[..._localIps, ...sockIps]);
     while (_on) {
       final got = await sock.receive(250);
       if (got == null) {
         if (sock is CloseableLogSocket && sock.isClosed) break;
         continue;
       }
-      if (got.$2.host != serverIp) {
+      if (!rconLogSenderAllowed(
+        got.$2.host,
+        serverIp,
+        localAddress: sock.address,
+        localIps: effectiveLocalIps,
+        serverReportedIp: _serverReportedIp,
+      )) {
         dropped++;
+        lastDroppedHost = got.$2.host;
+        onDropped?.call(dropped, lastDroppedHost);
         continue;
       }
       final raw = utf8.decode(got.$1.length > 4096 ? Uint8List.sublistView(got.$1, 0, 4096) : got.$1, allowMalformed: true);

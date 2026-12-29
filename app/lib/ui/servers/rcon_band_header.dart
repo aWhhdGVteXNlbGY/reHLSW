@@ -11,7 +11,23 @@ import '../widgets/two_lines.dart';
 import 'bands.dart';
 import 'server_list.dart';
 
-/// Header row of the modern [RconBand]: server name/address, Pin, optional User/Port, Password, Remember, status, Connect.
+/// Minimum width needed for [RconBandHeader] to stay on a single row before wrapping onto two lines.
+double rconHeaderNeedRowWidth(
+  RehlswMetrics m,
+  RconController controller, {
+  required bool hasStatus,
+  required bool hasTrailing,
+}) =>
+    m.px(
+      440 +
+          (controller.needsUser ? 160 : 0) +
+          (controller.needsPort ? 100 : 0) +
+          (hasStatus ? 140 : 0) +
+          (hasTrailing ? 140 : 0),
+    );
+
+/// Header row of the modern [RconBand] and undocked RCON popouts: server name/address, optional Pin,
+/// optional User/Port, Password, Remember, status, Connect, and optional trailing/Undock action.
 class RconBandHeader extends StatelessWidget {
   const RconBandHeader({
     super.key,
@@ -23,6 +39,12 @@ class RconBandHeader extends StatelessWidget {
     required this.onCollapse,
     required this.onConnect,
     required this.onRememberChanged,
+    this.onUndock,
+    this.trailing,
+    this.keyPrefix = 'rcon',
+    this.showCollapseToggle = true,
+    this.showPin = true,
+    this.showDisconnectedStatus = false,
   });
 
   final RconController controller;
@@ -33,12 +55,19 @@ class RconBandHeader extends StatelessWidget {
   final VoidCallback onCollapse;
   final VoidCallback onConnect;
   final ValueChanged<bool> onRememberChanged;
+  final VoidCallback? onUndock;
+  final Widget? trailing;
+  final String keyPrefix;
+  final bool showCollapseToggle;
+  final bool showPin;
+  final bool showDisconnectedStatus;
 
   @override
   Widget build(BuildContext context) {
     final c = RehlswTheme.of(context);
     final m = RehlswTheme.metricsOf(context);
     final t = RehlswTheme.textOf(context);
+    final p = keyPrefix;
     final r = controller.row;
     final (Color? dot, String st) = omitStatus
         ? (null, '')
@@ -46,10 +75,11 @@ class RconBandHeader extends StatelessWidget {
             RconState.connected => (controller.statusBad ? c.pingBad : c.pingGood, controller.status.isEmpty ? 'Connected' : controller.status),
             RconState.connecting => (c.pingMedium, 'Connecting ...'),
             RconState.off when controller.status.isNotEmpty => (controller.statusBad ? c.pingBad : c.textMuted, controller.status),
+            RconState.off when showDisconnectedStatus => (c.offline, 'Disconnected'),
             _ => (null, ''),
           };
-    final pinCheck = (controller.connected || controller.logging)
-        ? CheckLabel('Pin', key: const ValueKey<String>('rcon:pin'), checked: controller.pinned, onChanged: controller.setPinned)
+    final pinCheck = showPin && (controller.connected || controller.logging)
+        ? CheckLabel('Pin', key: ValueKey<String>('$p:pin'), checked: controller.pinned, onChanged: controller.setPinned)
         : null;
     final rememberPart = GestureDetector(
       behavior: HitTestBehavior.translucent,
@@ -63,14 +93,14 @@ class RconBandHeader extends StatelessWidget {
             ]),
       child: CheckLabel(
         'Remember',
-        key: const ValueKey<String>('rcon:remember'),
+        key: ValueKey<String>('$p:remember'),
         checked: controller.remember,
         onChanged: onRememberChanged,
       ),
     );
     final off = controller.state == RconState.off;
     final connectButton = SkinButton(
-      key: const ValueKey<String>('rcon:connect'),
+      key: ValueKey<String>('$p:connect'),
       label: off ? 'Connect' : 'Disconnect',
       heightPx: m.px(22),
       // without a server there is nothing to connect to
@@ -82,16 +112,35 @@ class RconBandHeader extends StatelessWidget {
         onConnect();
       }
     }
-    final needRowW = m.px(440 + (controller.needsUser ? 160 : 0) + (controller.needsPort ? 100 : 0) + (dot != null ? 140 : 0));
+    final undockTap = r == null ? null : onUndock;
+    final trailingAction = trailing ??
+        (onUndock == null
+            ? null
+            : (c.kit != null
+                ? SkinButton(
+                    key: ValueKey<String>('$p:undock'),
+                    label: 'Undock',
+                    heightPx: m.px(22),
+                    onTap: undockTap,
+                  )
+                : _RconUndockButton(keyPrefix: p, onTap: undockTap)));
+    final needRowW = rconHeaderNeedRowWidth(
+      m,
+      controller,
+      hasStatus: dot != null,
+      hasTrailing: trailingAction != null,
+    );
     return LayoutBuilder(
       builder: (context, box) {
-        final tight = box.maxWidth < needRowW;
+        final tight = omitStatus || box.maxWidth < needRowW;
         final serverGap = tight ? 4.0 : m.px(8);
         final serverPart = Row(
           mainAxisSize: MainAxisSize.min,
           children: <Widget>[
-            BandToggle('Rcon', key: const ValueKey<String>('rcon:toggle'), onTap: onCollapse),
-            SizedBox(width: serverGap),
+            if (showCollapseToggle) ...<Widget>[
+              BandToggle('Rcon', key: ValueKey<String>('$p:toggle'), onTap: onCollapse),
+              SizedBox(width: serverGap),
+            ],
             if (r == null)
               Flexible(child: Label(rconChoose, style: t.body, color: c.textMuted, ellipsis: true))
             else ...<Widget>[
@@ -104,7 +153,7 @@ class RconBandHeader extends StatelessWidget {
                       mainAxisSize: MainAxisSize.min,
                       children: <Widget>[
                         Flexible(
-                          child: ServerName(r.row.name, key: const ValueKey<String>('rcon:name'), style: t.body, color: c.text, red: c.q3red, tidy: true, ellipsis: true),
+                          child: ServerName(r.row.name, key: ValueKey<String>('$p:name'), style: t.body, color: c.text, red: c.q3red, tidy: true, ellipsis: true),
                         ),
                         SizedBox(width: gap),
                         ConstrainedBox(
@@ -137,7 +186,7 @@ class RconBandHeader extends StatelessWidget {
                 children: <Widget>[
                   Flexible(child: Label('User:', style: t.secondary, color: c.textMuted, ellipsis: true)),
                   SizedBox(width: gapSm),
-                  SkinField(key: const ValueKey<String>('rcon:user'), controller: userController, width: 80, maxLength: 32, onSubmitted: onEnter),
+                  SkinField(key: ValueKey<String>('$p:user'), controller: userController, width: 80, maxLength: 32, onSubmitted: onEnter),
                 ],
               ),
             if (controller.needsPort)
@@ -146,7 +195,7 @@ class RconBandHeader extends StatelessWidget {
                 children: <Widget>[
                   Flexible(child: Label('Port:', style: t.secondary, color: c.textMuted, ellipsis: true)),
                   SizedBox(width: gapSm),
-                  SkinField(key: const ValueKey<String>('rcon:port'), controller: portController, width: 50, maxLength: 5, onSubmitted: onEnter),
+                  SkinField(key: ValueKey<String>('$p:port'), controller: portController, width: 50, maxLength: 5, onSubmitted: onEnter),
                 ],
               ),
             Row(
@@ -154,7 +203,7 @@ class RconBandHeader extends StatelessWidget {
               children: <Widget>[
                 Flexible(child: Label('Password:', style: t.secondary, color: c.textMuted, ellipsis: true)),
                 SizedBox(width: gapSm),
-                SkinField(key: const ValueKey<String>('rcon:password'), controller: pwController, width: pwW, obscure: true, maxLength: 128, onSubmitted: onEnter),
+                SkinField(key: ValueKey<String>('$p:password'), controller: pwController, width: pwW, obscure: true, maxLength: 128, onSubmitted: onEnter),
               ],
             ),
             rememberPart,
@@ -166,7 +215,7 @@ class RconBandHeader extends StatelessWidget {
                   SizedBox(width: m.px(5)),
                   ConstrainedBox(
                     constraints: BoxConstraints(maxWidth: m.px(120)),
-                    child: Label(st, key: const ValueKey<String>('rcon:status'), style: t.body, color: c.textSecondary, ellipsis: true),
+                    child: Label(st, key: ValueKey<String>('$p:status'), style: t.body, color: c.textSecondary, ellipsis: true),
                   ),
                 ],
               ),
@@ -176,7 +225,18 @@ class RconBandHeader extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             mainAxisSize: MainAxisSize.min,
             children: <Widget>[
-              SizedBox(height: m.px(22), child: serverPart),
+              SizedBox(
+                height: m.px(22),
+                child: Row(
+                  children: <Widget>[
+                    Expanded(child: serverPart),
+                    if (trailingAction != null) ...<Widget>[
+                      SizedBox(width: m.px(6)),
+                      trailingAction,
+                    ],
+                  ],
+                ),
+              ),
               SizedBox(height: m.px(4)),
               Wrap(spacing: gapMd, runSpacing: m.px(4), crossAxisAlignment: WrapCrossAlignment.center, children: loginParts),
             ],
@@ -189,18 +249,18 @@ class RconBandHeader extends StatelessWidget {
             if (controller.needsUser) ...<Widget>[
               Label('User:', style: t.secondary, color: c.textMuted),
               SizedBox(width: gapSm),
-              SkinField(key: const ValueKey<String>('rcon:user'), controller: userController, width: 100, maxLength: 32, onSubmitted: onEnter),
+              SkinField(key: ValueKey<String>('$p:user'), controller: userController, width: 100, maxLength: 32, onSubmitted: onEnter),
               SizedBox(width: m.px(12)),
             ],
             if (controller.needsPort) ...<Widget>[
               Label('Port:', style: t.secondary, color: c.textMuted),
               SizedBox(width: gapSm),
-              SkinField(key: const ValueKey<String>('rcon:port'), controller: portController, width: 50, maxLength: 5, onSubmitted: onEnter),
+              SkinField(key: ValueKey<String>('$p:port'), controller: portController, width: 50, maxLength: 5, onSubmitted: onEnter),
               SizedBox(width: m.px(12)),
             ],
             Label('Password:', style: t.secondary, color: c.textMuted),
             SizedBox(width: gapSm),
-            SkinField(key: const ValueKey<String>('rcon:password'), controller: pwController, width: pwW, obscure: true, maxLength: 128, onSubmitted: onEnter),
+            SkinField(key: ValueKey<String>('$p:password'), controller: pwController, width: pwW, obscure: true, maxLength: 128, onSubmitted: onEnter),
             SizedBox(width: gapMd),
             rememberPart,
             if (dot != null) ...<Widget>[
@@ -209,15 +269,135 @@ class RconBandHeader extends StatelessWidget {
               SizedBox(width: m.px(5)),
               ConstrainedBox(
                 constraints: BoxConstraints(maxWidth: m.px(260)),
-                child: Label(st, key: const ValueKey<String>('rcon:status'), style: t.body, color: c.textSecondary, ellipsis: true),
+                child: Label(st, key: ValueKey<String>('$p:status'), style: t.body, color: c.textSecondary, ellipsis: true),
               ),
             ],
             SizedBox(width: gapMd),
             connectButton,
           ],
         );
-        return TwoLines(gap: m.px(24), lineHeight: m.px(22), firstMin: m.px(120), first: serverPart, second: loginRow);
+        final headerRow = TwoLines(gap: m.px(24), lineHeight: m.px(22), firstMin: m.px(120), first: serverPart, second: loginRow);
+        if (trailingAction == null) {
+          return headerRow;
+        }
+        return Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Expanded(child: headerRow),
+            SizedBox(width: m.px(8)),
+            SizedBox(height: m.px(22), child: Center(child: trailingAction)),
+          ],
+        );
       },
     );
   }
+}
+
+class _RconUndockButton extends StatelessWidget {
+  const _RconUndockButton({required this.keyPrefix, required this.onTap});
+
+  final String keyPrefix;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = RehlswTheme.of(context);
+    final m = RehlswTheme.metricsOf(context);
+    final t = RehlswTheme.textOf(context);
+    final enabled = onTap != null;
+    final isStockDark = c.isDark && c.list == const Color(0xFF232428) && c.separator == const Color(0xFF3F4147);
+    return Interactive(
+      key: ValueKey<String>('$keyPrefix:undock'),
+      onTap: onTap,
+      cursor: enabled ? SystemMouseCursors.click : MouseCursor.defer,
+      builder: (context, s) {
+        final Color bg;
+        final Color border;
+        final Color fg;
+        if (!enabled) {
+          bg = c.fixedTransparent;
+          border = isStockDark ? const Color(0xFF2F323A) : (c.controlBorder.a > 0 ? c.controlBorder : c.separator);
+          fg = c.textDisabled;
+        } else if (isStockDark) {
+          bg = switch (s) {
+            Pointer.rest => c.fixedTransparent,
+            Pointer.hover => const Color(0xFF32353C),
+            Pointer.pressed => const Color(0xFF292B31),
+          };
+          border = s == Pointer.rest ? const Color(0xFF3A3D46) : const Color(0xFF4D525E);
+          fg = s == Pointer.rest ? c.textSecondary : c.text;
+        } else {
+          bg = switch (s) {
+            Pointer.rest => c.fixedTransparent,
+            Pointer.hover => c.hover,
+            Pointer.pressed => c.selection,
+          };
+          final restBorder = c.controlBorder.a > 0 ? c.controlBorder : c.separator;
+          border = s == Pointer.rest ? restBorder : c.textMuted;
+          fg = s == Pointer.rest ? c.textSecondary : c.text;
+        }
+        final deco = c.themedBox(
+          color: bg,
+          radius: m.radiusButton,
+          borderColor: border,
+          raised: enabled && s != Pointer.pressed,
+        );
+        return Container(
+          height: m.px(22),
+          padding: EdgeInsets.symmetric(horizontal: m.px(8)),
+          decoration: deco,
+          alignment: Alignment.center,
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              PixelSnap(
+                loose: false,
+                child: CustomPaint(
+                  size: Size.square(m.px(11)),
+                  painter: _UndockIconPainter(fg),
+                ),
+              ),
+              SizedBox(width: m.px(5)),
+              Label('Undock', style: t.secondary, color: fg),
+            ],
+          ),
+        );
+      },
+    );
+  }
+}
+
+class _UndockIconPainter extends CustomPainter {
+  _UndockIconPainter(this.color);
+
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final sx = size.width / 12.0;
+    final sy = size.height / 12.0;
+    final paint = Paint()
+      ..color = color
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.2
+      ..strokeCap = StrokeCap.round
+      ..strokeJoin = StrokeJoin.round
+      ..isAntiAlias = true;
+    final box = Path()
+      ..moveTo(5.5 * sx, 2.5 * sy)
+      ..lineTo(2.5 * sx, 2.5 * sy)
+      ..lineTo(2.5 * sx, 9.5 * sy)
+      ..lineTo(9.5 * sx, 9.5 * sy)
+      ..lineTo(9.5 * sx, 6.5 * sy);
+    final arrow = Path()
+      ..moveTo(7.0 * sx, 2.5 * sy)
+      ..lineTo(9.5 * sx, 2.5 * sy)
+      ..lineTo(9.5 * sx, 5.0 * sy);
+    canvas.drawPath(box, paint);
+    canvas.drawPath(arrow, paint);
+    canvas.drawLine(Offset(9.5 * sx, 2.5 * sy), Offset(5.5 * sx, 6.5 * sy), paint);
+  }
+
+  @override
+  bool shouldRepaint(_UndockIconPainter old) => old.color != color;
 }

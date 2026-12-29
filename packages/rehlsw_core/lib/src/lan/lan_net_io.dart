@@ -17,13 +17,16 @@ import 'lan_netmask.dart';
 import 'lan_search.dart';
 import 'lan_text.dart' show lanAdapterSkipped;
 
-class IoLanSearchNet implements LanSearchNet {
-  IoLanSearchNet(this.net, {this.maxPings = 32, this.includeVpn = true});
+class IoLanSearchNet implements LanSearchNet, LanPingBatchSized {
+  IoLanSearchNet(this.net, {this.maxPings = pingParallelSubprocess, this.includeVpn = true});
   final IoNetwork net;
   bool includeVpn;
 
-  /// System ping programs running at once (the search asks 512; the rest wait).
+  /// Maximum concurrent pings in the helper isolate (also caps each pingSweep batch so cancellation aborts promptly).
   final int maxPings;
+
+  @override
+  int get pingBatchSize => maxPings;
   List<(String, String)> _nets = const [];
   Future<_PingWorker>? _worker;
   int _pending = 0;
@@ -86,6 +89,50 @@ class IoLanSearchNet implements LanSearchNet {
       free(heap, 0, buf.cast());
       free(heap, 0, size.cast());
     }
+  }
+
+  /// Queries the OS routing table (without sending any network traffic) for the primary IPv4 address
+  /// that routes toward [probeDest] (defaults to `1.1.1.1`, matching the default route).
+  static Future<String?> primaryLanIp({String probeDest = '1.1.1.1'}) async {
+    try {
+      if (Platform.isWindows) {
+        final b = parseIPv4(probeDest);
+        if (b == null) return null;
+        final dest = b[0] | (b[1] << 8) | (b[2] << 16) | (b[3] << 24);
+        final ipLib = DynamicLibrary.open('iphlpapi.dll');
+        final kLib = DynamicLibrary.open('kernel32.dll');
+        final getBest = ipLib.lookupFunction<Uint32 Function(Uint32, Pointer<Uint32>), int Function(int, Pointer<Uint32>)>('GetBestInterface');
+        final heap = kLib.lookupFunction<Pointer<Void> Function(), Pointer<Void> Function()>('GetProcessHeap')();
+        if (heap.address == 0) return null;
+        final alloc = kLib.lookupFunction<Pointer<Void> Function(Pointer<Void>, Uint32, IntPtr), Pointer<Void> Function(Pointer<Void>, int, int)>('HeapAlloc');
+        final free = kLib.lookupFunction<Int32 Function(Pointer<Void>, Uint32, Pointer<Void>), int Function(Pointer<Void>, int, Pointer<Void>)>('HeapFree');
+        final ifIdx = alloc(heap, 8, 4).cast<Uint32>();
+        if (ifIdx.address == 0) return null;
+        try {
+          if (getBest(dest, ifIdx) != 0) return null;
+          final table = _winTable();
+          if (table == null) return null;
+          return ipForWinIfIndex(table, ifIdx.value);
+        } finally {
+          free(heap, 0, ifIdx.cast());
+        }
+      } else if (Platform.isLinux) {
+        final f = File('/proc/net/route');
+        if (!f.existsSync()) return null;
+        final iface = routeIfaceFromProcRoute(f.readAsStringSync(), probeDest);
+        if (iface == null || iface.isEmpty) return null;
+        final list = await NetworkInterface.list(type: InternetAddressType.IPv4);
+        for (final ni in list) {
+          if (ni.name != iface) continue;
+          for (final a in ni.addresses) {
+            if (!a.isLoopback && !a.isLinkLocal) return a.address;
+          }
+        }
+      }
+    } on Object {
+      return null;
+    }
+    return null;
   }
 
   @override

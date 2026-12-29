@@ -22,17 +22,72 @@ class _ActiveRconRegistry extends ChangeNotifier {
     }
   }
 
+  void onPasswordPolicyChanged(
+    String host,
+    int port, {
+    required bool forgot,
+    RconController? exclude,
+  }) {
+    final targetHost = host.toLowerCase();
+    for (final c in List<RconController>.of(_all)) {
+      if (c._disposed || identical(c, exclude)) {
+        continue;
+      }
+      final r = c.row;
+      if (r == null) {
+        continue;
+      }
+      if (r.rec.host.toLowerCase() == targetHost && r.rec.port == port) {
+        var changed = false;
+        if (c.remember) {
+          c.remember = false;
+          changed = true;
+        }
+        if (forgot) {
+          if (c.password.isNotEmpty) {
+            c.password = '';
+            changed = true;
+          }
+          c.passwordSyncSeq++;
+          changed = true;
+        }
+        if (changed) {
+          c._notify();
+        }
+      }
+    }
+  }
+
+  void broadcastServerRules(
+    String serverKey,
+    Map<String, String> rules, {
+    RconController? exclude,
+  }) {
+    for (final c in List<RconController>.of(_all)) {
+      if (c._disposed || identical(c, exclude)) {
+        continue;
+      }
+      if (c.row?.key == serverKey || c._serverRules.containsKey(serverKey)) {
+        c._storeServerRules(serverKey, rules);
+      }
+    }
+  }
+
   RconController? forServer(String serverKey) {
     if (serverKey.isEmpty) {
       return null;
     }
+    RconController? fallback;
     for (var i = _all.length - 1; i >= 0; i--) {
       final c = _all[i];
       if (!c._disposed && c.row?.key == serverKey) {
-        return c;
+        if (c.connected) {
+          return c;
+        }
+        fallback ??= c;
       }
     }
-    return null;
+    return fallback;
   }
 }
 
@@ -59,13 +114,11 @@ extension RconControllerAdmin on RconController {
     return detectMapChangeCommand(rules, defaultCommand: protocol == 'HL' || protocol == 'HL2' ? 'changelevel' : 'map');
   }
 
-  /// Updates the known A2S rules for [serverKey] (supplied by `DetailsBody`) so admin-mod map commands are detected.
-  void updateServerRules(String serverKey, Map<String, String> rules) {
-    if (serverKey.isEmpty) {
-      return;
-    }
+  void _storeServerRules(String serverKey, Map<String, String> immutableRules) {
     final prev = _serverRules[serverKey];
-    if (prev != null && prev.length == rules.length && prev.entries.every((e) => rules[e.key] == e.value)) {
+    if (prev != null &&
+        prev.length == immutableRules.length &&
+        prev.entries.every((e) => immutableRules[e.key] == e.value)) {
       return;
     }
     if (prev == null) {
@@ -73,10 +126,21 @@ extension RconControllerAdmin on RconController {
         _serverRules.remove(_serverRules.keys.first);
       }
     }
-    _serverRules[serverKey] = Map<String, String>.unmodifiable(rules);
+    _serverRules[serverKey] = immutableRules;
     if (row?.key == serverKey) {
       _notify();
     }
+  }
+
+  /// Updates the known A2S rules for [serverKey] (supplied by `DetailsBody`) so admin-mod map commands are detected,
+  /// broadcasting across all live controllers targeting [serverKey].
+  void updateServerRules(String serverKey, Map<String, String> rules) {
+    if (serverKey.isEmpty) {
+      return;
+    }
+    final immutable = Map<String, String>.unmodifiable(rules);
+    _storeServerRules(serverKey, immutable);
+    RconController._registry.broadcastServerRules(serverKey, immutable, exclude: this);
   }
 
   /// Secret-filtered persistent command history entries (oldest first).
@@ -311,7 +375,10 @@ extension RconControllerAdmin on RconController {
       _changed();
     });
     if (ok) {
-      onRulesRefresh?.call();
+      final r = row;
+      if (r != null) {
+        onRulesRefresh?.call(r);
+      }
     }
     return ok;
   }

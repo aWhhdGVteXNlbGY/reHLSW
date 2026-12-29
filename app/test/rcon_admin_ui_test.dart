@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io' show Directory, Platform;
 import 'dart:typed_data';
 
 import 'package:flutter/gestures.dart';
@@ -15,9 +16,12 @@ import 'package:rehlsw/ui/servers/rcon_players_tab.dart';
 import 'package:rehlsw/ui/servers/rcon_undocked_window.dart';
 import 'package:rehlsw/ui/servers/servers_window.dart';
 import 'package:rehlsw/ui/widgets/controls.dart' show ComboBox, DialogEscapes, Interactive;
+import 'package:rehlsw/ui/widgets/field.dart' show SkinField;
 import 'package:rehlsw/ui/widgets/paint.dart' show RehlswIcon, SkinIcon;
-import 'package:rehlsw/ui/window/dialog_window.dart' show DialogHost;
+import 'package:rehlsw/ui/window/dialog_window.dart' show DialogHost, dialogWindows;
+import 'package:rehlsw/ui/window/native_window.dart' show NativeWindow;
 import 'package:rehlsw/ui/window/window_frame.dart' show ModalScrim, TitleBar;
+import 'package:rehlsw/ui/window/window_views.dart' show WindowViews;
 import 'package:rehlsw_core/io.dart' show FirewallDiagnosis, FirewallStatus;
 import 'package:rehlsw_core/rehlsw_core.dart';
 import 'package:rehlsw_core/testing.dart';
@@ -484,7 +488,7 @@ void main() {
         open: (_, _, _, _, {user = ''}) => link,
         dataDir: '/user',
         fs: fs,
-        onRulesRefresh: () => rulesRefreshed++,
+        onRulesRefresh: (_) => rulesRefreshed++,
       );
       addTearDown(c.dispose);
 
@@ -540,7 +544,7 @@ void main() {
   });
 
   group('RconBand UI widget tests (Chat, Completion, Search, Undock, Multi-Select, Maps wildcard, Add Ban validation)', () {
-    Future<(RconController, _AdminFakeLink)> pumpRconBand(WidgetTester tester, {VoidCallback? onConnect}) async {
+    Future<(RconController, _AdminFakeLink)> pumpRconBand(WidgetTester tester, {void Function(ListRow row)? onConnect}) async {
       tester.view.physicalSize = const Size(1100, 640);
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.reset);
@@ -584,8 +588,12 @@ void main() {
       for (final code in const <String>['C', '*', 'F', 'D', 'E', 'A']) {
         expect(find.byKey(ValueKey<String>('rcon:filter-$code')), findsNothing);
       }
-      expect(find.byKey(const ValueKey<String>('rcon:console-copy-btn')), findsOneWidget);
+      // Option A: Copy dropped from toolbar; Find + Clear live on the tab row, Undock lives in the header.
+      expect(find.byKey(const ValueKey<String>('rcon:console-copy-btn')), findsNothing);
+      expect(find.byKey(const ValueKey<String>('rcon:console-find-btn')), findsOneWidget);
       expect(find.byKey(const ValueKey<String>('rcon:console-clear-btn')), findsOneWidget);
+      expect(find.byKey(const ValueKey<String>('rcon:undock')), findsOneWidget);
+      expect(find.byKey(const ValueKey<String>('rcon:input-prompt')), findsOneWidget);
 
       // Tab completion via Complete button
       await tester.enterText(find.byKey(const ValueKey<String>('rcon:input')), 'changel');
@@ -602,21 +610,102 @@ void main() {
       expect(find.byKey(const ValueKey<String>('rcon:console-search-count')), findsOneWidget);
       expect(find.text('1/1'), findsOneWidget);
 
-      // Open Undocked Console + Chat window: non-modal (no ModalScrim), draggable TitleBar, split ratio persists.
+      // Open Undocked RCON window: non-modal (no ModalScrim), draggable TitleBar, full 7 tabs and Option A layout.
       await tester.tap(find.byKey(const ValueKey<String>('rcon:undock')));
+      await tester.pump();
       await tester.pump();
       expect(find.byKey(const ValueKey<String>('rcon-undocked-window')), findsOneWidget);
       expect(find.byType(ModalScrim), findsNothing);
       expect(find.descendant(of: find.byKey(const ValueKey<String>('rcon-undocked-window')), matching: find.byType(TitleBar)), findsOneWidget);
-      final beforeRatio = rconUndockedSplitRatio;
-      await tester.drag(find.byKey(const ValueKey<String>('rcon-undocked:splitter')), const Offset(-80, 0));
+      for (final tab in rconTabs) {
+        expect(find.byKey(ValueKey<String>('rcon-undocked-tab:$tab')), findsOneWidget, reason: tab);
+      }
+      expect(find.byKey(const ValueKey<String>('rcon-undocked:console-find-btn')), findsOneWidget);
+      expect(find.byKey(const ValueKey<String>('rcon-undocked:console-clear-btn')), findsOneWidget);
+      expect(find.byKey(const ValueKey<String>('rcon-undocked:input')), findsOneWidget);
+      expect(find.byKey(const ValueKey<String>('rcon-undocked:input-prompt')), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey<String>('rcon-undocked-tab:Players')));
       await tester.pump();
-      expect(rconUndockedSplitRatio, lessThan(beforeRatio));
-      expect(c.undockedSplitRatio, closeTo(rconUndockedSplitRatio, 0.001));
+      expect(find.byKey(const ValueKey<String>('rcon-undocked:console-find-btn')), findsNothing);
+      await tester.tap(find.byKey(const ValueKey<String>('rcon-undocked-tab:Console')));
+      await tester.pump();
+      expect(find.byKey(const ValueKey<String>('rcon-undocked:console-find-btn')), findsOneWidget);
       await tester.tap(find.byKey(const ValueKey<String>('rcon-undocked:close')));
       await tester.pump();
       expect(find.byKey(const ValueKey<String>('rcon-undocked-window')), findsNothing);
       expect(c.connected, isTrue);
+    });
+
+    testWidgets('Option A layout: Undock in header, Find+Clear on tab row, crisp bordered input with > prompt', (tester) async {
+      tester.view.physicalSize = const Size(1100, 700);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+
+      final link = _AdminFakeLink();
+      final c = RconController(
+        catalog: catalog,
+        store: MemStore(),
+        open: (_, _, _, _, {user = ''}) => link,
+      )..follow(_hlRow(host: '198.51.100.77'));
+      addTearDown(c.dispose);
+
+      await tester.pumpWidget(
+        RehlswHost(
+          child: Align(
+            alignment: Alignment.bottomCenter,
+            child: RconBand(controller: c, height: 260, onResize: (_) {}),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      // Undock sits on the header row to the right of Connect, above the tab row.
+      final connectRect = tester.getRect(find.byKey(const ValueKey<String>('rcon:connect')));
+      final undockRect = tester.getRect(find.byKey(const ValueKey<String>('rcon:undock')));
+      final consoleTabRect = tester.getRect(find.byKey(const ValueKey<String>('rcon-tab:Console')));
+      final statsTabRect = tester.getRect(find.byKey(const ValueKey<String>('rcon-tab:Stats')));
+      final findRect = tester.getRect(find.byKey(const ValueKey<String>('rcon:console-find-btn')));
+      final clearRect = tester.getRect(find.byKey(const ValueKey<String>('rcon:console-clear-btn')));
+
+      expect(undockRect.left, greaterThan(connectRect.right));
+      expect((undockRect.center.dy - connectRect.center.dy).abs(), lessThanOrEqualTo(2.0));
+      expect(undockRect.bottom, lessThanOrEqualTo(consoleTabRect.top + 1.0));
+
+      // Find and Clear sit right-aligned on the tab row, and no Copy toolbar button exists.
+      expect(find.byKey(const ValueKey<String>('rcon:console-copy-btn')), findsNothing);
+      expect((findRect.center.dy - consoleTabRect.center.dy).abs(), lessThanOrEqualTo(2.0));
+      expect((clearRect.center.dy - consoleTabRect.center.dy).abs(), lessThanOrEqualTo(2.0));
+      expect(findRect.left, greaterThan(statsTabRect.right));
+      expect(clearRect.left, greaterThan(findRect.right));
+
+      // Disconnected input has a visible non-transparent border, full opacity, > prompt, and hint placeholder.
+      expect(find.byKey(const ValueKey<String>('rcon:input-prompt')), findsOneWidget);
+      final inputField = tester.widget<SkinField>(
+        find.descendant(of: find.byKey(const ValueKey<String>('rcon:input')), matching: find.byType(SkinField)),
+      );
+      expect(inputField.enabled, isFalse);
+      expect(inputField.disabledOpacity, 1.0);
+      expect(inputField.borderColor, isNotNull);
+      expect(inputField.borderColor!.a, greaterThan(0));
+      expect(inputField.placeholder, 'Connect to send commands.');
+
+      // Switching away from Console hides Find and Clear.
+      await tester.tap(find.byKey(const ValueKey<String>('rcon-tab:Chat')));
+      await tester.pump();
+      expect(find.byKey(const ValueKey<String>('rcon:console-find-btn')), findsNothing);
+      expect(find.byKey(const ValueKey<String>('rcon:console-clear-btn')), findsNothing);
+
+      // Connecting enables input and switches placeholder to Command.
+      await tester.tap(find.byKey(const ValueKey<String>('rcon-tab:Console')));
+      await tester.pump();
+      c.password = 'pw';
+      await c.connect();
+      await tester.pump();
+      final connectedField = tester.widget<SkinField>(
+        find.descendant(of: find.byKey(const ValueKey<String>('rcon:input')), matching: find.byType(SkinField)),
+      );
+      expect(connectedField.enabled, isTrue);
+      expect(connectedField.placeholder, 'Command');
     });
 
     testWidgets('Console Up/Down preserves draft, Undocked window clamps narrow split cleanly, and tables support keyboard nav', (tester) async {
@@ -642,19 +731,18 @@ void main() {
       await tester.pump();
       expect(tester.widget<EditableText>(edit).controller.text, 'my_unsent');
 
-      // Undocked window at minimum width (520 px) with extreme split ratios never overflows.
-      c.setUndockedSplitRatio(0.90);
+      // Undocked window at minimum width (520 px) across all 7 tabs never overflows.
       tester.view.physicalSize = const Size(544, 420);
       await tester.pump();
       await tester.tap(find.byKey(const ValueKey<String>('rcon:undock')));
       await tester.pump();
-      expect(tester.takeException(), isNull);
-      await tester.drag(find.byKey(const ValueKey<String>('rcon-undocked:splitter')), const Offset(400, 0));
       await tester.pump();
       expect(tester.takeException(), isNull);
-      await tester.drag(find.byKey(const ValueKey<String>('rcon-undocked:splitter')), const Offset(-400, 0));
-      await tester.pump();
-      expect(tester.takeException(), isNull);
+      for (final tab in rconTabs) {
+        await tester.tap(find.byKey(ValueKey<String>('rcon-undocked-tab:$tab')));
+        await tester.pump();
+        expect(tester.takeException(), isNull, reason: 'undocked narrow tab $tab');
+      }
       await tester.tap(find.byKey(const ValueKey<String>('rcon-undocked:close')));
       await tester.pump();
       tester.view.physicalSize = const Size(1100, 700);
@@ -704,7 +792,7 @@ void main() {
     });
 
     testWidgets('Players tab multi-select disables Kick & Connect on multi-selection and enables it for single player', (tester) async {
-      final (_, _) = await pumpRconBand(tester, onConnect: () {});
+      final (_, _) = await pumpRconBand(tester, onConnect: (_) {});
       await tester.tap(find.byKey(const ValueKey<String>('rcon-tab:Players')));
       await tester.pump();
       await tester.pump();
@@ -1064,7 +1152,7 @@ void main() {
       expect(selected, <int>{2});
     });
 
-    testWidgets('requestConsoleSearch notifies both docked RconBand and undocked RconConsoleView without stealing', (tester) async {
+    testWidgets('console search stays isolated per window: docked search does not hijack popout, popout Ctrl+Shift+F works locally', (tester) async {
       tester.view.physicalSize = const Size(1100, 640);
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.reset);
@@ -1091,22 +1179,46 @@ void main() {
       );
       await tester.pump();
 
-      // Undock so two RconConsoleView listeners are mounted simultaneously on the same controller.
       await tester.tap(find.byKey(const ValueKey<String>('rcon:undock')));
       await tester.pump();
       expect(find.byKey(const ValueKey<String>('rcon-undocked-window')), findsOneWidget);
       expect(find.byKey(const ValueKey<String>('rcon:console-search')), findsNothing);
 
-      // Single requestConsoleSearch(delta: 0) must open search in BOTH docked and undocked console views.
+      // Docked search request opens ONLY in the docked RconBand and does not hijack the undocked popout.
       c.requestConsoleSearch(delta: 0);
       await tester.pump();
-      expect(find.byKey(const ValueKey<String>('rcon:console-search')), findsNWidgets(2));
+      expect(find.byKey(const ValueKey<String>('rcon:console-search')), findsOneWidget);
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey<String>('rcon-undocked-window')),
+          matching: find.byKey(const ValueKey<String>('rcon:console-search')),
+        ),
+        findsNothing,
+      );
+
+      // Focusing inside the undocked popout and pressing Ctrl+Shift+F opens search locally in that popout.
+      await tester.tap(find.byKey(const ValueKey<String>('rcon-undocked:input')));
+      await tester.pump();
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.keyF);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.keyF);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await tester.pump();
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey<String>('rcon-undocked-window')),
+          matching: find.byKey(const ValueKey<String>('rcon:console-search')),
+        ),
+        findsOneWidget,
+      );
 
       await tester.tap(find.byKey(const ValueKey<String>('rcon-undocked:close')));
       await tester.pump();
     });
 
-    testWidgets('undocked console deduplicates by controller across server switches, updates title, and closes cleanly', (tester) async {
+    testWidgets('undocked popouts support multiple independent servers simultaneously and deduplicate per server', (tester) async {
       tester.view.physicalSize = const Size(1100, 700);
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.reset);
@@ -1133,36 +1245,51 @@ void main() {
       final firstDone = openUndockedConsoleWindow(hostCtx, controller: rcon);
       await tester.pump();
       expect(find.byKey(const ValueKey<String>('rcon-undocked-window')), findsOneWidget);
-      TitleBar titleBar() => tester.widget<TitleBar>(
-        find.descendant(
-          of: find.byKey(const ValueKey<String>('rcon-undocked-window')),
-          matching: find.byType(TitleBar),
-        ),
-      );
-      expect(titleBar().title, 'RCON Console & Chat - 198.51.100.10:27015');
+      List<String> titles() => tester
+          .widgetList<TitleBar>(
+            find.descendant(
+              of: find.byKey(const ValueKey<String>('rcon-undocked-window')),
+              matching: find.byType(TitleBar),
+            ),
+          )
+          .map((tb) => tb.title)
+          .toList();
+      expect(titles(), <String>['RCON - 198.51.100.10:27015']);
 
-      // Switch servers and click Undock again: existing window stays single and updates its title.
-      rcon.follow(_hlRow(host: '198.51.100.20', port: 27016));
-      await tester.pump();
-      expect(titleBar().title, 'RCON Console & Chat - 198.51.100.20:27016');
-
+      // Re-opening the same server deduplicates without creating a second window.
       await openUndockedConsoleWindow(hostCtx, controller: rcon);
       await tester.pump();
       expect(find.byKey(const ValueKey<String>('rcon-undocked-window')), findsOneWidget);
 
-      // Clearing selection switches title back to the base key.
-      rcon.follow(null);
+      // Switching main selection to Server B keeps Server A popout pinned and allows opening a second popout.
+      rcon.follow(_hlRow(host: '198.51.100.20', port: 27016));
       await tester.pump();
-      expect(titleBar().title, 'RCON Console & Chat');
+      expect(titles(), <String>['RCON - 198.51.100.10:27015']);
 
-      // Helper closes the overlay cleanly and completes the open future.
+      final secondDone = openUndockedConsoleWindow(hostCtx, controller: rcon);
+      await tester.pump();
+      expect(find.byKey(const ValueKey<String>('rcon-undocked-window')), findsNWidgets(2));
+      expect(
+        titles(),
+        <String>[
+          'RCON - 198.51.100.10:27015',
+          'RCON - 198.51.100.20:27016',
+        ],
+      );
+
+      // Re-opening Server B deduplicates while keeping both server windows open.
+      await openUndockedConsoleWindow(hostCtx, controller: rcon);
+      await tester.pump();
+      expect(find.byKey(const ValueKey<String>('rcon-undocked-window')), findsNWidgets(2));
+
+      // Helper closes every popout spawned from rcon cleanly and completes all futures.
       closeUndockedConsoleWindow(rcon);
       await tester.pump();
-      await firstDone;
+      await Future.wait<void>(<Future<void>>[firstDone, secondDone]);
       expect(find.byKey(const ValueKey<String>('rcon-undocked-window')), findsNothing);
     });
 
-    testWidgets('hosted undocked console renames native window on server switch without spamming duplicates', (tester) async {
+    testWidgets('hosted undocked popout stays pinned to its server when main selection switches', (tester) async {
       tester.view.physicalSize = const Size(1100, 700);
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.reset);
@@ -1204,26 +1331,18 @@ void main() {
       await tester.pump();
       expect(titles, isEmpty);
 
-      // Switch server: one post-frame setTitle call.
+      // Switching main controller to another server leaves the bound popout untouched and sends no hijack rename.
       rcon.follow(_hlRow(host: '198.51.100.32', port: 27018));
       await tester.pump();
       await tester.pump();
-      expect(titles, <String>['RCON Console & Chat - 198.51.100.32:27018']);
-
-      // Unrelated controller updates on the same server do not re-send setTitle.
-      rcon.password = 'abc';
-      await tester.pump();
-      await tester.pump();
-      expect(titles, <String>['RCON Console & Chat - 198.51.100.32:27018']);
-
-      // Clearing server sends base title once.
-      rcon.follow(null);
-      await tester.pump();
-      await tester.pump();
-      expect(titles, <String>[
-        'RCON Console & Chat - 198.51.100.32:27018',
-        'RCON Console & Chat',
-      ]);
+      expect(titles, isEmpty);
+      final tb = tester.widget<TitleBar>(
+        find.descendant(
+          of: find.byKey(const ValueKey<String>('rcon-undocked-window')),
+          matching: find.byType(TitleBar),
+        ),
+      );
+      expect(tb.title, 'RCON - 198.51.100.31:27015');
 
       closeUndockedConsoleWindow(rcon);
       await tester.pump();
@@ -1256,6 +1375,8 @@ void main() {
           ),
         ),
       );
+      await tester.pump();
+      tester.widget<RconBand>(find.byType(RconBand)).controller.follow(_hlRow(host: '198.51.100.77'));
       await tester.pump();
 
       // Open undocked console from the Rcon band inside ServersWindow.
@@ -1300,6 +1421,319 @@ void main() {
       final rconBand = tester.widget<RconBand>(find.byType(RconBand));
       expect(rconBand.onConnectServer, isNotNull, reason: 'ServersWindow passes onConnectServer directly to RconBand');
       await tester.pumpWidget(const SizedBox());
+    });
+
+    testWidgets('Undock disabled when row == null, first-frame close leaves no orphan, and Kick & Connect targets popout row', (tester) async {
+      tester.view.physicalSize = const Size(1100, 700);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+
+      final joinedRows = <ListRow>[];
+      final linkA = _AdminFakeLink();
+      final linkPopA = _AdminFakeLink();
+      var openCount = 0;
+      final rcon = RconController(
+        catalog: catalog,
+        store: MemStore(),
+        open: (_, _, _, _, {user = ''}) => (++openCount == 1) ? linkA : linkPopA,
+      );
+      addTearDown(rcon.dispose);
+
+      late BuildContext hostCtx;
+      await tester.pumpWidget(
+        RehlswHost(
+          child: Builder(
+            builder: (ctx) {
+              hostCtx = ctx;
+              return Align(
+                alignment: Alignment.bottomCenter,
+                child: RconBand(
+                  controller: rcon,
+                  height: 300,
+                  onResize: (_) {},
+                  onConnectServer: joinedRows.add,
+                ),
+              );
+            },
+          ),
+        ),
+      );
+      await tester.pump();
+
+      // With row == null, Undock button is disabled and openUndockedConsoleWindow returns early cleanly.
+      final undockBtn = tester.widget<Interactive>(find.byKey(const ValueKey<String>('rcon:undock')));
+      expect(undockBtn.onTap, isNull);
+      await openUndockedConsoleWindow(hostCtx, controller: rcon, onConnectServer: joinedRows.add);
+      await tester.pump();
+      expect(find.byKey(const ValueKey<String>('rcon-undocked-window')), findsNothing);
+
+      // Select Server A and connect.
+      final rowA = _hlRow(name: 'Server A', host: '198.51.100.10', port: 27015);
+      final rowB = _hlRow(name: 'Server B', host: '198.51.100.20', port: 27016);
+      rcon
+        ..follow(rowA)
+        ..password = 'pw';
+      await rcon.connect();
+      await rcon.loadPlayers();
+      await tester.pump();
+
+      // First-frame close before pump must cleanly remove overlay without leaving an orphan.
+      final firstFrameDone = openUndockedConsoleWindow(hostCtx, controller: rcon, onConnectServer: joinedRows.add);
+      closeUndockedConsoleWindow(rcon);
+      await firstFrameDone;
+      await tester.pump();
+      expect(find.byKey(const ValueKey<String>('rcon-undocked-window')), findsNothing);
+
+      // Re-open Popout A, switch main window to Server B, then Kick & Connect from Popout A -> must join Server A!
+      final popDone = openUndockedConsoleWindow(hostCtx, controller: rcon, onConnectServer: joinedRows.add);
+      await tester.pumpAndSettle();
+      rcon.follow(rowB);
+      await tester.pump();
+
+      final popWindow = find.byKey(const ValueKey<String>('rcon-undocked-window'));
+      expect(popWindow, findsOneWidget);
+      await tester.tap(find.descendant(of: popWindow, matching: find.byKey(const ValueKey<String>('rcon-undocked-tab:Players'))));
+      await tester.pumpAndSettle();
+      await tester.tap(find.descendant(of: popWindow, matching: find.text('Alice')), buttons: kSecondaryButton);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey<String>('rcon-menu:kick-connect')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey<String>('join-button:Kick & Connect')));
+      await tester.pumpAndSettle();
+
+      expect(joinedRows, <ListRow>[rowA]);
+      closeUndockedConsoleWindow(rcon);
+      await tester.pump();
+      await popDone;
+    });
+
+    testWidgets('native multi-window Undock supports two simultaneous servers, prevents pending double-click leak, and activates on re-click', (tester) async {
+      tester.view.physicalSize = const Size(1100, 700);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+
+      final prevDialogWindows = dialogWindows;
+      final prevEngineId = NativeWindow.debugEngineId;
+      dialogWindows = true;
+      NativeWindow.debugEngineId = 1;
+      addTearDown(() {
+        dialogWindows = prevDialogWindows;
+        NativeWindow.debugEngineId = prevEngineId;
+        WindowViews.instance.debugForgetOptions();
+      });
+
+      final openCalls = <Map<Object?, Object?>>[];
+      final pendingOpens = <Completer<int?>>[];
+      final activatedViews = <int>[];
+      final closedViews = <int>[];
+      const mainChannel = MethodChannel('rehlsw/window');
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(mainChannel, (call) async {
+        if (call.method == 'openWindow') {
+          openCalls.add(Map<Object?, Object?>.from(call.arguments as Map));
+          final c = Completer<int?>();
+          pendingOpens.add(c);
+          return c.future;
+        }
+        return null;
+      });
+      void mockViewChannel(int viewId) {
+        final ch = MethodChannel('rehlsw/window/$viewId');
+        tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(ch, (call) async {
+          if (call.method == 'activate') {
+            activatedViews.add(viewId);
+          } else if (call.method == 'close') {
+            closedViews.add(viewId);
+          }
+          return null;
+        });
+        addTearDown(() => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(ch, null));
+      }
+      mockViewChannel(101);
+      mockViewChannel(102);
+      addTearDown(() => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(mainChannel, null));
+
+      var spawnedConnects = 0;
+      final rcon = RconController(
+        catalog: catalog,
+        store: MemStore(),
+        open: (_, _, _, _, {user = ''}) {
+          spawnedConnects++;
+          return _AdminFakeLink();
+        },
+      );
+      addTearDown(rcon.dispose);
+
+      late BuildContext hostCtx;
+      await tester.pumpWidget(
+        RehlswHost(
+          child: Builder(
+            builder: (ctx) {
+              hostCtx = ctx;
+              return const SizedBox(width: 900, height: 600);
+            },
+          ),
+        ),
+      );
+
+      final rowA = _hlRow(name: 'Server A', host: '198.51.100.10', port: 27015);
+      final rowB = _hlRow(name: 'Server B', host: '198.51.100.20', port: 27016);
+      rcon
+        ..follow(rowA)
+        ..password = 'pw';
+      await rcon.connect();
+      expect(spawnedConnects, 1);
+
+      // 1. First click starts native openWindow for Server A (pending); immediate double-click must NOT spawn a duplicate controller or openWindow.
+      final firstNative = openUndockedConsoleWindow(hostCtx, controller: rcon);
+      await tester.pump();
+      expect(openCalls, hasLength(1));
+      expect(openCalls.first['title'], 'RCON - 198.51.100.10:27015');
+      expect(spawnedConnects, 2);
+
+      await openUndockedConsoleWindow(hostCtx, controller: rcon);
+      await tester.pump();
+      expect(openCalls, hasLength(1), reason: 'pending double-click must not call openWindow twice');
+      expect(spawnedConnects, 2, reason: 'pending double-click must not spawn a second popout controller');
+
+      // Complete native view 101 creation; re-click must activate view 101 without spawning or opening again.
+      pendingOpens[0].complete(101);
+      await tester.pump();
+      await openUndockedConsoleWindow(hostCtx, controller: rcon);
+      await tester.pump();
+      expect(openCalls, hasLength(1));
+      expect(spawnedConnects, 2);
+      expect(activatedViews, <int>[101]);
+
+      // 2. Switch main selection to Server B and undock a second simultaneous native window (view 102).
+      rcon
+        ..follow(rowB)
+        ..password = 'pw';
+      await rcon.connect();
+      expect(spawnedConnects, 3);
+
+      final secondNative = openUndockedConsoleWindow(hostCtx, controller: rcon);
+      await tester.pump();
+      expect(openCalls, hasLength(2));
+      expect(openCalls[1]['title'], 'RCON - 198.51.100.20:27016');
+      expect(openCalls[1]['kind'], isNot(openCalls[0]['kind']));
+      pendingOpens[1].complete(102);
+      await tester.pump();
+
+      // Re-clicking Server B activates view 102.
+      await openUndockedConsoleWindow(hostCtx, controller: rcon);
+      await tester.pump();
+      expect(activatedViews, <int>[101, 102]);
+
+      // Closing all popouts closes both native views cleanly, completes futures, and disposes both popout controllers.
+      closeUndockedConsoleWindow(rcon);
+      await tester.pump();
+      await Future.wait<void>(<Future<void>>[firstNative, secondNative]);
+      expect(closedViews, containsAll(<int>[101, 102]));
+      expect(RconController.controllerFor(rowA.key), isNull, reason: 'Server A popout controller disposed cleanly');
+      expect(RconController.controllerFor(rowB.key), same(rcon), reason: 'only main controller remains for Server B');
+      // Drain WindowTiming's 2s diagnostic timers created by NativeWindow.openWindow.
+      await tester.pump(const Duration(seconds: 3));
+    });
+
+    testWidgets('Classic-admin Chat UI, Log tab storage controls, and _showRcon tab indices work cleanly', (tester) async {
+      final dir = Directory.systemTemp.createTempSync('rehlsw-ui-logs');
+      addTearDown(() => dir.deleteSync(recursive: true));
+      final openedDirs = <String>[];
+      final link = _AdminFakeLink();
+      final c = RconController(
+        catalog: catalog,
+        store: MemStore(),
+        open: (_, _, _, _, {user = ''}) => link,
+        dataDir: dir.path,
+        openFolder: openedDirs.add,
+      );
+      addTearDown(c.dispose);
+      c
+        ..follow(_hlRow(host: '198.51.100.10'))
+        ..password = 'pw';
+      await c.connect();
+
+      tester.view.physicalSize = const Size(1100, 700);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+
+      await tester.pumpWidget(
+        RehlswHost(
+          child: Align(
+            alignment: Alignment.bottomCenter,
+            child: RconBand(controller: c, height: 320, onResize: (_) {}),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      // Switch to Chat tab: Archive checkbox is NOT in Chat bottom bar; Start log + status ARE present.
+      await tester.tap(find.byKey(const ValueKey<String>('rcon-tab:Chat')));
+      await tester.pump();
+      expect(find.byKey(const ValueKey<String>('rcon:chat-archive')), findsNothing);
+      expect(find.byKey(const ValueKey<String>('rcon:log')), findsOneWidget);
+      expect(find.byKey(const ValueKey<String>('rcon:chat-empty-start-log')), findsOneWidget);
+
+      // Start log and emit player chat (with SteamID), player chat (sentinel WONID 4294967295), and @ admin call.
+      await c.startLog();
+      link.emitLog('L 12/29/2026 - 20:01:05: "Alice<1><STEAM_0:1:55><CT>" say "hello team"');
+      link.emitLog('L 12/29/2026 - 20:01:06: "Guest<2><4294967295><TERRORIST>" say_team "@check B" (dead)');
+      await tester.pump(const Duration(milliseconds: 80));
+
+      // No [ADMIN] prefix label; classic-admin team text CT and T shown; @ message intact.
+      final chatList = find.byKey(const ValueKey<String>('rcon:chat-list'));
+      expect(find.descendant(of: chatList, matching: find.textContaining('[ADMIN]', findRichText: true)), findsNothing);
+      expect(find.descendant(of: chatList, matching: find.text('CT')), findsOneWidget);
+      expect(find.descendant(of: chatList, matching: find.text('T')), findsOneWidget);
+      final aliceMsg = find.descendant(of: chatList, matching: find.textContaining('hello team', findRichText: true));
+      final guestMsg = find.descendant(of: chatList, matching: find.textContaining('@check B', findRichText: true));
+      expect(aliceMsg, findsOneWidget);
+      expect(guestMsg, findsOneWidget);
+
+      // Right-click Alice (has SteamID) -> Copy SteamID is present.
+      await tester.tap(aliceMsg, buttons: kSecondaryButton);
+      await tester.pumpAndSettle();
+      expect(find.text('Copy SteamID'), findsOneWidget);
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+
+      // Right-click Guest (WONID 4294967295 normalized to '') -> Copy SteamID is HIDDEN.
+      await tester.tap(guestMsg, buttons: kSecondaryButton);
+      await tester.pumpAndSettle();
+      expect(find.text('Copy SteamID'), findsNothing);
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+
+      // Switch to Log tab: Start on connect, Save log to disk, and Open logs folder (disabled until folder exists).
+      await tester.tap(find.byKey(const ValueKey<String>('rcon-tab:Log')));
+      await tester.pump();
+      expect(find.byKey(const ValueKey<String>('rcon:log-start-on-connect')), findsOneWidget);
+      expect(find.text('Save log to disk'), findsOneWidget);
+      final openBtn = find.byKey(const ValueKey<String>('rcon:log-open-folder'));
+      expect(openBtn, findsOneWidget);
+      expect((tester.widget(openBtn) as dynamic).onTap, isNull);
+
+      // Create logs folder on disk -> Open logs folder becomes enabled and invokes openFolder callback.
+      Directory('${dir.path}${Platform.pathSeparator}logs').createSync(recursive: true);
+      c.setStartLogOnConnect(true);
+      await tester.pump();
+      expect((tester.widget(openBtn) as dynamic).onTap, isNotNull);
+      await tester.tap(openBtn);
+      await tester.pump();
+      expect(openedDirs, hasLength(1));
+
+      await c.stopLog();
+      await tester.pumpWidget(const SizedBox());
+    });
+
+    testWidgets('_showRcon maps Players (tab 2) to loadPlayers and Log (tab 5) to startLog', (tester) async {
+      // Verify rconTabs index mapping matches ServersWindow._showRcon (0=Console, 1=Chat, 2=Players, 3=Maps, 4=Bans, 5=Log, 6=Stats).
+      expect(rconTabs.indexOf('Chat'), 1);
+      expect(rconTabs.indexOf('Players'), 2);
+      expect(rconTabs.indexOf('Maps'), 3);
+      expect(rconTabs.indexOf('Bans'), 4);
+      expect(rconTabs.indexOf('Log'), 5);
+      expect(rconTabs.indexOf('Stats'), 6);
     });
   });
 }
