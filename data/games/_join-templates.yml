@@ -638,6 +638,7 @@ join-templates:
       gearbox: Opposing Force
       gunman: Gunman Chronicles
       hc: Hazardous Course
+      hcfrenzy: 'Headcrab Frenzy!'
       hlrally: Half-Life Rally
       hostileintent: Hostile Intent
       hunger: They Hunger
@@ -659,6 +660,7 @@ join-templates:
       tfc: Team Fortress Classic
       th: They Hunger
       ts: The Specialists
+      turbo: Turbo
       underworld: 'Underworld: Bloodline'
       vs: Vampire Slayer
       wantedhl: 'Wanted!'

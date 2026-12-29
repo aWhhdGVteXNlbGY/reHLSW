@@ -257,7 +257,7 @@ addons:
       ParamRule: hbot_version
     - Type: Plugin
       Name: AMX
-      LongName: AMX
+      LongName: AMX Mod
       ParamRule: amx_version
     - Type: Plugin
       Name: AMXX
@@ -281,7 +281,7 @@ addons:
       ParamRule: atac_version
     - Type: AntiCheatTool
       Name: CD
-      LongName: Cheating Death
+      LongName: Cheating-Death
       ParamRule: cdversion
     - Type: AntiCheatTool
       Name: HLG
@@ -519,6 +519,7 @@ addons:
       dod_13: HL
       tfc: HL
       svencoop: HL
+      hcfrenzy: HL
       halflife_xash3d: HL
       MoHA: MoH
       MoHAA: MoH

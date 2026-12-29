@@ -33,6 +33,7 @@ icons:
     farcry: farcry_steam
     fistfulfrags: fistfulfrags
     theforest: theforest
+    hcfrenzy: hl_hcfrenzy
     halflife2dm: hl2dm
     halflife_steam: hl_steam
     halflife_xash3d: hl_steam
@@ -202,7 +203,7 @@ icons:
       flf: hl_frontline
       frontline: hl_frontline
       gearbox: gearbox
-      hcfrenzy: hl_hcfrenzy
+      hcfrenzy: hcfrenzy
       hlrally: hl_rally
       hostileintent: hl_hostileintent
       hunger: hl_th
@@ -223,6 +224,7 @@ icons:
       tfc: hl_tfc
       th: hl_th
       ts: hl_ts
+      turbo: hl_turbo
       valve: hl_steam
       vs: hl_vs
       wizardwars_beta: hl_wizwars

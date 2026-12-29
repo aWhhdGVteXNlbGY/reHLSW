@@ -68,7 +68,7 @@ void main() {
         ];
       final plugins = addOnsOf(catalog, def, live)['Plugin'] ?? const <String>[];
       expect(plugins, contains('MetaMod v1.21p38'), reason: '$key should use GoldSrc MetaMod');
-      expect(plugins, contains('AMXMODX v1.9.0.5294'), reason: '$key should use HL addon rules');
+      expect(plugins, contains('AMX Mod X v1.9.0.5294'), reason: '$key should use HL addon rules');
       expect(plugins, isNot(contains('MetaMod:Source v1.21p38')), reason: '$key must not report MetaMod:Source');
     }
 

@@ -1,12 +1,13 @@
+# https://steamdb.info/app/354900/
 games:
   hcfrenzy:
-    title: Headcrab Frenzy
+    title: "Headcrab Frenzy!"
     steam: 354900
-    icon: hl_hcfrenzy.png
     keywords: hcfrenzy, half-life headcrab frenzy
     query:
       family: goldsrc
-      lan-ports: 27015
+      lan-ports: 27015-27025
+      protocols: 47-48
     masters: valve:appid=354900;valve:mod=hcfrenzy
     join:
       args: +connect <ADDRPORT>
