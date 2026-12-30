@@ -167,7 +167,7 @@ extension _RconBattlefield on RconClient {
       if (off + 4 > body.length) throw const RconError('Invalid answer from the server.');
       final len = ByteData.sublistView(body, off, off + 4).getUint32(0, Endian.little);
       off += 4;
-      if (len > body.length - off) throw const RconError('Invalid answer from the server.');
+      if (len + 1 > body.length - off || body[off + len] != 0) throw const RconError('Invalid answer from the server.');
       words.add(utf8.decode(Uint8List.sublistView(body, off, off + len), allowMalformed: true));
       off += len + 1; // NUL terminator
     }

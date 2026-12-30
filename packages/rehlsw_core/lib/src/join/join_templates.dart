@@ -9,7 +9,7 @@ import '../catalog/game_def.dart';
 import '../catalog/rules.dart';
 import '../common/ip.dart' show isOwnNetwork;
 import '../masters/lists.dart' show lanByText;
-import 'join_args.dart' show cmdSafePassword, splitOptions;
+import 'join_args.dart' show cmdSafePassword, safeJoinHost, splitOptions;
 
 /// Built-in games without a template key: template key and default mod.
 const Map<String, (String, String)> builtInTemplates = {
@@ -390,15 +390,29 @@ class JoinTemplates {
   static String _scr(String t, (String, String, String) s) =>
       t.replaceAll('<SCREENW>', s.$1).replaceAll('<SCREENH>', s.$2).replaceAll('<SCREENHZ>', s.$3);
 
+  /// Validated template mod arguments (`+set fs_game <mod>`, `+set game <mod>`, `-game <mod>`) for [d] and [mod].
+  List<String> modArgs(GameDef? d, String mod, {bool validate = true}) {
+    final (key, defMod) = keyFor(d);
+    if (key.isEmpty || mod.isEmpty) return const [];
+    final isDefMod = defMod.isNotEmpty && mod.toLowerCase() == defMod.toLowerCase();
+    final okMod = (!validate || templateModRx.hasMatch(mod)) && (isDefMod || !isBaseFolder(d, mod));
+    if (!okMod) return const [];
+    final g = _g(key);
+    final raw = _v(g, 'game');
+    if (raw == null || raw.isEmpty) return const [];
+    return [for (final x in raw) x.replaceAll('<GAMEDIR>', mod)];
+  }
+
   List<String>? _core(GameDef? d, String host, int port, String pw, String mod, String player, List<String> chk, String extra, bool validate, {int qport = 0}) {
     final (key, defMod) = keyFor(d);
     if (key.isEmpty) return null;
     final g = _g(key);
     final connect = _v(g, 'connect');
     if (connect == null) return null;
-    if (validate && (!templateHostRx.hasMatch(host) || port < 1 || port > 65535)) return null;
+    if (validate && (!safeJoinHost(host) || port < 1 || port > 65535)) return null;
     final scr = _screen(chk);
     final qp = qport > 0 ? qport : port;
+    String fmtAddr(int p) => host.contains(':') && !host.startsWith('[') ? '[$host]:$p' : '$host:$p';
     final isDefMod = defMod.isNotEmpty && mod.toLowerCase() == defMod.toLowerCase();
     final okMod = mod.isNotEmpty && (!validate || templateModRx.hasMatch(mod)) && (isDefMod || !isBaseFolder(d, mod));
     final isUrlTpl = _s(g, 'type') == 'URL';
@@ -417,12 +431,12 @@ class JoinTemplates {
     final okName = player.trim().isNotEmpty && (!validate || templatePlayerRx.hasMatch(player));
     final safePlayer = okName ? player : (validate ? 'Player' : player);
     final vars = <String, String>{
-      '<CONNECTADDRPORT>': '$host:$port',
-      '<QADDRPORT>': '$host:$qp',
+      '<CONNECTADDRPORT>': fmtAddr(port),
+      '<QADDRPORT>': fmtAddr(qp),
       '<CONNECTIP>': host,
       '<CONNECTPORT>': '$port',
       '<QPORT>': '$qp',
-      '<SERVERADDRPORT>': '$host:$port',
+      '<SERVERADDRPORT>': fmtAddr(port),
       '<GAMEDIR>': mod,
       '<PASSWORD>': safePw,
       '<PLAYERNAME2>': escapeDataString(safePlayer),

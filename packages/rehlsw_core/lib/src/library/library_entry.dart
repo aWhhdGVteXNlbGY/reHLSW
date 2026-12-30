@@ -338,6 +338,8 @@ class Library {
 
   /// library.json was there but could not be read: it goes to library.json.bad before the first save over it (G1a).
   bool _unreadable = false;
+  bool _aliasesUnreadable = false;
+  bool _aliasesHeld = false;
 
   /// Reads library.json and names.json; a broken file gives an empty list (never throws).
   void load() {
@@ -377,6 +379,10 @@ class Library {
       }
     }
     final a = fs.read(aliasFile, max: 1 << 20);
+    final aExists = fs.exists(aliasFile);
+    final aSize = fs.size(aliasFile);
+    _aliasesUnreadable = a == null && aExists && aSize != null && aSize > (1 << 20);
+    _aliasesHeld = a == null && aExists && !_aliasesUnreadable;
     if (a != null) {
       try {
         final o = boundedJson(utf8.decode(a, allowMalformed: true), maxDepth: 3);
@@ -384,9 +390,11 @@ class Library {
           for (final kv in o.entries.take(5000)) {
             if (kv.key is String && kv.value is String && (kv.value as String).length <= 200) aliases[(kv.key as String).toLowerCase()] = kv.value as String;
           }
+        } else if (a.isNotEmpty) {
+          _aliasesUnreadable = true;
         }
       } on Object {
-        // ignored
+        _aliasesUnreadable = true;
       }
     }
     _svenCoop();
@@ -440,7 +448,22 @@ class Library {
     saved = _write(file, utf8.encode(enc.convert(payload)));
   }
 
-  void saveAliases() => saved = _write(aliasFile, utf8.encode(jsonEncode(aliases)));
+  void saveAliases() {
+    if (_aliasesHeld) {
+      saved = false;
+      return;
+    }
+    if (_aliasesUnreadable && fs.exists(aliasFile)) {
+      try {
+        fs.move(aliasFile, '$aliasFile.bad');
+      } on Object {
+        saved = false;
+        return;
+      }
+    }
+    _aliasesUnreadable = false;
+    saved = _write(aliasFile, utf8.encode(jsonEncode(aliases)));
+  }
 
   bool _write(String path, List<int> bytes) {
     try {

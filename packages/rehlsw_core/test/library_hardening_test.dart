@@ -667,4 +667,63 @@ void main() {
       }
     });
   });
+
+  group('names.json corruption and lock preservation', () {
+    test('corrupt names.json is backed up to names.json.bad before saving new alias', () {
+      final fs = MemLibFs()..put('/user/names.json', utf8.encode('{"broken'));
+      final lib = Library(fs, '/user')..load();
+      expect(lib.aliases, isEmpty);
+
+      lib.rename('00000000-0000-4000-8000-000000000001', 'My Game');
+      expect(lib.saved, isTrue);
+      expect(utf8.decode(fs.read('/user/names.json.bad', max: 1024)!), '{"broken');
+      expect(jsonDecode(utf8.decode(fs.read('/user/names.json', max: 1024)!)), {'00000000-0000-4000-8000-000000000001': 'My Game'});
+    });
+
+    test('held names.json refuses overwrite during this run', () {
+      final inner = MemLibFs()..put('/user/names.json', utf8.encode('{"id":"Keep"}'));
+      final fs = _HeldNamesFs(inner);
+      final lib = Library(fs, '/user')..load();
+      lib.rename('00000000-0000-4000-8000-000000000002', 'New');
+      expect(lib.saved, isFalse);
+      expect(utf8.decode(inner.read('/user/names.json', max: 1024)!), '{"id":"Keep"}');
+    });
+  });
+}
+
+class _HeldNamesFs implements LibFs {
+  _HeldNamesFs(this.inner);
+  final MemLibFs inner;
+  @override
+  Uint8List? read(String path, {required int max}) => path.endsWith('names.json') ? null : inner.read(path, max: max);
+  @override
+  bool exists(String path) => inner.exists(path);
+  @override
+  bool dirExists(String path) => inner.dirExists(path);
+  @override
+  int? size(String path) => inner.size(path);
+  @override
+  Uint8List? head(String path, int max) => inner.head(path, max);
+  @override
+  List<String> files(String dir) => inner.files(dir);
+  @override
+  List<String> dirs(String dir) => inner.dirs(dir);
+  @override
+  void writeAtomic(String path, List<int> bytes) => inner.writeAtomic(path, bytes);
+  @override
+  void mkdirs(String path) => inner.mkdirs(path);
+  @override
+  void deleteTree(String path) => inner.deleteTree(path);
+  @override
+  void delete(String path) => inner.delete(path);
+  @override
+  LibFsWriter openWrite(String path) => inner.openWrite(path);
+  @override
+  LibFsReader? openRead(String path) => inner.openRead(path);
+  @override
+  String realPath(String path) => inner.realPath(path);
+  @override
+  void move(String from, String to) => inner.move(from, to);
+  @override
+  void markDownloaded(String path, {String? hostUrl}) => inner.markDownloaded(path, hostUrl: hostUrl);
 }

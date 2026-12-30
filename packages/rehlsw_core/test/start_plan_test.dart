@@ -75,7 +75,7 @@ void main() {
       ..gameKey = 'quake3'
       ..exePath = r'C:\Games\Quake3\quake3.exe'
       ..connectArgs = '+connect <ADDRPORT>';
-    expect(draft(own).example(t), 'Example: +set password <PASSWORD> +connect 192.168.1.10:27015');
+    expect(draft(own).example(t), 'Example: +set password <PASSWORD> +set fs_game <MOD> +connect 192.168.1.10:27015');
   });
 
   test('07 J1h: anti-cheat launcher game (arma3) stays on Steam in direct mode and still shows the join arguments', () {

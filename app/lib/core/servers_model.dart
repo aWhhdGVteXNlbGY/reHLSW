@@ -2147,6 +2147,79 @@ abstract class _ServersModelBase extends ChangeNotifier {
   }
   void saveHistory() => _write('history.json', netJson(history.toJson()));
 
+  /// Reloads named server lists after another browser tab updates `favorites.json`.
+  void takeOverLists() {
+    if (_disposed || _held.contains('favorites.json')) {
+      return;
+    }
+    final path = plat.joinPath(userDir, 'favorites.json');
+    if (!fs.exists(path)) {
+      lists = NamedLists()
+        ..changed = _invalidateListKeys
+        ..refused = () => warn(listsFull);
+      _invalidateListKeys();
+      _changed();
+      return;
+    }
+    final b = fs.read(path, max: maxListFile);
+    if (b == null) {
+      return;
+    }
+    final text = utf8.decode(b, allowMalformed: true);
+    if (!NamedLists.readable(text)) {
+      return;
+    }
+    lists = NamedLists.fromText(text)
+      ..changed = _invalidateListKeys
+      ..refused = () => warn(listsFull);
+    _invalidateListKeys();
+    _changed();
+  }
+
+  /// Reloads join history after another browser tab updates `history.json`.
+  void takeOverHistory() {
+    if (_disposed || _held.contains('history.json')) {
+      return;
+    }
+    final path = plat.joinPath(userDir, 'history.json');
+    if (!fs.exists(path)) {
+      history = History(now: now);
+      _invalidateHistoryCache();
+      _changed();
+      return;
+    }
+    final b = fs.read(path, max: historyFileMax);
+    if (b == null) {
+      return;
+    }
+    final text = utf8.decode(b, allowMalformed: true);
+    if (!History.readable(text)) {
+      return;
+    }
+    history = History.fromText(text, now: now);
+    _invalidateHistoryCache();
+    _changed();
+  }
+
+  /// Reloads ignored servers after another browser tab updates `ignored.txt`.
+  void takeOverIgnored() {
+    if (_disposed || _held.contains('ignored.txt')) {
+      return;
+    }
+    final path = plat.joinPath(userDir, 'ignored.txt');
+    if (!fs.exists(path)) {
+      ignored = IgnoredServers();
+    } else {
+      final b = fs.read(path, max: IgnoredServers.maxFile);
+      if (b == null) {
+        return;
+      }
+      ignored = IgnoredServers.fromText(utf8.decode(b, allowMalformed: true));
+    }
+    _entryMutRev++;
+    _changed();
+  }
+
   /// Default debounce for disk cache saves after scans finish, coalescing rapid browsing.
   static const Duration defaultCacheSaveDebounce = Duration(milliseconds: 2500);
 

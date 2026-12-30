@@ -121,6 +121,7 @@ const _defaultArmaAcf = '''
     fs: fs,
     transport: null,
     nowMs: () => 0,
+    windows: windows,
   );
   final net = _ArmaNet(mods, cut: cut, strictParsed: strictParsed, sigsOnly: sigsOnly);
   final ui = ScriptUi();

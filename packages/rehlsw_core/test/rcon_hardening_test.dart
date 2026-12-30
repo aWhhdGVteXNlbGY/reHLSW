@@ -6,7 +6,7 @@ import 'dart:io';
 import 'dart:math' show Random;
 import 'dart:typed_data';
 
-import 'package:rehlsw_core/io.dart' show openLogSocket;
+import 'package:rehlsw_core/io.dart' show IoNetwork, SystemClock, openLogSocket;
 import 'package:rehlsw_core/rehlsw_core.dart';
 import 'package:rehlsw_core/testing.dart';
 import 'package:test/test.dart';
@@ -979,6 +979,222 @@ void main() {
 
       sock.close();
       expect(await sock.receive(50), isNull);
+    });
+
+    test('GoldSrc space-padded listip IP bans normalize to IPv4 and reject invalid octets and bad Q3 wildcards', () {
+      const goldsrcListIp = 'IP filter list:\n'
+          '198. 51.100. 77 : 5.000 min\n'
+          '  1.  2.  3.  4 : permanent\n'
+          '999.  1.  2.  3 : bogus\n';
+      final bans = parseRconBans(goldsrcListIp, 'IP');
+      expect(bans.map((b) => '${b.kind}:${b.value}:${b.info}').toList(), [
+        'IP:198.51.100.77:5.000 min',
+        'IP:1.2.3.4:permanent',
+      ]);
+
+      const q3Bans = '"g_banIPs" is:"192.168.1.* 10.0.0.5 foo*bar 999.1.2.* ^1198.51.100.12"';
+      final parsedQ3 = parseRconBans(q3Bans, 'IP');
+      expect(parsedQ3.map((b) => b.value).toList(), ['192.168.1.*', '10.0.0.5', '198.51.100.12']);
+    });
+
+    test('Q3 and MoHAA UDP RCON strip trailing NUL bytes per packet and ignore non-OOB datagrams', () async {
+      final clock = FakeClock();
+      final net = FakeNetwork(clock);
+      net.udpServer('198.51.100.70', 27960)
+        ..onPrefix([0xFF, 0xFF, 0xFF, 0xFF, ...latin1.encode('rcon pw status')], [
+          // Unrelated packet without 0xFFFFFFFF header must be ignored.
+          [0x00, 0x01, 0x02, 0x03, ...latin1.encode('print\njunk\n')],
+          // NUL-terminated print packets (Quake 2 / Q3 engines).
+          [0xFF, 0xFF, 0xFF, 0xFF, ...latin1.encode('print\nmap: q3dm17\n'), 0x00],
+          [0xFF, 0xFF, 0xFF, 0xFF, ...latin1.encode('print\n0 10 25 Alice 0 198.51.100.1:27960 0 25000\n'), 0x00],
+        ]);
+      final c = RconClient(net, clock, '198.51.100.70', 27960, 'pw', setOf('Q3'));
+      final out = await clock.run(() => c.exec('status'));
+      expect(out.codeUnits.contains(0), isFalse);
+      final players = parseRconPlayers(out);
+      expect(players, hasLength(1));
+      expect(players.single.name, 'Alice');
+      c.close();
+    });
+
+    test('queued RCON exec fails cleanly with rconLostMessage when close() runs while throttled', () async {
+      final clock = FakeClock();
+      final net = FakeNetwork(clock);
+      var sent = 0;
+      net.udpServer('198.51.100.71', 27960).onPrefix([0xFF, 0xFF, 0xFF, 0xFF, ...latin1.encode('rcon pw ')], [
+        [0xFF, 0xFF, 0xFF, 0xFF, ...latin1.encode('print\nok\n')],
+      ]);
+      final c = RconClient(net, clock, '198.51.100.71', 27960, 'pw', setOf('Q3'))
+        ..traffic = (dir, _) {
+          if (dir == '> ') sent++;
+        };
+      final first = c.exec('status');
+      final second = c.exec('version');
+      await clock.run(() async {
+        expect(await first, 'ok\n');
+        c.close();
+        await expectLater(second, throwsA(isA<RconError>().having((e) => e.message, 'm', rconLostMessage)));
+      });
+      expect(sent, 1);
+    });
+
+    test('Source TCP and BattlEye UDP RCON preserve multi-byte UTF-8 split across packet boundaries', () async {
+      final clock = FakeClock();
+      final net = FakeNetwork(clock);
+      // UTF-8 for "Jürgen" has 'ü' = [0xC3, 0xBC]; split right between 0xC3 and 0xBC.
+      final utf8Bytes = utf8.encode('Jürgen');
+      final p1Body = utf8Bytes.sublist(0, 2); // 'J', 0xC3
+      final p2Body = utf8Bytes.sublist(2); // 0xBC, 'r', 'g', 'e', 'n'
+
+      Uint8List rawSourcePkt(int id, int type, List<int> bodyBytes) {
+        final out = ByteData(14 + bodyBytes.length)
+          ..setInt32(0, 10 + bodyBytes.length, Endian.little)
+          ..setInt32(4, id, Endian.little)
+          ..setInt32(8, type, Endian.little);
+        return out.buffer.asUint8List()..setRange(12, 12 + bodyBytes.length, bodyBytes);
+      }
+
+      var req = 0;
+      net.tcpServer(
+        '198.51.100.72',
+        27015,
+        FakeTcpServer(answer: (got) {
+          req++;
+          if (req == 1) return RconClient.sourcePacket(1, 2, '');
+          if (req == 2) {
+            return Uint8List.fromList([
+              ...rawSourcePkt(11, 0, p1Body),
+              ...rawSourcePkt(11, 0, p2Body),
+              ...RconClient.sourcePacket(12, 0, ''),
+            ]);
+          }
+          return null;
+        }),
+      );
+      final src = RconClient(net, clock, '198.51.100.72', 27015, 'pw', setOf('HL2'));
+      expect(await clock.run(() => src.exec('status')), 'Jürgen\n');
+      src.close();
+
+      // BattlEye multi-packet UDP split across the same multi-byte UTF-8 character.
+      net.udpServer('198.51.100.73', 2306)
+        ..on(RconClient.battleyePacket([0xFF, 0x00, ...utf8.encode('pw')]), [
+          RconClient.battleyePacket([0xFF, 0x00, 0x01]),
+        ])
+        ..on(RconClient.battleyePacket([0xFF, 0x01, 0x00, ...utf8.encode('players')]), [
+          RconClient.battleyePacket([0xFF, 0x01, 0x00, 0x00, 2, 0, ...p1Body]),
+          RconClient.battleyePacket([0xFF, 0x01, 0x00, 0x00, 2, 1, ...p2Body]),
+        ]);
+      final be = RconClient(net, clock, '198.51.100.73', 2306, 'pw', setOf('BE'));
+      expect(await clock.run(() => be.exec('players')), 'Jürgen\n');
+      be.close();
+    });
+
+    test('Frostbite rejects malformed word missing trailing NUL terminator', () async {
+      final clock = FakeClock();
+      final net = FakeNetwork(clock);
+      // Build a Frostbite packet claiming 1 word of length 2 ("OK") with NO trailing NUL byte (total=18).
+      final bad = BytesBuilder()
+        ..add((ByteData(12)
+              ..setUint32(0, 1 | 0x40000000, Endian.little)
+              ..setUint32(4, 18, Endian.little)
+              ..setUint32(8, 1, Endian.little))
+            .buffer
+            .asUint8List())
+        ..add((ByteData(4)..setUint32(0, 2, Endian.little)).buffer.asUint8List())
+        ..add(ascii.encode('OK'));
+      net.tcpServer('198.51.100.74', 47200, _scriptedTcp([bad.takeBytes()]));
+      final bf3 = RconClient(net, clock, '198.51.100.74', 47200, 'pw', setOf('BF3'));
+      await expectLater(
+        clock.run(bf3.connect),
+        throwsA(isA<RconError>().having((e) => e.message, 'm', 'Invalid answer from the server.')),
+      );
+      bf3.close();
+    });
+
+    test('loopback TCP fragmentation stress test for Frostbite, TrackMania GBX, and Rust WebRCON', () async {
+      // 1. Frostbite byte-by-byte fragmented TCP loopback server.
+      final fbSrv = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(fbSrv.close);
+      fbSrv.listen((sock) {
+        final buf = <int>[];
+        sock.listen((chunk) async {
+          buf.addAll(chunk);
+          while (buf.length >= 12) {
+            final bd = ByteData.sublistView(Uint8List.fromList(buf.sublist(0, 12)));
+            final seq = bd.getUint32(0, Endian.little) & 0x3FFFFFFF;
+            final total = bd.getUint32(4, Endian.little);
+            if (buf.length < total) break;
+            final pkt = Uint8List.fromList(buf.sublist(0, total));
+            buf.removeRange(0, total);
+            final cmdLen = ByteData.sublistView(pkt, 12, 16).getUint32(0, Endian.little);
+            final firstWord = utf8.decode(pkt.sublist(16, 16 + cmdLen));
+            final Uint8List resp;
+            if (firstWord == 'login.hashed' && total == 12 + 4 + cmdLen + 1) {
+              resp = RconClient.frostbitePacket(seq, const ['OK', '00112233'], response: true);
+            } else if (firstWord == 'login.hashed') {
+              resp = RconClient.frostbitePacket(seq, const ['OK'], response: true);
+            } else {
+              resp = RconClient.frostbitePacket(seq, const ['OK', 'BF4 Server'], response: true);
+            }
+            for (final b in resp) {
+              sock.add([b]);
+            }
+            await sock.flush();
+          }
+        });
+      });
+
+      final clock = SystemClock();
+      final ioNet = IoNetwork(clock);
+      final fb = RconClient(ioNet, clock, '127.0.0.1', fbSrv.port, 'pw', setOf('BF3'));
+      expect(await fb.exec('serverInfo'), 'BF4 Server\n');
+      fb.close();
+
+      // 2. TrackMania GBX fragmented TCP loopback server (auth fail then auth ok + status).
+      final gbxSrv = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(gbxSrv.close);
+      gbxSrv.listen((sock) async {
+        final h = ascii.encode(trackmaniaHandshake);
+        final hdr = Uint8List(4 + h.length);
+        ByteData.sublistView(hdr, 0, 4).setUint32(0, h.length, Endian.little);
+        hdr.setRange(4, hdr.length, h);
+        for (final b in hdr) {
+          sock.add([b]);
+        }
+        await sock.flush();
+        final buf = <int>[];
+        sock.listen((chunk) async {
+          buf.addAll(chunk);
+          while (buf.length >= 8) {
+            final bd = ByteData.sublistView(Uint8List.fromList(buf.sublist(0, 8)));
+            final sz = bd.getUint32(0, Endian.little);
+            final handle = bd.getUint32(4, Endian.little);
+            if (buf.length < 8 + sz) break;
+            final xml = utf8.decode(buf.sublist(8, 8 + sz));
+            buf.removeRange(0, 8 + sz);
+            final String respXml;
+            if (xml.contains('Authenticate')) {
+              final ok = xml.contains('<string>goodpw</string>');
+              respXml = '<?xml version="1.0"?><methodResponse><params><param><value><boolean>${ok ? 1 : 0}</boolean></value></param></params></methodResponse>';
+            } else {
+              respXml = '<?xml version="1.0"?><methodResponse><params><param><value><string>TMNations</string></value></param></params></methodResponse>';
+            }
+            final frame = _gbxRespFrame(handle, respXml);
+            sock.add(frame.sublist(0, 5));
+            await sock.flush();
+            sock.add(frame.sublist(5));
+            await sock.flush();
+          }
+        });
+      });
+
+      final gbxBad = RconClient(ioNet, clock, '127.0.0.1', gbxSrv.port, 'badpw', setOf('GBX'));
+      await expectLater(gbxBad.connect(), throwsA(isA<RconError>().having((e) => e.message, 'm', 'Wrong Rcon password.')));
+      gbxBad.close();
+
+      final gbxOk = RconClient(ioNet, clock, '127.0.0.1', gbxSrv.port, 'goodpw', setOf('GBX'));
+      expect(await gbxOk.exec('GetServerName'), 'TMNations\n');
+      gbxOk.close();
     });
   });
 }

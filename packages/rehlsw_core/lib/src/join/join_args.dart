@@ -125,13 +125,31 @@ List<String> joinArgsFor(JoinTemplates templates, GameDef d, String host, int po
   final own = connectArgs.isNotEmpty && safeJoinHost(host);
   final inTemplate = !own && tplSafe && templates.takesPassword(d);
   final built = templates.build(d, host, port, mod: mod, extra: extra, password: inTemplate ? plain : '', qport: qport);
-  var args = built ?? gameJoinArgs(d, host, port, qport: qport);
-  if (own) args = clientConnectArgs(connectArgs, at, ok ? plain : '');
+  var args = built ?? [...extraArgs(extra), ...gameJoinArgs(d, host, port, qport: qport)];
+  if (own) {
+    final ownTokens = splitOptions(connectArgs);
+    final embeddedPw = ownTokens.any((t) => t.contains('<PASSWORD>') && t != '<PASSWORD>');
+    final clientPw = embeddedPw
+        ? (ok ? plain : '')
+        : (plain.isNotEmpty && !plain.contains(RegExp(r'\s')) && cmdSafePassword(plain) ? plain : '');
+    final ownArgs = clientConnectArgs(connectArgs, at, clientPw);
+    final ownSetsMod = ownTokens.any((t) {
+      final low = t.toLowerCase();
+      return low == '-game' || low == 'fs_game' || low == 'game';
+    });
+    final modV = ownSetsMod ? const <String>[] : templates.modArgs(d, mod);
+    final extV = extraArgs(extra);
+    final isUrlOwn = ownArgs.length == 1 && ownArgs.first.contains('://');
+    args = isUrlOwn ? [...ownArgs, ...extV] : [...extV, ...modV, ...ownArgs];
+  }
   // a URL template never gets a +password in front (it would be read as the address): the game asks itself
   final url = !own && built != null && templates.isUrl(d) && !d.key.startsWith('ut') && !d.name.toLowerCase().contains('unreal');
   if (url && !inTemplate && args.isNotEmpty && ok) args = [args.first + '?password=$plain', ...args.skip(1)];
   final isXash = xash3d ?? (d.key == 'halflife_xash3d');
-  if (inTemplate || url || (own && connectArgs.contains('<PASSWORD>'))) {
+  final isGzdJoin = !connectArgs.contains('<PASSWORD>') &&
+      (d.key == 'doom' || d.key == 'doom2') &&
+      args.any((a) => a.toLowerCase() == '-join');
+  if (inTemplate || url || isGzdJoin || (own && connectArgs.contains('<PASSWORD>'))) {
     final withMods = ((d.key == 'arma3' || d.key == 'dayz') && armaMods.isNotEmpty) ? [...args, armaMods] : args;
     return withXash3dProto(withMods, proto: proto, isXash3d: isXash, rehldsWon: rehldsWon, wonToken: wonToken);
   }
@@ -230,7 +248,7 @@ final RegExp _cmdSafe = RegExp(r'^[^+\-\\"\x00-\x1F\x7F-\xBF\xD7\xF7\u0100-\uFFF
 /// The join arguments of an installed client (`-connect <ADDRPORT> <PASSWORD>`, J1): [pw] a checked plain password; without
 /// one a `<PASSWORD>` token goes, with the `+cvar` right before it.
 List<String> clientConnectArgs(String connect, String at, String pw) {
-  final t = connect.split(' ').where((x) => x.isNotEmpty).toList();
+  final t = splitOptions(connect).where((x) => x.isNotEmpty).toList();
   final out = <String>[];
   for (var i = 0; i < t.length; i++) {
     if (t[i].contains('<PASSWORD>') && pw.isEmpty) {

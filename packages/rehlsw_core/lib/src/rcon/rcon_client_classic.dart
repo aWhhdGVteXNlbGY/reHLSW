@@ -68,32 +68,41 @@ extension _RconClassic on RconClient {
     return true;
   }
 
-  /// Finds [marker] only when it occupies a standalone line in [text].
-  static int _findStandaloneMarker(String text, String marker, {required bool startsAtLineStart}) {
+  /// Finds [marker] only when it occupies a standalone line in [text], allowing optional trailing horizontal
+  /// whitespace (`Cmd_Echo_f` in HLDS/ReHLDS always emits `"<marker> \n"`). Returns `(start, end)` span including
+  /// trailing spaces and one line terminator, or null when not matched.
+  static (int, int)? _matchStandaloneMarker(String text, String marker, {required bool startsAtLineStart}) {
     var from = 0;
     while (true) {
       final idx = text.indexOf(marker, from);
-      if (idx < 0) return -1;
+      if (idx < 0) return null;
       final beforeOk = idx == 0
           ? startsAtLineStart
           : (text.codeUnitAt(idx - 1) == 0x0A || text.codeUnitAt(idx - 1) == 0x0D);
-      final end = idx + marker.length;
+      var end = idx + marker.length;
+      while (end < text.length && (text.codeUnitAt(end) == 0x20 || text.codeUnitAt(end) == 0x09)) {
+        end++;
+      }
       final afterOk = end == text.length ||
           text.codeUnitAt(end) == 0x0A ||
           text.codeUnitAt(end) == 0x0D;
-      if (beforeOk && afterOk) return idx;
+      if (beforeOk && afterOk) {
+        if (end < text.length && text.codeUnitAt(end) == 0x0D) end++;
+        if (end < text.length && text.codeUnitAt(end) == 0x0A) end++;
+        return (idx, end);
+      }
       from = idx + 1;
     }
   }
 
   /// Strips the GoldSrc echo sentinel standalone line cleanly from assembled output.
-  static String _stripHlEchoMarker(String text, String marker) {
-    final idx = _findStandaloneMarker(text, marker, startsAtLineStart: true);
-    if (idx < 0) return text;
-    var end = idx + marker.length;
-    if (end < text.length && text.codeUnitAt(end) == 0x0D) end++;
-    if (end < text.length && text.codeUnitAt(end) == 0x0A) end++;
-    return text.substring(0, idx) + text.substring(end);
+  static String _stripHlEchoMarker(String text, String marker, {int? matchStart, int? matchEnd}) {
+    if (matchStart != null && matchEnd != null && matchStart >= 0 && matchEnd <= text.length && matchStart < matchEnd) {
+      return text.substring(0, matchStart) + text.substring(matchEnd);
+    }
+    final m = _matchStandaloneMarker(text, marker, startsAtLineStart: true);
+    if (m == null) return text;
+    return text.substring(0, m.$1) + text.substring(m.$2);
   }
 
   String _nextHlEchoMarker() {
@@ -134,14 +143,18 @@ extension _RconClassic on RconClient {
         var decodedPackets = 0;
         var totalBytes = 0;
         var foundMarker = false;
+        int? markerStart;
+        int? markerEnd;
         var tail = '';
         var tailAtLineStart = true;
-        final tailKeep = marker.length + 2;
+        final tailKeep = marker.length + 16;
 
         while (rawPackets < rconHlMaxPackets && totalBytes < rconHlMaxBytes) {
           final left = deadline - clock.nowMs();
           if (left <= 0) break;
-          final waitMs = rawPackets == 0 ? 2500 : (useEcho ? 1500 : 200);
+          final waitMs = rawPackets == 0
+              ? 2500
+              : (foundMarker ? 200 : (useEcho ? 1500 : 200));
           final p = await u.receive(waitMs < left ? waitMs : left);
           if (p == null) break;
           rawPackets++;
@@ -156,6 +169,7 @@ extension _RconClassic on RconClient {
             var e = joined.indexOf(0, 5);
             if (e < 0) e = joined.length;
             final sliceLen = e - 5;
+            final beforeLen = sb.length;
             var chunk = '';
             if (sliceLen > 0) {
               final room = rconHlMaxBytes - totalBytes;
@@ -165,12 +179,27 @@ extension _RconClassic on RconClient {
               totalBytes += take;
             }
             decodedPackets++;
-            if (useEcho && chunk.isNotEmpty) {
+            if (useEcho && !foundMarker && chunk.isNotEmpty) {
+              // Check standalone line across packet boundary first, then allow a fresh UDP print packet
+              // starting with the echo nonce even if the prior command omitted a trailing newline.
               final window = tail.isEmpty ? chunk : '$tail$chunk';
-              if (_findStandaloneMarker(window, marker, startsAtLineStart: tailAtLineStart) >= 0) {
+              final winMatch = _matchStandaloneMarker(window, marker, startsAtLineStart: tailAtLineStart);
+              if (winMatch != null) {
                 foundMarker = true;
                 _hlSupportsEcho = true;
-                break;
+                final winOrigin = beforeLen - tail.length;
+                markerStart = winOrigin + winMatch.$1;
+                markerEnd = winOrigin + winMatch.$2;
+                if (!split.hasPending) break;
+              } else {
+                final pktMatch = _matchStandaloneMarker(chunk, marker, startsAtLineStart: true);
+                if (pktMatch != null && pktMatch.$1 == 0) {
+                  foundMarker = true;
+                  _hlSupportsEcho = true;
+                  markerStart = beforeLen;
+                  markerEnd = beforeLen + pktMatch.$2;
+                  if (!split.hasPending) break;
+                }
               }
               if (window.length <= tailKeep) {
                 tail = window;
@@ -180,15 +209,20 @@ extension _RconClassic on RconClient {
                 tailAtLineStart = prevChar == 0x0A || prevChar == 0x0D;
                 tail = window.substring(drop);
               }
+            } else if (foundMarker && !split.hasPending) {
+              break;
             }
           }
         }
 
         var t = sb.toString();
         if (foundMarker) {
-          t = _stripHlEchoMarker(t, marker);
+          t = _stripHlEchoMarker(t, marker, matchStart: markerStart, matchEnd: markerEnd);
         }
-        if ((chal == null && t.isEmpty) || (rawPackets == 0 && (useEcho || _hlExpectsReply(cmd)))) {
+        if (decodedPackets == 0 && split.hasPending) {
+          throw const RconError('Incomplete answer from the server.');
+        }
+        if ((chal == null && t.isEmpty) || (decodedPackets == 0 && (useEcho || _hlExpectsReply(cmd)))) {
           _hlChallenge = null;
           throw const RconError('No answer from the server (wrong port, firewall, or the server is down).');
         }
@@ -307,10 +341,19 @@ extension _RconClassic on RconClient {
         await t.write(RconClient.sourcePacket(end, 0, ''));
         sentinelSent = true;
       }
-      final sb = StringBuffer();
+      final outBytes = BytesBuilder(copy: false);
       final until = clock.nowMs() + 6000;
       var gotData = false;
       var finished = false;
+      void appendBody(Uint8List rawBody) {
+        if (rawBody.isEmpty || outBytes.length >= rconMaxAnswer) return;
+        final nul = rawBody.indexOf(0);
+        final slice = nul < 0 ? rawBody : Uint8List.sublistView(rawBody, 0, nul);
+        if (slice.isEmpty) return;
+        final room = rconMaxAnswer - outBytes.length;
+        outBytes.add(slice.length > room ? Uint8List.sublistView(slice, 0, room) : slice);
+      }
+
       for (var packets = 0; packets < rconMaxFrames; packets++) {
         // Adaptive idle window: keep a generous 1500 ms wait for Valve SRCDS/CS2 servers that pause between chunks,
         // and drop to 350 ms only after learning this connection does not echo empty sentinel packets.
@@ -346,19 +389,13 @@ extension _RconClassic on RconClient {
           // CS2 stamps real answer packets with the most recently received request ID (`end`).
           if (type == 0) {
             gotData = true;
-            if (sb.length < rconMaxAnswer) {
-              final room = rconMaxAnswer - sb.length;
-              sb.write(body.length > room ? body.substring(0, room) : body);
-            }
+            appendBody(rawBody);
           }
           continue;
         }
         if (type == 0 && pid == id) {
           gotData = true;
-          if (sb.length < rconMaxAnswer) {
-            final room = rconMaxAnswer - sb.length;
-            sb.write(body.length > room ? body.substring(0, room) : body);
-          }
+          appendBody(rawBody);
           // MC-87863: Minecraft Java drops the connection if command and end-marker coalesce in one TCP read;
           // wait for the first response packet before sending the empty end-marker packet.
           if (!sentinelSent && _sourceEndsAnswers != false) {
@@ -368,7 +405,7 @@ extension _RconClassic on RconClient {
         }
       }
       if (!finished) throw const RconError('Invalid answer from the server.');
-      return sb.toString();
+      return utf8.decode(outBytes.takeBytes(), allowMalformed: true);
     } on RconError {
       close();
       rethrow;
@@ -388,12 +425,20 @@ extension _RconClassic on RconClient {
       await u.send([..._ff, if (moh) 0x02, ...rconBytes('rcon $_pw $cmd')]);
       final packets = await _collect(u, 2500, 500);
       final sb = StringBuffer();
+      var accepted = 0;
       for (final p in packets) {
+        if (p.length < 4 || p[0] != 0xFF || p[1] != 0xFF || p[2] != 0xFF || p[3] != 0xFF) continue;
         final at = moh && p.length > 4 && p[4] == 0x01 ? 5 : 4;
-        if (p.length >= at + 6 && latin1.decode(Uint8List.sublistView(p, at, at + 6)) == 'print\n') sb.write(_decode(Uint8List.sublistView(p, at + 6)));
+        if (p.length >= at + 6 && latin1.decode(Uint8List.sublistView(p, at, at + 6)) == 'print\n') {
+          final start = at + 6;
+          final nul = p.indexOf(0, start);
+          final end = nul < 0 ? p.length : nul;
+          sb.write(_decode(Uint8List.sublistView(p, start, end)));
+          accepted++;
+        }
       }
       final s = sb.toString();
-      final auth = _authErrorLine(s, packets.length);
+      final auth = _authErrorLine(s, accepted);
       if (auth != null) {
         // CoD4X says only "Bad rcon"
         if (auth.contains('bad rconpassword') || auth.contains('bad rcon_password') || auth.startsWith('bad rcon') || auth.contains('invalid password')) {
@@ -406,7 +451,7 @@ extension _RconClassic on RconClient {
           throw const RconError('Rcon is not enabled on the server (no rconpassword set).');
         }
       }
-      if (packets.isEmpty && RegExp(r'^(status|rehlsw_test)').hasMatch(cmd)) throw const RconError('No answer: wrong password, rcon not enabled, or the port is wrong.');
+      if (accepted == 0 && RegExp(r'^(status|rehlsw_test)').hasMatch(cmd)) throw const RconError('No answer: wrong password, rcon not enabled, or the port is wrong.');
       return s;
     } finally {
       u.close();
@@ -515,6 +560,8 @@ extension _RconClassic on RconClient {
 class _HlSplitReassembler {
   final Map<int, _HlSplitBucket> _pending = {};
   int _bufferedBytes = 0;
+
+  bool get hasPending => _pending.isNotEmpty;
 
   Uint8List? feed(Uint8List packet) {
     if (packet.length < 4 ||

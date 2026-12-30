@@ -122,6 +122,7 @@ class RconClient {
   String? _ip;
   String? _effectiveProtocol;
   bool _closed = false;
+  int _gen = 0;
   TcpLink? _tcp;
   bool _sourceAuthed = false;
   bool? _sourceEndsAnswers;
@@ -164,6 +165,7 @@ class RconClient {
 
   void close() {
     _closed = true;
+    _gen++;
     _tcp?.close();
     _tcp = null;
     _effectiveProtocol = null;
@@ -188,6 +190,7 @@ class RconClient {
   /// One harmless command (the set's player list, else status); an empty answer or a password complaint is a failed login (R15).
   Future<String> connect() async {
     _closed = false;
+    _gen++;
     if (protocol == 'PBUCON') {
       final u = await _ensureUcon();
       try {
@@ -279,16 +282,19 @@ class RconClient {
     for (final one in command.split(r'\n')) {
       final cmd = String.fromCharCodes(one.codeUnits.where((c) => c >= 32 || c == 9)).trim();
       if (cmd.isEmpty) continue;
+      final gen = _gen;
       final prev = _gate;
       final done = Completer<void>();
       _gate = done.future;
       await prev;
       try {
+        if (_closed || gen != _gen) throw const RconError(rconLostMessage);
         final last = _last;
         if (last != null) {
           final wait = set.sendInterval - (clock.nowMs() - last);
           if (wait > 0) await clock.delay(wait);
         }
+        if (_closed || gen != _gen) throw const RconError(rconLostMessage);
         traffic?.call('> ', cmd);
         final text = switch (protocol) {
           'HL' => await _hl(cmd),

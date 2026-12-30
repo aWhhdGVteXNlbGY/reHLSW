@@ -3,9 +3,10 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:rehlsw_core/rehlsw_core.dart';
+import 'package:rehlsw_platform/pure.dart' show isDeviceName;
 
 import 'desktop.dart';
-import 'linux_runner.dart' show linuxChildProcessEnv;
+import 'linux_runner.dart' show LinuxRunner, linuxChildProcessEnv;
 
 /// File system and process parts of the game menu (05 L28): real ones on Windows, fakes in tests.
 class GameActionSys {
@@ -75,7 +76,10 @@ String shortcutName(String title) {
   if (s.length > 80) {
     s = s.substring(0, 80).trim();
   }
-  return s.isEmpty ? 'Game' : s;
+  if (s.isEmpty) {
+    return 'Game';
+  }
+  return isDeviceName(s) ? '$s game' : s;
 }
 
 /// The first free "NAME.lnk", "NAME (2).lnk" ... in [dir]: an existing file is never overwritten.
@@ -176,19 +180,21 @@ Uint8List shellLink({required String target, String args = '', String workDir = 
 /// "Add desktop shortcut" (05 L28, 07 J10h): a shortcut on the desktop that starts what Launch starts ([plan], the one
 /// planned start): a shell link to the program with its launch options and folder, or an internet shortcut with the
 /// Steam link, under a free name. The note to show.
-String addDesktopShortcut(StartPlan plan, String title, GameActionSys sys) {
+String addDesktopShortcut(StartPlan plan, String title, GameActionSys sys, {LinuxRunner? linuxRunner}) {
   if (!plan.canStart) {
     return plan.reason;
   }
   final spec = plan.spec;
-  if (spec != null && !sys.exists(spec.file)) {
+  final isLinux = DesktopPlatform.current.isLinux;
+  final isLinuxWine = isLinux && spec != null && spec.file == 'wine';
+  final targetExe = isLinuxWine ? (spec.args.isNotEmpty ? spec.args.first : '') : (spec?.file ?? '');
+  if (spec != null && (targetExe.isEmpty || !sys.exists(targetExe))) {
     return 'The game program does not exist.';
   }
   final desk = sys.desktop();
   if (desk == null || !sys.isDir(desk)) {
     return 'The desktop folder was not found.';
   }
-  final isLinux = DesktopPlatform.current.isLinux;
   final ext = isLinux ? 'desktop' : (spec == null ? 'url' : 'lnk');
   final path = freeShortcutPath(desk, shortcutName(title), sys.exists, ext: ext);
   if (path == null) {
@@ -197,11 +203,33 @@ String addDesktopShortcut(StartPlan plan, String title, GameActionSys sys) {
   try {
     final List<int> data;
     if (isLinux) {
+      final String exec;
+      if (spec == null) {
+        exec = 'xdg-open ${_desktopExecArg(plan.url)}';
+      } else if (isLinuxWine) {
+        final resolved = (linuxRunner ?? LinuxRunner()).resolve(
+          exePath: targetExe,
+          gameArgs: spec.args.skip(1).toList(),
+          workDir: spec.workDir,
+        );
+        final rp = resolved.plan;
+        if (rp != null) {
+          exec = rp.environment.isEmpty
+              ? desktopExecLine(rp.executable, rp.arguments)
+              : desktopExecLine('env', <String>[
+                  for (final e in rp.environment.entries) '${e.key}=${e.value}',
+                  rp.executable,
+                  ...rp.arguments,
+                ]);
+        } else {
+          exec = desktopExecLine(spec.file, spec.args);
+        }
+      } else {
+        exec = desktopExecLine(spec.file, spec.args);
+      }
       data = desktopShortcut(
         name: shortcutName(title),
-        exec: spec == null
-            ? 'xdg-open ${_desktopExecArg(plan.url)}'
-            : desktopExecLine(spec.file, spec.args),
+        exec: exec,
         workDir: spec?.workDir ?? '',
       );
     } else if (spec == null) {

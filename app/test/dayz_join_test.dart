@@ -82,13 +82,14 @@ const _defaultDayzAcf = '''
     fs: fs,
     transport: null,
     nowMs: () => 0,
+    windows: true,
   );
   final net = _DayzNet(mods, cut: cut, dlcFlags: dlcFlags);
   final ui = ScriptUi();
   final launcher = FakeLauncher();
   final m = model(net: net);
   m.settings.set('join.mode.dayz', mode);
-  final join = JoinController(model: m, ui: ui, launcher: launcher, store: MemStore(), system: FakeSystem(), library: app);
+  final join = JoinController(model: m, ui: ui, launcher: launcher, store: MemStore(), system: FakeSystem(), library: app, windows: true);
   return (join: join, ui: ui, launcher: launcher, net: net, model: m);
 }
 

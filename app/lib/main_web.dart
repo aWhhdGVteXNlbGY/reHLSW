@@ -159,10 +159,16 @@ Future<void> main() async {
   }
   store.onSaved = (ok) => model.saved(store.fileName, ok);
   model.retryWith(store.fileName, store.saveNow);
-  // another tab saved or cleared its settings: what this tab did not change itself follows
+  // another tab saved or cleared its settings, lists, history, or ignored servers: follow it
   fs.onOtherTab = (path) {
     if (path == store.path) {
       store.takeOver(resetIfMissing: true);
+    } else if (path == plat.joinPath(_userDir, 'favorites.json')) {
+      model.takeOverLists();
+    } else if (path == plat.joinPath(_userDir, 'history.json')) {
+      model.takeOverHistory();
+    } else if (path == plat.joinPath(_userDir, 'ignored.txt')) {
+      model.takeOverIgnored();
     }
   };
   store.onTakenOver = () {

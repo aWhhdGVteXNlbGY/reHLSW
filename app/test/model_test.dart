@@ -786,6 +786,35 @@ void main() {
     Lang.use('German', const <String, String>{'{n} min': '{n} Min.', '1 round/map': '1 Runde/Karte'});
     expect(m.limitsCellOf(bf2Row), '30 Min., 1 Runde/Karte');
   });
+
+  test('takeOverLists, takeOverHistory and takeOverIgnored reload changes written by another tab', () {
+    final fs = plat.MemFs();
+    final tabA = model(fs: fs);
+    final tabB = model(fs: fs);
+
+    final rowA = ListRow(rec('Box A', '198.51.100.11', 27960), query: const Endpoint('198.51.100.11', 27960));
+    final rowSpam = ListRow(rec('Spam Box', '198.51.100.99', 27961), query: const Endpoint('198.51.100.99', 27961));
+
+    tabA.newList('LAN Night');
+    tabA.addToList('LAN Night', <ListRow>[rowA]);
+    tabA.history.record(q3, '198.51.100.11', 27960, 0, 'Box A');
+    tabA.saveHistory();
+    tabA.ignore(<ListRow>[rowSpam]);
+
+    // Before takeover, tabB still has its initial empty state.
+    expect(tabB.lists.names, isNot(contains('LAN Night')));
+    expect(tabB.history.all, isEmpty);
+    expect(tabB.ignored.contains(rowSpam.key), isFalse);
+
+    tabB.takeOverLists();
+    tabB.takeOverHistory();
+    tabB.takeOverIgnored();
+
+    expect(tabB.lists.names, contains('LAN Night'));
+    expect(tabB.lists.entries('LAN Night').map((e) => e.host), <String>['198.51.100.11']);
+    expect(tabB.history.all.map((e) => e.host), <String>['198.51.100.11']);
+    expect(tabB.ignored.contains(rowSpam.key), isTrue);
+  });
 }
 
 class _SettleTestNet extends FakeNet {

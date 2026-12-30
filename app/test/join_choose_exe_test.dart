@@ -68,7 +68,7 @@ class Rig {
     final lib = Library(fs, '/user')..entries.addAll(entries);
     library = AppLibrary(catalog, lib, fs: fs);
     system.picked = exe;
-    join = JoinController(model: model(), ui: ui, launcher: launcher, store: MemStore(), system: system, library: library);
+    join = JoinController(model: model(), ui: ui, launcher: launcher, store: MemStore(), system: system, library: library, windows: true);
   }
 
   final MemLibFs fs = MemLibFs();

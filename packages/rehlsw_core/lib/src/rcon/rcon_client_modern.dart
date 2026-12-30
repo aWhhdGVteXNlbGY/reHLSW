@@ -47,7 +47,7 @@ extension _RconModern on RconClient {
     _beSeq = (_beSeq + 1) & 0xFF;
     try {
       final reqPkt = RconClient.battleyePacket([0xFF, 0x01, seq, ...utf8.encode(cmd)]);
-      final parts = <int, String>{};
+      final parts = <int, Uint8List>{};
       int? total;
       var gotAny = false;
       final hardUntil = clock.nowMs() + _beCommandDeadlineMs;
@@ -87,7 +87,7 @@ extension _RconModern on RconClient {
             total ??= pktTotal;
             if (total != pktTotal) continue;
             gotAny = true;
-            parts[idx] = utf8.decode(Uint8List.sublistView(pay, 6), allowMalformed: true);
+            parts[idx] = Uint8List.fromList(Uint8List.sublistView(pay, 6));
             final next = clock.nowMs() + 400;
             until = next < hardUntil ? next : hardUntil;
             if (parts.length >= total) break;
@@ -110,17 +110,17 @@ extension _RconModern on RconClient {
         throw const RconError('Incomplete answer from the server.');
       }
       if (parts.isEmpty) return '';
-      final sb = StringBuffer();
+      final outBytes = BytesBuilder(copy: false);
       final rawCount = total ?? parts.length;
       final count = rawCount < rconMaxPackets ? rawCount : rconMaxPackets;
       for (var i = 0; i < count; i++) {
-        final s = parts[i];
-        if (s != null && sb.length < rconMaxAnswer) {
-          final room = rconMaxAnswer - sb.length;
-          sb.write(s.length > room ? s.substring(0, room) : s);
+        final b = parts[i];
+        if (b != null && outBytes.length < rconMaxAnswer) {
+          final room = rconMaxAnswer - outBytes.length;
+          outBytes.add(b.length > room ? Uint8List.sublistView(b, 0, room) : b);
         }
       }
-      return sb.toString();
+      return utf8.decode(outBytes.takeBytes(), allowMalformed: true);
     } on RconError {
       close();
       rethrow;
