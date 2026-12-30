@@ -402,4 +402,26 @@ void main() {
     expect(firstMissGap, greaterThanOrEqualTo(2500));
     expect(firstMissGap, lessThan(3500));
   });
+
+  test('CoreNet.scan does not contact defaultSteamFeedUrl when static feed is disabled', () async {
+    final clock = FakeClock();
+    final requestedUrls = <String>[];
+    final net = FakeNetwork(clock)
+      ..webAll = (url, _) {
+        requestedUrls.add(url);
+        return HttpAnswer(503, Uint8List(0));
+      };
+    final env = QueryEnv(net: net, clock: clock, catalog: catalog);
+    final coreNet = CoreNet(
+      env,
+      steamKey: () => '',
+      feedUrl: () => feedUrlFrom('', 'off'),
+      wallNow: () => DateTime.utc(2026, 12, 30, 10, 0, 0),
+    );
+    final cs16 = catalog.byKey('counterstrike16')!;
+
+    await clock.run(() => coreNet.scan(cs16, dropFakes: true));
+    expect(requestedUrls, isEmpty, reason: 'disabling static feed must not fall back to defaultSteamFeedUrl');
+    expect(coreNet.internet.feedUrl, isEmpty);
+  });
 }

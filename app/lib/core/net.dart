@@ -89,7 +89,14 @@ class CoreNet implements ServerNet {
     ..loadFarms = farmStore?.load
     ..saveFarms = farmStore?.save;
   late final StaticFeed staticFeed = StaticFeed(env, wallNow: _wallNow);
-  late final InternetLists internet = InternetLists(env, cache: cache, blacklists: blacklists, bans: bans);
+  late final InternetLists internet = InternetLists(
+    env,
+    cache: cache,
+    blacklists: blacklists,
+    bans: bans,
+    feedUrl: '',
+    wallNow: _wallNow,
+  );
 
   /// Optional shared A2S challenge cache (wired by ChallengeReusingServerNet for bulk and viewport requeries).
   A2sChallengeCache? challengeCache;
@@ -98,7 +105,7 @@ class CoreNet implements ServerNet {
   void attachChallengeCache(A2sChallengeCache cache) {
     challengeCache = cache;
   }
-  late final ClientObserver? _observer = bans == null ? null : ClientObserver(env, bans!);
+  late final ClientObserver? _observer = bans == null ? null : ClientObserver(env, bans!, wallNow: _wallNow);
   @override
   final Queries queries;
   @override
@@ -141,6 +148,7 @@ class CoreNet implements ServerNet {
             feedUrl: feed,
             feed: staticFeed,
             feedGames: feed == _feedIndexUrl ? _feedGames : const <String>{},
+            wallNow: _wallNow,
           );
     void recordCarrier(ServerRecord f) {
       if (doomCarriers.contains(f.gameKey)) {
@@ -647,6 +655,7 @@ class CoreNet implements ServerNet {
     forceRefresh: forceRefresh,
     onStatus: onStatus,
     onRetryAfter: onRetryAfter,
+    wallNow: _wallNow,
   );
 
   @override
