@@ -202,6 +202,16 @@ void main() {
     }
     expect(failures, isEmpty, reason: failures.take(20).join('\n'));
   });
+
+  test('malformed servers.cache.json is preserved as servers.cache.json.bad on next save', () {
+    final corrupt = Uint8List.fromList(utf8.encode('{"Schema":2,"Lists":[{"Game":"Quake 3 Arena"'));
+    final fs = plat.MemFs()..files['/user/servers.cache.json'] = corrupt;
+    final m = model(fs: fs);
+    m.saveCache();
+    m.flushCache();
+    m.dispose();
+    expect(fs.files['/user/servers.cache.json.bad'], corrupt);
+  });
 }
 
 /// Forms that are read (a BOM, a broken byte inside a text, wrong types per field, a future file) or hold nothing worth

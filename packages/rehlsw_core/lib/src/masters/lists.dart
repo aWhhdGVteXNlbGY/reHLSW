@@ -117,10 +117,11 @@ class TargetSet {
   List<Endpoint> add(Iterable<Endpoint> list) {
     final out = <Endpoint>[];
     for (final e in list) {
-      if (!_seen.add(e) || !targetOk(e.host, e.port, publicOnly: publicOnly)) continue;
       if (length >= 150000) break;
+      if (!targetOk(e.host, e.port, publicOnly: publicOnly)) continue;
       final n = _per[e.host] ?? 0;
       if (n >= 300) continue;
+      if (!_seen.add(e)) continue;
       _per[e.host] = n + 1;
       length++;
       out.add(e);

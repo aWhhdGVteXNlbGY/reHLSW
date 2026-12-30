@@ -41,7 +41,10 @@ class CoreNet implements ServerNet {
         bans!.loadRemoteText(cached);
         _lastRemoteBanText = cached;
         _remoteBanLoaded = true;
+        _remoteBanPersisted = true;
         if (meta != null && meta.url.isNotEmpty && meta.etag.isNotEmpty) {
+          _persistedRemoteBanUrl = meta.url;
+          _persistedRemoteBanEtag = meta.etag;
           staticFeed.seedBanListCache(meta.url, etag: meta.etag, text: cached);
         }
       }
@@ -63,6 +66,9 @@ class CoreNet implements ServerNet {
   final bool Function()? remoteBanlistEnabled;
   final SteamFarmStore? farmStore;
   int _lastRemoteBanRefreshMs = -1;
+  bool _remoteBanPersisted = false;
+  String _persistedRemoteBanUrl = '';
+  String _persistedRemoteBanEtag = '';
   DateTime? _lastRemoteBanCheckedUtc;
   bool _refreshingRemoteBans = false;
   bool _remoteBanLoaded = false;
@@ -250,8 +256,9 @@ class CoreNet implements ServerNet {
         b.loadRemoteText(cached);
         _lastRemoteBanText = cached;
         _remoteBanLoaded = true;
-        if (_lastRemoteBanUrl.isNotEmpty && _lastRemoteBanEtag.isNotEmpty) {
-          staticFeed.seedBanListCache(_lastRemoteBanUrl, etag: _lastRemoteBanEtag, text: cached);
+        _remoteBanPersisted = true;
+        if (_persistedRemoteBanUrl.isNotEmpty && _persistedRemoteBanEtag.isNotEmpty) {
+          staticFeed.seedBanListCache(_persistedRemoteBanUrl, etag: _persistedRemoteBanEtag, text: cached);
         }
       }
     }
@@ -307,7 +314,13 @@ class CoreNet implements ServerNet {
         _emptyRemoteStreak = 0;
         _lastRemoteBanCheckedUtc = checkedUtc;
         _lastRemoteBanEtag = etag;
-        remoteBanStore?.saveMeta(RemoteBanMeta(url: feed, etag: etag, checkedAtUtc: checkedUtc));
+        final store = remoteBanStore;
+        if (store != null && (_remoteBanPersisted || store.save(text))) {
+          _remoteBanPersisted = true;
+          _persistedRemoteBanUrl = feed;
+          _persistedRemoteBanEtag = etag;
+          store.saveMeta(RemoteBanMeta(url: feed, etag: etag, checkedAtUtc: checkedUtc));
+        }
         return false;
       }
       final parsed = b.parseRemoteText(text);
@@ -324,11 +337,18 @@ class CoreNet implements ServerNet {
       _emptyRemoteStreak = 0;
       _lastRemoteBanCheckedUtc = checkedUtc;
       _lastRemoteBanEtag = etag;
-      remoteBanStore?.saveMeta(RemoteBanMeta(url: feed, etag: etag, checkedAtUtc: checkedUtc));
       final after = b.applyParsedRemote(parsed);
       _lastRemoteBanText = text;
       _remoteBanLoaded = true;
-      remoteBanStore?.save(text);
+      final store = remoteBanStore;
+      if (store != null && store.save(text)) {
+        _remoteBanPersisted = true;
+        _persistedRemoteBanUrl = feed;
+        _persistedRemoteBanEtag = etag;
+        store.saveMeta(RemoteBanMeta(url: feed, etag: etag, checkedAtUtc: checkedUtc));
+      } else {
+        _remoteBanPersisted = false;
+      }
       return after != before || after > 0;
     } on Object {
       return false;

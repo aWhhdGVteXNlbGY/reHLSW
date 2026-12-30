@@ -87,7 +87,7 @@ final _Node _root = () {
 /// The first byte is the padding bit count (0xFF = not coded, over 7 refused); bits from the lowest up; at most 8192 out.
 Uint8List? zanDecode(Uint8List d) {
   if (d.length < 2) return null;
-  if (d[0] == 0xFF) return Uint8List.sublistView(d, 1);
+  if (d[0] == 0xFF) return d.length - 1 > zanMaxOut ? null : Uint8List.sublistView(d, 1);
   if (d[0] > 7) return null;
   final bits = (d.length - 1) * 8 - d[0];
   final o = BytesBuilder(copy: false);

@@ -65,6 +65,8 @@ _DecodeJob? _activeJob;
 
 Isolate? _workerIsolate;
 ReceivePort? _workerReplyPort;
+ReceivePort? _workerExitPort;
+ReceivePort? _workerErrorPort;
 SendPort? _workerSendPort;
 Future<SendPort?>? _workerSpawnFuture;
 
@@ -334,12 +336,21 @@ Future<SendPort?> _ensureWorker() {
 Future<SendPort?> _spawnWorker() async {
   final gen = _cacheGen;
   final replyPort = ReceivePort();
+  final exitPort = ReceivePort();
+  final errorPort = ReceivePort();
   final handshake = Completer<SendPort?>();
   Isolate? iso;
   try {
-    iso = await Isolate.spawn<SendPort>(_previewWorkerMain, replyPort.sendPort);
+    iso = await Isolate.spawn<SendPort>(
+      _previewWorkerMain,
+      replyPort.sendPort,
+      onExit: exitPort.sendPort,
+      onError: errorPort.sendPort,
+    );
   } on Object {
     replyPort.close();
+    exitPort.close();
+    errorPort.close();
     _workerSpawnFuture = null;
     return null;
   }
@@ -347,12 +358,33 @@ Future<SendPort?> _spawnWorker() async {
   if (gen != _cacheGen) {
     iso.kill(priority: Isolate.immediate);
     replyPort.close();
+    exitPort.close();
+    errorPort.close();
     _workerSpawnFuture = null;
     return null;
   }
 
   _workerIsolate = iso;
   _workerReplyPort = replyPort;
+  _workerExitPort = exitPort;
+  _workerErrorPort = errorPort;
+
+  void onWorkerGone() {
+    if (!handshake.isCompleted) handshake.complete(null);
+    if (!identical(_workerReplyPort, replyPort)) return;
+    _disposeWorker();
+    final lost = _activeJob;
+    if (lost != null) {
+      _activeJob = null;
+      _completeWaiters(lost.reqKey, null);
+    }
+    if (_queue.isNotEmpty) {
+      unawaited(_pumpWorker());
+    }
+  }
+
+  exitPort.listen((_) => onWorkerGone(), onDone: onWorkerGone);
+  errorPort.listen((_) => onWorkerGone());
 
   replyPort.listen(
     (Object? msg) {
@@ -365,15 +397,8 @@ Future<SendPort?> _spawnWorker() async {
       }
       _onWorkerReply(msg);
     },
-    onDone: () {
-      if (!handshake.isCompleted) handshake.complete(null);
-      if (identical(_workerReplyPort, replyPort)) {
-        _resetWorkerRefs();
-      }
-    },
-    onError: (Object _) {
-      if (!handshake.isCompleted) handshake.complete(null);
-    },
+    onDone: onWorkerGone,
+    onError: (Object _) => onWorkerGone(),
   );
 
   final sendPort = await handshake.future;
@@ -634,6 +659,8 @@ void _recordMiss(String reqKey) {
 void _resetWorkerRefs() {
   _workerIsolate = null;
   _workerReplyPort = null;
+  _workerExitPort = null;
+  _workerErrorPort = null;
   _workerSendPort = null;
   _workerSpawnFuture = null;
 }
@@ -641,8 +668,12 @@ void _resetWorkerRefs() {
 void _disposeWorker() {
   final iso = _workerIsolate;
   final port = _workerReplyPort;
+  final exitPort = _workerExitPort;
+  final errorPort = _workerErrorPort;
   _resetWorkerRefs();
   port?.close();
+  exitPort?.close();
+  errorPort?.close();
   iso?.kill(priority: Isolate.immediate);
 }
 
@@ -804,19 +835,19 @@ void _previewWorkerMain(SendPort replyPort) {
     if (msg is! (String, int, String, String, String, List<String>, String?, String, List<String>)) return;
     final (op, reqId, gameKey, map, sky, candidateDirs, rootOverride, userDataDir, skipCandidates) = msg;
     if (op != 'decode') return;
-
-    // 1. Check generic local user mapshots folder (<userDataDir>/mapshots/<gameKey>/<candidate>.{png,jpg,jpeg}).
-    final userHit = _tryLoadUserMapshot(userDataDir, gameKey, map, sky, skipCandidates: skipCandidates);
-    if (userHit.payload != null) {
-      sendHit(
-        reqId,
-        gameKey,
-        true,
-        userHit.payload!,
-        userHit.dirPath.isEmpty ? const <String>[] : <String>[userHit.dirPath],
-      );
-      return;
-    }
+    try {
+      // 1. Check generic local user mapshots folder (<userDataDir>/mapshots/<gameKey>/<candidate>.{png,jpg,jpeg}).
+      final userHit = _tryLoadUserMapshot(userDataDir, gameKey, map, sky, skipCandidates: skipCandidates);
+      if (userHit.payload != null) {
+        sendHit(
+          reqId,
+          gameKey,
+          true,
+          userHit.payload!,
+          userHit.dirPath.isEmpty ? const <String>[] : <String>[userHit.dirPath],
+        );
+        return;
+      }
 
     final spec = mapPreviewSpecs[gameKey];
     if (spec == null) {
@@ -881,12 +912,21 @@ void _previewWorkerMain(SendPort replyPort) {
       }
     }
 
-    final payload = state.provider!.decode(map);
+    final _WorkerPayload? payload;
+    try {
+      payload = state.provider!.decode(map);
+    } on Object {
+      sendMiss(reqId, gameKey, state.hasAssets || userHit.hasDir, reason: 'decode_error', dirs: state.resolvedRoots);
+      return;
+    }
     if (payload == null) {
       sendMiss(reqId, gameKey, state.hasAssets || userHit.hasDir, reason: 'map_not_in_index', dirs: state.resolvedRoots);
       return;
     }
     sendHit(reqId, gameKey, state.hasAssets || userHit.hasDir, payload, state.resolvedRoots);
+    } on Object {
+      sendMiss(reqId, gameKey, false, reason: 'worker_error');
+    }
   });
 }
 

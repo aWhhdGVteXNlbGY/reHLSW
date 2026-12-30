@@ -661,6 +661,27 @@ bool isCsModFolder(String folder) {
   return f == 'cstrike' || _csFolderRx.hasMatch(f);
 }
 
+final RegExp _safeGoldSrcFolderRx = RegExp(r'^[A-Za-z0-9_.\- ]{1,40}$');
+
+/// True when [folder] is a safe single GoldSrc mod directory segment (no traversal, separators, colons, or control chars).
+bool isSafeGoldSrcModFolder(String folder) =>
+    folder.isNotEmpty &&
+    folder != '.' &&
+    folder != '..' &&
+    !folder.contains('..') &&
+    folder.trim() == folder &&
+    _safeGoldSrcFolderRx.hasMatch(folder);
+
+bool _isSingleFolderSegment(String mod) =>
+    mod.isNotEmpty &&
+    mod != '.' &&
+    mod != '..' &&
+    !mod.contains('..') &&
+    !mod.contains('/') &&
+    !mod.contains(r'\') &&
+    !mod.contains(':') &&
+    !mod.contains('\x00');
+
 /// Resolves the actual local GoldSrc mod folder name under `<exeDir>` for entry [e] joining a server with
 /// [serverFolder].
 ///
@@ -673,7 +694,8 @@ String resolveLocalGoldSrcMod(
   String serverFolder = '',
   bool Function(String dirPath)? dirExists,
 }) {
-  final sf = serverFolder.trim().toLowerCase();
+  final rawSf = serverFolder.trim().toLowerCase();
+  final sf = isSafeGoldSrcModFolder(rawSf) ? rawSf : '';
   final rawEntryMod = modOfLaunch(e.launchOptions).trim().toLowerCase();
   final entryMod = (rawEntryMod == 'valve' && sf.isNotEmpty && sf != 'valve') ? '' : rawEntryMod;
   final betaDir = csBetaGameDirForEntry(e);
@@ -692,7 +714,7 @@ String resolveLocalGoldSrcMod(
 
   final exeDir = exeNorm.isNotEmpty ? pdir(exeNorm) : e.workDir.trim();
   if (dirExists != null && exeDir.isNotEmpty) {
-    bool exists(String mod) => mod.isNotEmpty && dirExists(pjoin(exeDir, mod));
+    bool exists(String mod) => _isSingleFolderSegment(mod) && dirExists(pjoin(exeDir, mod));
 
     // 1. Explicit `-game <entryMod>` from e.launchOptions when present on disk.
     if (entryMod.isNotEmpty && exists(entryMod)) return entryMod;

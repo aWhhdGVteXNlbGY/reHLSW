@@ -1019,6 +1019,25 @@ class BanList {
       }
     }
     if (b == null && rem == null) return false;
+    final reason = b?.reason ?? rem!.reason;
+    final d = now();
+    final day = '${d.year.toString().padLeft(4, '0')}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
+    if (store != null) {
+      final allow = allowText;
+      final saved = saveText(false, '$allow${allow.isNotEmpty && !allow.endsWith('\n') ? '\n' : ''}$key unbanned $day (${_flat(reason)})\n');
+      if (saved < 0) {
+        // Restore removed auto ban if allow-list write failed so state stays consistent.
+        if (b != null) {
+          final bucket = _autoByGame[b.game] ??= <String, Ban>{};
+          bucket[key] = b;
+          _autoCount++;
+          _mirrorDelta(b.game, b, 1);
+        }
+        return false;
+      }
+    } else {
+      _allow[key] = 'unbanned $day (${_flat(reason)})';
+    }
     if (rem != null && rem.port == port) {
       final bucket = _remoteByGame[rem.game];
       if (bucket != null && bucket.remove(key) != null) {
@@ -1026,11 +1045,6 @@ class BanList {
         if (bucket.isEmpty) _remoteByGame.remove(rem.game);
       }
     }
-    final reason = b?.reason ?? rem!.reason;
-    final allow = allowText;
-    final d = now();
-    final day = '${d.year.toString().padLeft(4, '0')}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
-    saveText(false, '$allow${allow.isNotEmpty && !allow.endsWith('\n') ? '\n' : ''}$key unbanned $day (${_flat(reason)})\n');
     if (b != null) save();
     changed?.call(false, ip, port, 'unbanned on the admin page');
     return true;

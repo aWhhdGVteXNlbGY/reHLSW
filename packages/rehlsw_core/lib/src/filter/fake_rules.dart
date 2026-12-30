@@ -980,10 +980,11 @@ List<String?> judgeFakes(
     }
   }
   // Layer 1 and Layer 2: same-IP occupied clone-flood on multi-port flood IPs (ipCount >= 6, group >= 3),
-  // plus hiding any spoofed infoOnly twin on that IP when a truthful server shares (host, map, max).
+  // plus hiding any spoofed infoOnly twin on that IP when a proven Layer-1 truthful clone group shares (host, map, max).
   if (farm && anyCloneCandidate) {
     final cloneGroups = <String, List<int>>{};
     final truthfulMapMax = <String>{};
+    final provenCloneMapMax = <String>{};
     final infoOnlyCandidates = <int>[];
     for (var i = 0; i < nItems; i++) {
       if (res[i] != null) continue;
@@ -1020,6 +1021,7 @@ List<String?> judgeFakes(
           res[i] = reason;
         }
       } else {
+        if (!allInfoOnly) provenCloneMapMax.add('$h\u0000$mp\u0000${first.max}');
         final keep = _pickCanonical(idxs, items);
         final reason = 'clone flood: ${idxs.length} identical servers on one address';
         for (final i in idxs) {
@@ -1067,12 +1069,12 @@ List<String?> judgeFakes(
       }
       applyCloneGroup(other);
     }
-    if (truthfulMapMax.isNotEmpty) {
+    if (provenCloneMapMax.isNotEmpty) {
       for (final i in infoOnlyCandidates) {
         if (res[i] != null) continue;
         final it = items[i];
         final mp = _normMap(it.map);
-        if (truthfulMapMax.contains('${hosts[i]}\u0000$mp\u0000${it.max}')) {
+        if (provenCloneMapMax.contains('${hosts[i]}\u0000$mp\u0000${it.max}')) {
           res[i] = 'clone flood: duplicate info-only port on one address';
         }
       }

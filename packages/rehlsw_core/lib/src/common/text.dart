@@ -204,38 +204,61 @@ LinkedHashMap<String, V> ciMap<V>() => LinkedHashMap<String, V>(
     equals: (a, b) => a.toLowerCase() == b.toLowerCase(),
     hashCode: (k) => k.toLowerCase().hashCode);
 
+/// Default cap on key/value pairs parsed from a single untrusted server info/rules packet.
+const int maxKeyValPairs = 1024;
+
 /// Splits "\k\v\k\v..." into pairs, skipping empty keys from stray "\\" delimiters while keeping empty values.
-List<(String, String)> keyValPairs(String s, [String sep = r'\']) {
-  final parts = s.split(sep);
+List<(String, String)> keyValPairs(String s, [String sep = r'\', int maxPairs = maxKeyValPairs]) {
   final out = <(String, String)>[];
-  var i = 1;
-  while (i < parts.length) {
-    final k = parts[i];
-    if (k.isEmpty) {
-      i++;
+  if (sep.isEmpty || maxPairs <= 0) return out;
+  var pos = s.indexOf(sep);
+  if (pos < 0) return out;
+  pos += sep.length;
+  while (pos <= s.length && out.length < maxPairs) {
+    final kEnd = s.indexOf(sep, pos);
+    if (kEnd < 0) break;
+    if (kEnd == pos) {
+      pos = kEnd + sep.length;
       continue;
     }
-    if (i + 1 >= parts.length) break;
-    out.add((k, parts[i + 1]));
-    i += 2;
+    final k = s.substring(pos, kEnd);
+    final vStart = kEnd + sep.length;
+    final vEnd = s.indexOf(sep, vStart);
+    if (vEnd < 0) {
+      out.add((k, s.substring(vStart)));
+      break;
+    }
+    out.add((k, s.substring(vStart, vEnd)));
+    pos = vEnd + sep.length;
   }
   return out;
 }
 
 /// "\k\v\k\v..." to a map (case blind keys, a later key wins), the first part before the first separator is skipped.
-Map<String, String> keyVals(String s, [String sep = r'\']) {
-  final parts = s.split(sep);
+Map<String, String> keyVals(String s, [String sep = r'\', int maxPairs = maxKeyValPairs]) {
   final d = ciMap<String>();
-  var i = 1;
-  while (i < parts.length) {
-    final k = parts[i];
-    if (k.isEmpty) {
-      i++;
+  if (sep.isEmpty || maxPairs <= 0) return d;
+  var pos = s.indexOf(sep);
+  if (pos < 0) return d;
+  pos += sep.length;
+  var seen = 0;
+  while (pos <= s.length && seen < maxPairs) {
+    final kEnd = s.indexOf(sep, pos);
+    if (kEnd < 0) break;
+    if (kEnd == pos) {
+      pos = kEnd + sep.length;
       continue;
     }
-    if (i + 1 >= parts.length) break;
-    d[k] = parts[i + 1];
-    i += 2;
+    final k = s.substring(pos, kEnd);
+    final vStart = kEnd + sep.length;
+    final vEnd = s.indexOf(sep, vStart);
+    if (vEnd < 0) {
+      d[k] = s.substring(vStart);
+      break;
+    }
+    d[k] = s.substring(vStart, vEnd);
+    seen++;
+    pos = vEnd + sep.length;
   }
   return d;
 }

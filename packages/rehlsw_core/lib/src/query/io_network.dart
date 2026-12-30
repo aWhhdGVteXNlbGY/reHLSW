@@ -270,8 +270,9 @@ class IoNetwork implements Network, PinnedHttp, UdpHealthMetrics {
   /// A socket that may send to broadcast addresses (LAN search, 09 N49).
   Future<BulkUdp?> broadcastUdp() async {
     if (_closed) return null;
+    RawDatagramSocket? s;
     try {
-      final s = await _bind();
+      s = await _bind();
       if (_closed) {
         s.close();
         return null;
@@ -280,7 +281,8 @@ class IoNetwork implements Network, PinnedHttp, UdpHealthMetrics {
       final link = _IoBulk(s, clock, this, broadcast: true);
       _activeBulk.add(link);
       return link;
-    } on SocketException {
+    } on Object {
+      s?.close();
       return null;
     }
   }
@@ -759,9 +761,10 @@ class _IoBulk implements BulkUdp, TimedBulkUdp, ClosableBulkUdp, BulkUdpRebinds 
 
   Future<void> _rebind(String reason) async {
     if (_closed || _net._closed) return;
-    final old = _s, sub = _sub;
+    final old = _s, prevTx = _tx, sub = _sub;
+    RawDatagramSocket? s;
     try {
-      final s = await _net._bind();
+      s = await _net._bind();
       // the flag of the old socket is not read: a broken socket throws on it
       if (broadcast) s.broadcastEnabled = true;
       IoNetwork._setRcvBuf(s, IoNetwork._bulkRcvBufBytes);
@@ -773,7 +776,17 @@ class _IoBulk implements BulkUdp, TimedBulkUdp, ClosableBulkUdp, BulkUdpRebinds 
       rebinds++;
       _net.rebinds++;
       _reboundPending = true;
-    } on SocketException catch (e) {
+    } on Object catch (e) {
+      if (identical(_s, s)) {
+        _s = old;
+        _tx = prevTx;
+        _sub = sub;
+      }
+      try {
+        s?.close();
+      } on Object {
+        // ignore close failure on broken socket
+      }
       _fruitless++;
       // keep the old socket: sends fail one by one
       if (DebugLog.enabled) {

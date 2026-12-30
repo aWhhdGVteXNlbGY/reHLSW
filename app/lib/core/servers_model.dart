@@ -2543,7 +2543,14 @@ abstract class _ServersModelBase extends ChangeNotifier {
       return;
     }
     final slices = _splitCacheLists(b);
-    if (slices == null || slices.isEmpty) {
+    if (slices == null) {
+      _unreadable.add('servers.cache.json');
+      if (DebugLog.enabled) {
+        DebugLog.log('cache', 'load games=0 rows=0 ms=${(_mono() - startMono).inMilliseconds}');
+      }
+      return;
+    }
+    if (slices.isEmpty) {
       if (DebugLog.enabled) {
         DebugLog.log('cache', 'load games=0 rows=0 ms=${(_mono() - startMono).inMilliseconds}');
       }

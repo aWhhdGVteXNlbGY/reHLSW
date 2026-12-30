@@ -162,7 +162,7 @@ Map<String, String> tplFlatten(QueryTemplateDef t, Uint8List? r0) {
   if (t.format == 'json') {
     final doc = boundedJson(utf8.decode(r, allowMalformed: true), maxChars: tplMaxAnswer, maxDepth: 64);
     void walk(Object? e, String p, int depth) {
-      if (depth > 4 || res.length > tplMaxKeys) return;
+      if (depth > 4 || res.length >= tplMaxKeys) return;
       if (e is Map) {
         for (final kv in e.entries) {
           walk(kv.value, p.isEmpty ? '${kv.key}' : '$p.${kv.key}', depth + 1);

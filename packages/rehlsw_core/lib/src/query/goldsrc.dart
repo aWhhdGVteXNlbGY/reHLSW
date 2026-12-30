@@ -345,9 +345,11 @@ ServerRecord? parseDetails(GameDef d, Uint8List r, Endpoint from, int pingMs) {
 }
 
 const int _maxSplitPacketsPerId = 255;
+const int _maxSplitBytes = 262144;
+const int _maxCompressedUnpacks = 8;
 
-/// Joins split answers FE FF FF FF (rules 27, 27a); incomplete ones and compressed ones that fail their size or CRC are
-/// dropped.
+/// Joins split answers FE FF FF FF (rules 27, 27a); incomplete ones, over-limit ones, and compressed ones that fail
+/// their size or CRC are dropped.
 List<Uint8List> reassemble(List<Uint8List> l) {
   final res = <Uint8List>[];
   final byId = <int, List<Uint8List>>{};
@@ -368,15 +370,23 @@ List<Uint8List> reassemble(List<Uint8List> l) {
     }
     (byId[id] ??= []).add(b);
   }
+  var compressedTried = 0;
   byId.forEach((id, ps) {
-    final j = id < 0 ? _joinCompressed(ps) : _join(ps);
-    if (j != null) res.add(j);
+    if (id < 0) {
+      if (compressedTried >= _maxCompressedUnpacks || !_compressedReady(ps)) return;
+      compressedTried++;
+      final j = _joinCompressed(ps);
+      if (j != null) res.add(j);
+    } else {
+      final j = _join(ps);
+      if (j != null) res.add(j);
+    }
   });
   return res;
 }
 
-/// [reassemble] one packet at a time: a packet joins only its own split answer again (a hostile server's 32 compressed
-/// answers cost 32 unpacks a collect, not one per answer at every packet).
+/// [reassemble] one packet at a time: a packet joins only its own split answer again, and compressed unpack attempts
+/// are capped per joiner (at most [_maxCompressedUnpacks]) so multi-ID hostile streams stay bounded.
 class _Joiner {
   _Joiner([Iterable<Uint8List> pk = const []]) {
     for (final b in pk) {
@@ -389,6 +399,7 @@ class _Joiner {
   final Map<int, Set<int>> _seenCompressed = {};
   final Map<int, Uint8List?> _joined = {};
   final Set<int> _doneIds = {};
+  int _compressedTried = 0;
 
   int? _put(Uint8List b) {
     if (b.length < 10 || b[0] != 0xFE || b[1] != 0xFF || b[2] != 0xFF || b[3] != 0xFF) {
@@ -412,12 +423,19 @@ class _Joiner {
   void _tryJoin(int id, List<Uint8List> ps) {
     if (_doneIds.contains(id)) return;
     if (id < 0) {
+      if (_compressedTried >= _maxCompressedUnpacks) {
+        _doneIds.add(id);
+        return;
+      }
       if (!_compressedReady(ps)) return;
       _doneIds.add(id);
+      _compressedTried++;
       _joined[id] = _joinCompressed(ps);
     } else {
-      final j = _join(ps);
-      if (j != null) {
+      final (j, overCap) = _joinChecked(ps);
+      if (overCap) {
+        _doneIds.add(id);
+      } else if (j != null) {
         _doneIds.add(id);
         _joined[id] = j;
       }
@@ -451,9 +469,12 @@ bool _compressedReady(List<Uint8List> ps) {
   return seen.length >= total;
 }
 
-Uint8List? _join(List<Uint8List> ps) {
+Uint8List? _join(List<Uint8List> ps) => _joinChecked(ps).$1;
+
+(Uint8List?, bool) _joinChecked(List<Uint8List> ps) {
   final d = <int, Uint8List>{};
   var total = 0;
+  var totalBytes = 0;
   // rule 27a: an old Source engine (CS:S v34) sends the Source form without the size field
   final noSize = ps.any((b) => b[9] == 0 && b[8] >= 2 && _at(b, 10, ff4));
   for (final b in ps) {
@@ -469,11 +490,14 @@ Uint8List? _join(List<Uint8List> ps) {
       continue;
     }
     if (d.containsKey(numb)) continue;
+    final fragLen = b.length - off;
+    totalBytes += fragLen;
+    if (totalBytes > _maxSplitBytes) return (null, true);
     d[numb] = Uint8List.sublistView(b, off);
   }
-  if (total == 0 || d.length != total) return null;
+  if (total == 0 || d.length != total) return (null, false);
   final keys = d.keys.toList()..sort();
-  return concatBytes([for (final k in keys) d[k]!]);
+  return (concatBytes([for (final k in keys) d[k]!]), false);
 }
 
 /// Bzip2 unpacks of compressed split answers so far (a check bounds the work one hostile answer costs).
@@ -488,16 +512,19 @@ Uint8List? _joinCompressed(List<Uint8List> ps) {
   if (off < 0) return null;
   final total = first[8];
   final d = <int, Uint8List>{};
+  var inBytes = 0;
   for (final b in ps) {
     // Packet 0 carries size and CRC before its payload (guard against a truncated duplicate packet 0 causing a range error)
     final from = b[9] == 0 ? off + 8 : off;
     if (b[8] != total || b[9] >= total || b.length <= from || d.containsKey(b[9])) continue;
+    inBytes += b.length - from;
+    if (inBytes > _maxSplitBytes) return null;
     d[b[9]] = Uint8List.sublistView(b, from);
   }
   if (total == 0 || d.length != total) return null;
   final rd = ByteReader(first, off);
   final size = rd.i32le(), crc = rd.i32le() & 0xFFFFFFFF;
-  if (size < 5 || size > 262144) return null;
+  if (size < 5 || size > _maxSplitBytes) return null;
   final keys = d.keys.toList()..sort();
   splitUnpacks++;
   try {
@@ -660,10 +687,11 @@ int effectivePollIntervalMs(
   if (allowedQps == null || allowedQps <= 0) {
     return floorMs;
   }
-  final requiredMs = ((packets * 1000.0) / allowedQps).ceil();
   final cap = floorMs > maxIntervalMs ? floorMs : maxIntervalMs;
-  if (requiredMs <= floorMs) return floorMs;
-  return requiredMs > cap ? cap : requiredMs;
+  final rawMs = (packets * 1000.0) / allowedQps;
+  if (!rawMs.isFinite || rawMs >= cap) return cap;
+  final requiredMs = rawMs.ceil();
+  return requiredMs <= floorMs ? floorMs : requiredMs;
 }
 
 class GoldsrcFamily extends QueryFamily {
@@ -1671,7 +1699,7 @@ Future<Uint8List?> a2sPlayerPacket(
         : concatBytes([ff4, [0x55, 0xFF, 0xFF, 0xFF, 0xFF]]);
     for (var i = 0; i < playerCountTries; i++) {
       await udp.send(send);
-      var b = await udp.receive(playerCountWaitMs);
+      final b = await udp.receive(playerCountWaitMs);
       if (b == null) {
         if (usedCached) {
           usedCached = false;
@@ -1692,7 +1720,7 @@ Future<Uint8List?> a2sPlayerPacket(
         final joined = reassemble(frags);
         final p = _firstWhere(joined, (x) => x.length > 5 && _ff(x) && x[4] == 0x44);
         if (p != null) return p;
-        if (b.length >= 18) b = b.sublist(12);
+        continue;
       }
       if (!_ff(b)) return null;
       if (b[4] == 0x41 && b.length >= 9) {
@@ -1765,6 +1793,15 @@ Future<RehldsWonInfo?> a2sRehldsWonInfo(
       if (reply != null && _ff(reply) && reply.length >= 9 && reply[4] == 0x41) {
         final tok = challengeCache?.onPacket(host, port, reply, env.clock.nowMs()) ?? reply.sublist(5, 9);
         ru = await readRulesPacket(concatBytes([ff4, [0x56], tok]));
+      } else if (reply != null && reply.length >= 10 && reply[0] == 0xFE && reply[1] == 0xFF && reply[2] == 0xFF && reply[3] == 0xFF) {
+        final pkts = <Uint8List>[reply];
+        while (pkts.length < 16) {
+          final more = await udp.receive(200);
+          if (more == null) break;
+          pkts.add(more);
+        }
+        final joined = reassemble(pkts);
+        ru = _firstWhere(joined, (b) => _ff(b) && b.length > 7 && b[4] == 0x45);
       } else if (reply != null && _ff(reply) && reply.length > 7 && reply[4] == 0x45) {
         ru = reply;
       }

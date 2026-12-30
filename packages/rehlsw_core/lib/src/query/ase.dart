@@ -90,7 +90,7 @@ ServerRecord? parseAse(GameDef d, Uint8List r, Endpoint from, int pingMs) {
     map: TextSafe.clean(f['map'], 64),
     pingMs: pingMs,
     host: from.host,
-    port: gp > 0 ? gp : from.port - 123,
+    port: gp > 0 && gp <= 65535 ? gp : (from.port > 123 ? from.port - 123 : from.port),
     password: pw == '1' || pw == 'true' || pw == 'True',
     mode: sanitizeMode(d, TextSafe.clean(f['gametype'], 128)),
     queryPort: from.port,

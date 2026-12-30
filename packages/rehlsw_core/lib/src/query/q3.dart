@@ -268,18 +268,19 @@ bool _isQ3BotPlayer(GameDef d, {required String name, required int score, requir
   required int pingMs,
   required String host,
 }) {
+  final maxClients = clients < 0 ? 0 : clients;
   final hpRaw = sOf(kv, 'g_humanplayers').trim();
   if (hpRaw.isNotEmpty) {
     final hp = tryInt(hpRaw);
-    if (hp != null && hp >= 0 && hp <= clients) {
-      return (bots: clients - hp, botsByServer: true);
+    if (hp != null && hp >= 0 && hp <= maxClients) {
+      return (bots: maxClients - hp, botsByServer: true);
     }
   }
   final obRaw = sOf(kv, 'omnibot_playing').trim();
   if (obRaw.isNotEmpty) {
     final ob = tryInt(obRaw);
     if (ob != null && ob > 0) {
-      return (bots: ob.clamp(0, clients), botsByServer: true);
+      return (bots: ob.clamp(0, maxClients), botsByServer: true);
     }
   }
   if (isStatus &&

@@ -252,7 +252,7 @@ class Gamespy1Family extends QueryFamily {
     final kv = keyVals(t)..updateAll((_, v) => gs1Field(v));
     if (!kv.containsKey('hostname')) return null;
     var port = iOf(kv, 'hostport');
-    if (port == 0) {
+    if (port < 1 || port > 65535) {
       port = switch (d.key) {
         'avp2' || 'halo' || 'haloce' => from.port,
         'kingpin' => from.port + 10,

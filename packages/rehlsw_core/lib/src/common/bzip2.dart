@@ -26,6 +26,7 @@ class _Bits {
 
 /// The bytes of a bzip2 stream; at most [maxOut] bytes out, at most [maxBlocks] blocks, and at most [maxSteps] decode steps.
 Uint8List bunzip2(List<int> data, {int maxOut = 262144, int maxBlocks = 8, int? maxSteps}) {
+  if (maxOut < 0 || maxBlocks <= 0) throw const PacketError('bzip2 limit');
   if (data.length < 14 || data[0] != 0x42 || data[1] != 0x5A || data[2] != 0x68) throw const PacketError('bzip2 magic');
   final level = data[3] - 0x30;
   if (level < 1 || level > 9) throw const PacketError('bzip2 level');
@@ -45,7 +46,8 @@ Uint8List bunzip2(List<int> data, {int maxOut = 262144, int maxBlocks = 8, int? 
     if (m1 == 0x177245 && m2 == 0x385090) break;
     if (m1 != 0x314159 || m2 != 0x265359) throw const PacketError('bzip2 block magic');
     if (block >= maxBlocks) throw const PacketError('bzip2 blocks');
-    r.bits(32); // block CRC: the caller checks the whole answer
+    r.bits(16);
+    r.bits(16); // block CRC: the caller checks the whole answer
     if (r.bit() != 0) throw const PacketError('bzip2 randomised');
     final orig = r.bits(24);
     // symbols in use
