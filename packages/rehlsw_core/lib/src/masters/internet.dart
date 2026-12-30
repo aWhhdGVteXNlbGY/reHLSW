@@ -121,7 +121,8 @@ Future<InternetResult> internetList(QueryEnv env, GameDef d,
     SourcesSink? sources,
     Set<String> off = const {},
     bool Function(String host)? probeHost,
-    bool Function()? cancelled}) {
+    bool Function()? cancelled,
+    DateTime Function()? wallNow}) {
   return InternetLists(
     env,
     cache: cache,
@@ -132,6 +133,7 @@ Future<InternetResult> internetList(QueryEnv env, GameDef d,
     feedGames: feedGames,
     allowJson333Fallback: allowJson333Fallback,
     json333FallbackCooldownMs: json333FallbackCooldownMs,
+    wallNow: wallNow,
   )
       .list(d,
           status: status,
@@ -1510,6 +1512,7 @@ class InternetLists {
           steam: steam,
           feedUrl: useFeed ? normFeed : '',
           feed: feed,
+          wallNow: wallNow,
           mirrors: env.mirrors,
           onFakes: (name, n) {
             notedFakes += n;

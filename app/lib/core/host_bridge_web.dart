@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/widgets.dart';
 import 'package:rehlsw_core/rehlsw_core.dart';
 import 'package:rehlsw_platform/pure.dart' as plat;
@@ -62,11 +64,18 @@ abstract class GamesFlows {
 
   static bool isMissingExeError(String err) => false;
   Object? checkMissingExecutable(LibraryEntry e);
-  Future<LibraryEntry?> install(BuildContext context, String gameKey, {LibraryEntry? existing, String client = '', void Function(LibraryEntry entry)? onLaunch});
+  Future<LibraryEntry?> install(
+    BuildContext context,
+    String gameKey, {
+    LibraryEntry? existing,
+    String client = '',
+    FutureOr<void> Function(LibraryEntry entry)? onLaunch,
+  });
   Future<void> showMissingExe(BuildContext context, LibraryEntry e, {Object? info});
+  Future<void> showLaunchError(BuildContext context, LibraryEntry e, String err);
   Future<bool> ensureLinuxRunner(BuildContext context);
   Future<bool> beforeLaunch(BuildContext context, LibraryEntry e);
-  Future<String?> newGame(BuildContext context, String dataDir, {QueryEnv? env});
+  Future<String?> newGame(BuildContext context, String dataDir, {VoidCallback? onFind, QueryEnv? env});
 }
 
 abstract class AddGameFlow {
