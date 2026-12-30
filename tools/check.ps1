@@ -1,7 +1,7 @@
-# Pre-merge verification: analyze and run every test suite (goldens inside), one PASS/FAIL table.
+# Pre-merge verification: analyze, language check, web compile, and test suites in one PASS/FAIL table.
 # Usage: tools/check.ps1 [-Quick] [-Crawl]   (no network, no Docker; logs and json reports in dist/check)
-# -Quick: ASCII and the app tests without the UX crawler (tag ux-crawl, app/test/ux, about 20 minutes more).
-# -Quick -Crawl: with the crawler. The full check always runs it.
+# -Quick: full pre-push gate (ASCII, lang_check, analyze, web compile, core/platform/app tests) without ux-crawl (tag ux-crawl, about 20 minutes more).
+# -Quick -Crawl: with the crawler. The full check runs everything plus the web release build.
 param(
     [switch]$Quick,
     [switch]$Crawl
@@ -127,29 +127,62 @@ function Invoke-Suite([string]$Name, [string]$Dir, [string]$Exe, [string[]]$CmdA
     $script:reports += $json
 }
 
+function Find-ChromeExecutable {
+    if ($env:CHROME_EXECUTABLE -and (Test-Path -LiteralPath $env:CHROME_EXECUTABLE -PathType Leaf)) {
+        return $env:CHROME_EXECUTABLE
+    }
+    $candidates = @(
+        'C:\Program Files\Google\Chrome\Application\chrome.exe',
+        'C:\Program Files (x86)\Google\Chrome\Application\chrome.exe',
+        (Join-Path $env:LOCALAPPDATA 'Google\Chrome\Application\chrome.exe')
+    )
+    foreach ($c in $candidates) {
+        if ($c -and (Test-Path -LiteralPath $c -PathType Leaf)) { return $c }
+    }
+    $cmd = Get-Command chrome -ErrorAction SilentlyContinue
+    if ($cmd) { return $cmd.Source }
+    return $null
+}
+
 $goldenPass = 0; $goldenFail = 0; $goldenSkip = 0
 $reports = @()
 
 Test-ChangedAscii
 
-if (-not $Quick) {
-    $code = Invoke-Logged (Join-Path $root 'app') 'flutter' @('analyze', '--no-fatal-infos') (Join-Path $out 'analyze-app.log')
-    $issues = (Select-String -Path (Join-Path $out 'analyze-app.log') -Pattern '^\s*(error|warning) ' | Measure-Object).Count
-    Add-Row 'analyze app' ($code -eq 0 -and $issues -eq 0) "$issues errors or warnings"
-}
+$langCode = Invoke-Logged $root 'python' @('-I', 'tools/qa/lang_check.py', '.') (Join-Path $out 'lang-check.log')
+Add-Row 'lang check' ($langCode -eq 0) "exit $langCode"
+
+$code = Invoke-Logged (Join-Path $root 'app') 'flutter' @('analyze', '--no-fatal-infos') (Join-Path $out 'analyze-app.log')
+$issues = (Select-String -Path (Join-Path $out 'analyze-app.log') -Pattern '^\s*(error|warning) ' | Measure-Object).Count
+Add-Row 'analyze app' ($code -eq 0 -and $issues -eq 0) "$issues errors or warnings"
 
 $packages = Get-ChildItem -Directory (Join-Path $root 'packages') -Filter 'rehlsw_*' | Sort-Object Name
-if (-not $Quick) {
-    foreach ($pkg in $packages) {
-        $name = $pkg.Name -replace '^rehlsw_', ''
-        $code = Invoke-Logged $pkg.FullName 'dart' @('analyze') (Join-Path $out "analyze-$name.log")
-        Add-Row "analyze $name" ($code -eq 0) "exit $code"
-    }
-    foreach ($pkg in $packages) {
-        $name = $pkg.Name -replace '^rehlsw_', ''
-        Invoke-Suite $name $pkg.FullName 'dart' @('test', '-r', 'failures-only')
-    }
+foreach ($pkg in $packages) {
+    $name = $pkg.Name -replace '^rehlsw_', ''
+    $code = Invoke-Logged $pkg.FullName 'dart' @('analyze') (Join-Path $out "analyze-$name.log")
+    Add-Row "analyze $name" ($code -eq 0) "exit $code"
 }
+
+$webBuildArgs = if ($Quick) {
+    @('build', 'web', '--no-pub', '--no-wasm-dry-run', '-O0', '--target', 'lib/main_web.dart')
+} else {
+    @('build', 'web', '--no-web-resources-cdn', '--release', '--no-pub', '--target', 'lib/main_web.dart')
+}
+$webCode = Invoke-Logged (Join-Path $root 'app') 'flutter' $webBuildArgs (Join-Path $out 'web-compile.log')
+Add-Row $(if ($Quick) { 'web compile (-O0)' } else { 'web release build' }) ($webCode -eq 0) "exit $webCode"
+
+$chromeExe = Find-ChromeExecutable
+if ($chromeExe) {
+    Invoke-Suite 'web-chrome' (Join-Path $root 'app') 'flutter' @('test', '--no-pub', '--platform', 'chrome', '-r', 'failures-only', 'test/web_browser_test.dart')
+} else {
+    Add-Row 'tests web-chrome' $true 'skipped (Chrome not installed)'
+}
+
+foreach ($pkg in $packages) {
+    $name = $pkg.Name -replace '^rehlsw_', ''
+    Invoke-Suite $name $pkg.FullName 'dart' @('test', '-r', 'failures-only')
+}
+
 $appArgs = @('test', '-j', '2', '-r', 'failures-only')
 if ($Quick -and -not $Crawl) { $appArgs += @('--exclude-tags', 'ux-crawl') }
 Invoke-Suite 'app' (Join-Path $root 'app') 'flutter' $appArgs
