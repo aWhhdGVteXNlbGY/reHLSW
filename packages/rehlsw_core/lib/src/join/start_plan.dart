@@ -327,12 +327,31 @@ LaunchSpec steamAppLaunchSpec(String steamExe, int app, List<String> args) {
   return LaunchSpec(steamExe, ['-applaunch', '$app', ...args], dir);
 }
 
-/// The Steam app of an entry (J10c): its own, the id typed in the options, the app of the mod folder of a Steam hl.exe,
-/// else (when Steam was chosen or required by anti-cheat) the game's; 0 = none known.
+/// The Steam app of an entry (J10c): for a Steam hl.exe/hl_linux, resolves strictly within [goldSrcEngineApps]
+/// using the effective local mod folder (else 70, never routing hl.exe mods to standalone apps like 225840);
+/// otherwise its own app id, the id typed in the options, or (when Steam was chosen or required by anti-cheat)
+/// the game's; 0 = none known.
 int steamAppOf(JoinEntry e, GameDef? def, {String folder = '', bool chosen = false}) {
+  if (isSteamGoldSrcExe(e.exe)) {
+    final rawEntryMod = modOfLaunch(e.launchOptions).trim().toLowerCase();
+    final serverMod = folder.trim().toLowerCase();
+    final entryMod = (rawEntryMod == 'valve' && serverMod.isNotEmpty && serverMod != 'valve') ? '' : rawEntryMod;
+    final effectiveMod = (entryMod.isNotEmpty &&
+            (serverMod.isEmpty || entryMod == serverMod || isRenamedGoldSrcModFolder(entryMod, serverMod)))
+        ? entryMod
+        : (serverMod.isNotEmpty ? serverMod : entryMod);
+    final modApp = goldSrcApps[effectiveMod];
+    if (modApp != null && goldSrcEngineApps.contains(modApp)) return modApp;
+    if (effectiveMod.isEmpty) {
+      if (goldSrcEngineApps.contains(e.steamAppId)) return e.steamAppId;
+      final typed = typedSteamApp(e.launcherId);
+      if (goldSrcEngineApps.contains(typed)) return typed;
+      if (def != null && goldSrcEngineApps.contains(def.steamApp)) return def.steamApp;
+    }
+    return 70;
+  }
   if (e.steamAppId > 0) return e.steamAppId;
   if (typedSteamApp(e.launcherId) > 0) return typedSteamApp(e.launcherId);
-  if (isSteamGoldSrcExe(e.exe)) return goldSrcApps[folder.toLowerCase()] ?? (def != null && def.steamApp > 0 ? def.steamApp : 70);
   if (requiresSteamAntiCheat(e, def)) return def!.steamApp;
   return chosen && def != null ? def.steamApp : 0;
 }
@@ -415,7 +434,11 @@ StartPlan planStart(
       ? (!hasExe || e.startSteam || antiCheatSteam)
       : joinsBySteam(e, launcherDirect: launcherDirect, def: def);
   if (steam) {
-    final app = steamAppOf(e, def, folder: join?.folder ?? modOfLaunch(e.launchOptions), chosen: chosen);
+    final joinMod = join == null ? '' : modOfArgs(join.args);
+    final folderHint = join == null
+        ? modOfLaunch(e.launchOptions)
+        : (joinMod.isNotEmpty ? joinMod : (join.folder.isNotEmpty ? join.folder : modOfLaunch(e.launchOptions)));
+    final app = steamAppOf(e, def, folder: folderHint, chosen: chosen);
     if (app > 0) {
       final steamArgs = join == null
           ? splitOptions(e.launchOptions)

@@ -564,7 +564,7 @@ List<String> withoutGameArg(List<String> args) {
 /// Trailing version, edition, or duplicate suffix stripped when comparing renamed GoldSrc mod folders
 /// (e.g. `dod_beta13b`, `dod_beta13b_2`, `svencoop_48`, `svencoop40b`, `esf123`, `si_097bsp2`, `action_dc`).
 final RegExp _goldSrcModVersionTailRx = RegExp(
-  r'(?:[._-]?(?:(?:beta|alpha|rc|v)?\d+(?:[._]\d+)*(?:[a-z]+\d*)*)|[._-](?:dc|gold|sp\d+|openbeta|beta|alpha|rc))$',
+  r'(?:[._-]?(?:(?:beta|alpha|rc|v)?\d+(?:[._]\d+)*(?:[a-z][a-z0-9]*)?)|[._-](?:dc|gold|sp\d+|openbeta|beta|alpha|rc))$',
 );
 
 final RegExp _csShortModRx = RegExp(r'^(?:cstrk|cs)[._-]?(?:beta)?\d+[a-z0-9._-]*$');
@@ -697,6 +697,7 @@ bool isXash3dEntry(JoinEntry e) {
 
 /// True when library entry [e] is a Half-Life or Counter-Strike (GoldSrc) client version.
 bool isHalfLifeClientEntry(JoinEntry e) {
+  if (e.gameKey == 'svencoop') return false;
   if (halfLifeClientKeys.contains(e.gameKey)) return true;
   final t = e.title.toLowerCase();
   if (t.contains('half-life') || t.contains('half life') || t.contains('counter-strike') || t.contains('counter strike')) {

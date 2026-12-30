@@ -863,11 +863,11 @@ void main() {
       }
     });
 
-    test('Arma 3 launcher mode prompts for password and copies game port while BF1942 launcher mode skips password', () async {
+    test('Arma 3 and BF1942 launcher modes skip password prompt and copy game port', () async {
       final arma = cat.byKey('arma3')!;
       final bf = cat.byKey('battlefield1942')!;
 
-      // Pre-set launcher mode on locked Arma 3 server: prompts for password (-password=), copies game port (not qport).
+      // Pre-set launcher mode on locked Arma 3 server: hands off -connect=/-port= without password prompt, copies game port (not qport).
       {
         final ui = _ScriptUi()..passwordReply = const PasswordReply('armaPw', false);
         final launcher = _CapLauncher();
@@ -888,8 +888,10 @@ void main() {
         );
         expect(out.kind, 'launcher');
         expect(ui.asks, isEmpty);
-        expect(ui.passwordPrompts, 1);
-        expect(launcher.opened.single, contains('-password%3DarmaPw'));
+        expect(ui.passwordPrompts, 0);
+        expect(launcher.opened.single, contains('-connect%3D198.51.100.50'));
+        expect(launcher.opened.single, contains('-port%3D2302'));
+        expect(launcher.opened.single, isNot(contains('-password')));
         expect(ui.clipboards, ['198.51.100.50:2302']);
       }
 

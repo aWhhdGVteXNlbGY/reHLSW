@@ -6,10 +6,11 @@ import 'dart:convert';
 
 import '../catalog/catalog.dart';
 import '../catalog/game_def.dart';
-import '../join/join_args.dart' show quoteArgs;
+import '../join/join_args.dart' show baseGoldSrcModFolder, quoteArgs;
 import '../join/join_templates.dart';
+import '../query/rehldswon.dart' show isCsModFolder;
 import 'goldsrc_client_check.dart';
-import 'library_entry.dart' show isXash3DExe;
+import 'library_entry.dart' show isXash3DExe, shownVersionOk;
 import 'library_fs.dart';
 import 'library_steam.dart';
 import 'library_versions.dart';
@@ -239,6 +240,103 @@ class GameFinder {
   static final RegExp _csVersionTokenRx = RegExp(r'(?:beta|\d+\.\d+)', caseSensitive: false);
   static final RegExp _placeholderVerOneRx = RegExp(r'^v?1$', caseSensitive: false);
   static final RegExp _majorMinorVerRx = RegExp(r'^v?(\d+\.\d+(?:\.\d+)?[a-z]?)$', caseSensitive: false);
+  static final RegExp _modVersionTailRx = RegExp(
+    r'^(?:(?:beta|alpha|rc)\s+)?v?\d+(?:\.\d+)*(?:[a-z][a-z0-9]*)?$',
+    caseSensitive: false,
+  );
+  static final RegExp _nonSequelVerRx = RegExp(r'\.|\b(?:beta|alpha|rc)\b', caseSensitive: false);
+  static final RegExp _leadingVNumericRx = RegExp(r'^v(\d)', caseSensitive: false);
+  static const List<String> _canonicalNonCsModNames = [
+    'Sven Co-op',
+    'Team Fortress Classic',
+    'Day of Defeat',
+    'Adrenaline Gamer',
+    'Action Half-Life',
+    'FireArms',
+    'Front Line Force',
+    'Natural Selection',
+    'Science and Industry',
+    'The Battle Grounds',
+    'The Specialists',
+    'Vampire Slayer',
+    'Earths Special Forces',
+  ];
+  static const Set<String> _stockValveSingleVersionMods = {
+    'czero',
+    'czeror',
+    'dmc',
+    'ricochet',
+    'gearbox',
+    'bshift',
+    'op4',
+  };
+
+  static String _normalizeCanonicalModName(String raw) {
+    final t = raw.trim();
+    if (t.toLowerCase() == 'action halflife') return 'Action Half-Life';
+    return t;
+  }
+
+  static String _normalizeModVersion(String raw) {
+    var v = raw.trim();
+    if (v.isEmpty || _placeholderVerOneRx.hasMatch(v)) return '';
+    if (_leadingVNumericRx.hasMatch(v)) v = v.substring(1);
+    return shownVersionOk(v) ?? '';
+  }
+
+  /// Splits a versioned non-CS GoldSrc canonical title (e.g. `Sven Co-op 4.0b`, `Day of Defeat Beta 3.1`,
+  /// `Team Fortress Classic 1.5`, `Action Halflife 1.0`) into `(baseTitle, modVersion)`.
+  /// Returns null when [raw] is not a canonical versioned non-CS mod title.
+  static (String, String)? splitCanonicalNonCsModTitle(String raw) {
+    var s = raw.trim();
+    if (s.isEmpty) return null;
+    if (s.toLowerCase().startsWith('action halflife')) {
+      s = 'Action Half-Life${s.substring('action halflife'.length)}';
+    }
+    final low = s.toLowerCase();
+    for (final base in _canonicalNonCsModNames) {
+      final bLow = base.toLowerCase();
+      if (low == bLow) return (base, '');
+      if (low.startsWith('$bLow ')) {
+        final rest = s.substring(base.length + 1).trim();
+        if (_modVersionTailRx.hasMatch(rest)) {
+          return (base, _normalizeModVersion(rest));
+        }
+      }
+    }
+    return null;
+  }
+
+  /// True when [folder] names a Counter-Strike or Condition Zero mod folder whose version belongs in its title.
+  static bool isCsTitleVersionedMod(String folder) {
+    final f = folder.trim().toLowerCase();
+    return f == 'cstrike' || f == 'cstrike_beta' || f == 'czero' || f == 'czeror' || isCsModFolder(f);
+  }
+
+  /// Splits a `liblist.gam` `(game, version)` pair for a non-CS mod into canonical `(baseTitle, modVersion)`.
+  static ({String title, String modVersion}) _splitLiblistNonCs(({String game, String version, String hlversion, String gamedll}) meta) {
+    var game = _normalizeCanonicalModName(meta.game);
+    if (game.isEmpty) return (title: '', modVersion: '');
+    final ver = _normalizeModVersion(meta.version);
+    final canon = splitCanonicalNonCsModTitle(game);
+    if (canon != null) {
+      final base = canon.$1;
+      final titleVer = canon.$2;
+      if (titleVer.isNotEmpty) {
+        final pickVer = (ver.isNotEmpty && ver.length > titleVer.length && ver.toLowerCase().startsWith(titleVer.toLowerCase()))
+            ? ver
+            : titleVer;
+        return (title: base, modVersion: pickVer);
+      }
+      return (title: base, modVersion: ver);
+    }
+    if (ver.isNotEmpty && _nonSequelVerRx.hasMatch(ver)) {
+      final vEsc = RegExp.escape(ver);
+      final stripped = game.replaceFirst(RegExp(r'[\s\-]+v?' + vEsc + r'$', caseSensitive: false), '').trim();
+      if (stripped.isNotEmpty) game = stripped;
+    }
+    return (title: game, modVersion: ver);
+  }
 
   static String _sanitizeLiblistValue(String raw, int maxLen) {
     final buf = StringBuffer();
@@ -371,31 +469,52 @@ class GameFinder {
     return '';
   }
 
-  String _resolveTfcTitle(String modDir, GameDef d, String version, int proto) {
+  String _resolveTfcVersion(String modDir, GameDef d, String version, int proto) {
     final meta = _readEffectiveLiblistMeta(pjoin(modDir, 'liblist.gam'));
     final ver = meta.version.trim();
     if (ver.isEmpty) return '';
     final mm = _majorMinorVerRx.firstMatch(ver);
     if (mm != null) {
-      return 'Team Fortress Classic ${mm.group(1)}';
+      return mm.group(1)!;
     }
     if (_placeholderVerOneRx.hasMatch(ver) &&
         d.key == 'halflife_won' &&
         (proto <= 40 || version.trim().startsWith('1.0.'))) {
-      return 'Team Fortress Classic 1.0';
+      return '1.0';
     }
     return '';
   }
 
-  /// The title of a mod entry: the shown name of the folder plus the engine.
-  /// Inspects `cstrike` binary/metadata on Xash3D and Steam before falling back to protocol 48,
-  /// reads real TFC versions from `liblist.gam`, and falls back to reading `liblist.gam` under [hlDir]
-  /// when neither `names:` nor mod tables match [folder].
-  String goldModTitle(String folder, GameDef d, String version, {String hlDir = '', String exe = ''}) {
-    if (hlDir.isNotEmpty && folder.toLowerCase() == 'cstrike') {
+  /// Reads the content version for a standalone game that keeps its version in a bundled `liblist.gam`
+  /// (e.g. standalone Sven Co-op `<dir>\svencoop\liblist.gam` -> `5.26`). Skips UNC and missing files.
+  String standaloneModVersion(String exe, GameDef? d) {
+    final t = exe.trim();
+    if (t.isEmpty || t.startsWith(r'\\') || t.startsWith('//')) return '';
+    final base = pname(t).toLowerCase();
+    final isSven = d?.key == 'svencoop' || base == 'svencoop.exe' || base == 'svencoop_linux';
+    if (!isSven) return '';
+    final gamPath = pjoin(pjoin(pdir(t), 'svencoop'), 'liblist.gam');
+    if (!fs.exists(gamPath)) return '';
+    final meta = _readEffectiveLiblistMeta(gamPath);
+    return _normalizeModVersion(meta.version);
+  }
+
+  /// Resolves the canonical library title (with engine tail) and structured [modVersion] for a GoldSrc mod folder.
+  /// Counter-Strike 1.0..1.6 and Counter-Strike Betas keep their version in the title with empty [modVersion].
+  /// All other GoldSrc mods keep their canonical base title and place their version in [modVersion].
+  ({String title, String modVersion}) goldModInfo(
+    String folder,
+    GameDef d,
+    String version, {
+    String hlDir = '',
+    String exe = '',
+  }) {
+    final folderLow = folder.toLowerCase();
+    final suffix = engineSuffix(d, version, exe: exe);
+    if (hlDir.isNotEmpty && folderLow == 'cstrike') {
       final resolved = _resolveCstrikeTitle(pjoin(hlDir, folder), d);
       if (resolved.isNotEmpty) {
-        return '$resolved ${engineSuffix(d, version, exe: exe)}';
+        return (title: '$resolved $suffix', modVersion: '');
       }
     }
     var proto = versions.protocolOf(version);
@@ -406,29 +525,122 @@ class GameFinder {
     var n = shown.toLowerCase().endsWith(tail.toLowerCase()) && shown.toLowerCase() != '$folder$tail'.toLowerCase()
         ? shown.substring(0, shown.length - tail.length)
         : templates.modName(folder);
-    if (hlDir.isNotEmpty) {
-      if (folder.toLowerCase() == 'tfc') {
-        final resolvedTfc = _resolveTfcTitle(pjoin(hlDir, folder), d, version, proto);
-        if (resolvedTfc.isNotEmpty) n = resolvedTfc;
-      } else if (n.toLowerCase() == folder.toLowerCase() && !templates.hasModName(folder)) {
-        final fromLiblist = readLiblistTitle(pjoin(pjoin(hlDir, folder), 'liblist.gam'));
-        if (fromLiblist.isNotEmpty) n = fromLiblist;
-      } else if (folder.toLowerCase() == 'cstrike' && n.toLowerCase() == 'counter-strike') {
+    n = _normalizeCanonicalModName(n);
+
+    if (isCsTitleVersionedMod(folderLow)) {
+      if (hlDir.isNotEmpty && folderLow == 'cstrike' && n.toLowerCase() == 'counter-strike') {
         final fromLiblist = readLiblistTitle(pjoin(pjoin(hlDir, folder), 'liblist.gam'));
         if (fromLiblist.isNotEmpty && _csVersionTokenRx.hasMatch(fromLiblist)) {
           n = fromLiblist;
         }
       }
+      return (title: '$n $suffix', modVersion: '');
     }
-    return '$n ${engineSuffix(d, version, exe: exe)}';
+
+    var modVer = '';
+    final splitFromRule = splitCanonicalNonCsModTitle(n);
+    if (splitFromRule != null) {
+      n = splitFromRule.$1;
+      modVer = splitFromRule.$2;
+    }
+
+    if (hlDir.isNotEmpty) {
+      final modDir = pjoin(hlDir, folder);
+      if (folderLow == 'tfc') {
+        final tfcVer = _resolveTfcVersion(modDir, d, version, proto);
+        if (tfcVer.isNotEmpty) modVer = tfcVer;
+      } else if (n.toLowerCase() == folderLow && !templates.hasModName(folder)) {
+        final meta = _readEffectiveLiblistMeta(pjoin(modDir, 'liblist.gam'));
+        final gameLow = meta.game.trim().toLowerCase();
+        if (gameLow == 'counterstrike' || gameLow.startsWith('counter-strike') || gameLow.startsWith('counter strike')) {
+          final csTitle = _formatLiblistTitle(meta);
+          if (csTitle.isNotEmpty) return (title: '$csTitle $suffix', modVersion: '');
+        } else {
+          final parsed = _splitLiblistNonCs(meta);
+          if (parsed.title.isNotEmpty) {
+            n = parsed.title;
+            modVer = parsed.modVersion;
+          } else {
+            final baseFolder = baseGoldSrcModFolder(folderLow);
+            if (baseFolder.isNotEmpty && baseFolder != folderLow && templates.hasModName(baseFolder)) {
+              n = _normalizeCanonicalModName(templates.modName(baseFolder));
+            }
+          }
+        }
+      } else if (modVer.isEmpty && !_stockValveSingleVersionMods.contains(folderLow)) {
+        final meta = _readEffectiveLiblistMeta(pjoin(modDir, 'liblist.gam'));
+        final lv = _normalizeModVersion(meta.version);
+        if (lv.isNotEmpty) {
+          modVer = lv;
+        } else if (meta.game.isNotEmpty) {
+          final parsed = _splitLiblistNonCs(meta);
+          if (parsed.modVersion.isNotEmpty && parsed.title.toLowerCase() == n.toLowerCase()) {
+            modVer = parsed.modVersion;
+          }
+        }
+      }
+    } else if (n.toLowerCase() == folderLow && !templates.hasModName(folder)) {
+      final baseFolder = baseGoldSrcModFolder(folderLow);
+      if (baseFolder.isNotEmpty && baseFolder != folderLow && templates.hasModName(baseFolder)) {
+        n = _normalizeCanonicalModName(templates.modName(baseFolder));
+      }
+    }
+    return (title: '$n $suffix', modVersion: modVer);
+  }
+
+  /// True when [existingBase] (without engine tail) matches a known historical auto-generated title for [folder]
+  /// whose unified canonical base name is [canonicalBase] and detected version is [modVersion].
+  /// Returns false when [existingBase] already equals [canonicalBase] so existing engine tails are preserved.
+  static bool isLegacyGeneratedGoldModTitle(
+    String existingBase,
+    String folder,
+    String canonicalBase, {
+    String modVersion = '',
+    String legacyDisplay = '',
+  }) {
+    final old = existingBase.trim();
+    final oldLow = old.toLowerCase();
+    final canonLow = canonicalBase.trim().toLowerCase();
+    final folderLow = folder.trim().toLowerCase();
+    if (oldLow.isEmpty || canonLow.isEmpty || oldLow == canonLow) return false;
+    if (oldLow == folderLow && canonLow != folderLow) return true;
+    if (folderLow == 'ricochet' && oldLow == 'ricochet 1') return true;
+    if (canonLow == 'sven co-op' && oldLow == 'sven co-op 4') return true;
+    if (canonLow == 'action half-life') {
+      if (oldLow == 'action halflife') return true;
+      if (modVersion.isNotEmpty && oldLow == 'action halflife ${modVersion.trim().toLowerCase()}') return true;
+    }
+    if (legacyDisplay.isNotEmpty && oldLow == legacyDisplay.trim().toLowerCase()) return true;
+    if (modVersion.isNotEmpty) {
+      final vLow = modVersion.trim().toLowerCase();
+      if (oldLow == '$canonLow $vLow' || oldLow == '$canonLow v$vLow') return true;
+    }
+    return false;
+  }
+
+  /// The title of a mod entry: the shown name of the folder plus the engine.
+  /// Inspects `cstrike` binary/metadata on Xash3D and Steam before falling back to protocol 48,
+  /// and unifies non-CS GoldSrc mods under their canonical base title.
+  String goldModTitle(String folder, GameDef d, String version, {String hlDir = '', String exe = ''}) =>
+      goldModInfo(folder, d, version, hlDir: hlDir, exe: exe).title;
+
+  /// The entries hl.exe brings: the base game and every mod folder, with structured [modVersion] (G18).
+  List<({String title, String launchOptions, String modVersion})> goldSrcEntrySpecs(String exe, GameDef d) {
+    final ver = versions.goldVersionOf(exe);
+    final dir = pdir(exe);
+    return [
+      (title: goldBaseTitle(d, ver), launchOptions: '', modVersion: ''),
+      for (final m in goldSrcModFolders(exe))
+        (() {
+          final info = goldModInfo(m, d, ver, hlDir: dir, exe: exe);
+          return (title: info.title, launchOptions: modOption('-game', m), modVersion: info.modVersion);
+        })(),
+    ];
   }
 
   /// The entries hl.exe brings: the base game and every mod folder, (title, launch options) (G18).
-  List<(String, String)> goldSrcEntries(String exe, GameDef d) {
-    final ver = versions.goldVersionOf(exe);
-    final dir = pdir(exe);
-    return [(goldBaseTitle(d, ver), ''), for (final m in goldSrcModFolders(exe)) (goldModTitle(m, d, ver, hlDir: dir, exe: exe), modOption('-game', m))];
-  }
+  List<(String, String)> goldSrcEntries(String exe, GameDef d) =>
+      [for (final e in goldSrcEntrySpecs(exe, d)) (e.title, e.launchOptions)];
 
   /// Quake engine mod specifications (G18): game key -> (base folder, archive extension, launch flag).
   static const Map<String, ({String base, String ext, String flag})> quakeEngines = {
@@ -473,9 +685,14 @@ class GameFinder {
   static const Map<String, Map<String, String>> quakeModNames = {
   'quakeworld': {'ktx': 'KTX', 'qw': 'QuakeWorld', 'fortress': 'Team Fortress', 'ctf': 'Threewave CTF', 'arena': 'Rocket Arena', 'clanarena': 'Clan Arena', 'kombat': 'Kombat Teams', 'frogbot': 'Frogbot', 'qwdm': 'QW Deathmatch', 'hipnotic': 'Scourge of Armagon', 'rogue': 'Dissolution of Eternity', 'dopa': 'Dimension of the Past', 'mg1': 'Dimension of the Machine', 'ad': 'Arcane Dimensions', 'coop': 'Coop', 'qrack': 'Qrack', 'ra': 'Rocket Arena', 'tf': 'Team Fortress', 'mvdsv': 'MVDSV'},
   'quake2': {'ctf': 'Quake II CTF', 'xatrix': 'The Reckoning', 'rogue': 'Ground Zero', 'action': 'Action Quake 2', 'lithium': 'Lithium II', 'opentdm': 'OpenTDM', 'q2dm': 'Q2 Deathmatch', 'rocketarena': 'Rocket Arena 2', 'arena': 'Rocket Arena 2', 'jailbreak': 'Jailbreak', 'l_fire': "Loki's Minions CTF", 'dday': 'Day of Defeat (Quake 2)', 'gloom': 'Gloom', 'weaponsfactory': 'Weapons Factory', '3zb2': '3rd-Zigock Bot II', 'eraser': 'Eraser Bot', 'zaero': 'Zaero', 'baseq2r': 'Quake II Rerelease'},
-  'quake3': {'missionpack': 'Team Arena', 'osp': 'OSP Tourney DM/CA/CTF', 'cpma': 'Challenge ProMode Arena', 'defrag': 'DeFRaG', 'arena': 'Rocket Arena 3', 'ra3': 'Rocket Arena 3', 'ufreeze': 'Ultra Freeze Tag', 'freeze': 'Freeze Tag', 'excessive': 'Excessive Plus', 'threewave': 'Threewave CTF', 'q3ut4': 'Urban Terror 4', 'q3ut3': 'Urban Terror 3', 'westernq3': 'Western Quake 3', 'q3f2': 'Q3 Fortress', 'truecombat': 'True Combat', 'tremulous': 'Tremulous', 'instaunlagged': 'InstaUnlagged', 'unfreeze': 'Unfreeze', 'bfp': 'Bid For Power', 'smokinguns': "Smokin' Guns", 'q3tc045': 'True Combat 0.45', 'wfa': 'Weapons Factory Arena', 'generations': 'Generations Arena', 'noghost': 'NoGhost', 'battle': 'Battle Mod', 'edawn': 'Edawn', 'thefreeze': 'The Freeze', 'q3plus': 'Q3Plus', 'promode': 'Promode', 'baseoa': 'OpenArena'},
+  'quake3': {'missionpack': 'Team Arena', 'osp': 'OSP Tourney DM/CA/CTF', 'cpma': 'Challenge ProMode Arena', 'defrag': 'DeFRaG', 'arena': 'Rocket Arena 3', 'ra3': 'Rocket Arena 3', 'ufreeze': 'Ultra Freeze Tag', 'freeze': 'Freeze Tag', 'excessive': 'Excessive Plus', 'threewave': 'Threewave CTF', 'q3ut4': 'Urban Terror 4', 'q3ut3': 'Urban Terror 3', 'westernq3': 'Western Quake 3', 'q3f2': 'Q3 Fortress', 'truecombat': 'True Combat', 'tremulous': 'Tremulous', 'instaunlagged': 'InstaUnlagged', 'unfreeze': 'Unfreeze', 'bfp': 'Bid For Power', 'smokinguns': "Smokin' Guns", 'q3tc045': 'True Combat', 'wfa': 'Weapons Factory Arena', 'generations': 'Generations Arena', 'noghost': 'NoGhost', 'battle': 'Battle Mod', 'edawn': 'Edawn', 'thefreeze': 'The Freeze', 'q3plus': 'Q3Plus', 'promode': 'Promode', 'baseoa': 'OpenArena'},
   'quake4': {'q4max': 'Q4Max', 'q4ctf': 'Quake 4 CTF', 'xbattle': 'X-Battle', 'arena': 'Rocket Arena (Quake 4)', 'q4ra': 'Rocket Arena (Quake 4)'},
 };
+
+  /// Structured mod versions for version-encoded Quake engine mod folders.
+  static const Map<String, Map<String, String>> quakeModVersions = {
+    'quake3': {'q3tc045': '0.45'},
+  };
 
   /// The old table's name of a Quake engine mod folder, else null (G18a).
   static String? quakeModName(String gameKey, String folder) => quakeModNames[gameKey]?[folder.toLowerCase()];
@@ -483,12 +700,29 @@ class GameFinder {
   /// Display title of a Quake mod folder: the old table, then the game's mod table, else the folder name (G18a).
   String quakeModTitle(String folder, GameDef d) => quakeModName(d.key, folder) ?? templates.modNameFor(d, folder);
 
-  /// The entries a Quake engine executable brings: the base game and every mod folder, (title, launch options) (G18).
-  List<(String, String)> quakeEntries(String exe, GameDef d) {
+  /// Structured `(title, modVersion)` for a Quake engine mod folder.
+  ({String title, String modVersion}) quakeModInfo(String folder, GameDef d) => (
+        title: quakeModTitle(folder, d),
+        modVersion: quakeModVersions[d.key]?[folder.toLowerCase()] ?? '',
+      );
+
+  /// The entries a Quake engine executable brings: the base game and every mod folder with optional [modVersion] (G18).
+  List<({String title, String launchOptions, String modVersion})> quakeEntrySpecs(String exe, GameDef d) {
     final eng = quakeEngines[d.key];
-    if (eng == null) return [(d.name, '')];
-    return [(d.name, ''), for (final m in quakeModFolders(exe, d)) (quakeModTitle(m, d), modOption(eng.flag, m))];
+    if (eng == null) return [(title: d.name, launchOptions: '', modVersion: '')];
+    return [
+      (title: d.name, launchOptions: '', modVersion: ''),
+      for (final m in quakeModFolders(exe, d))
+        (() {
+          final info = quakeModInfo(m, d);
+          return (title: info.title, launchOptions: modOption(eng.flag, m), modVersion: info.modVersion);
+        })(),
+    ];
   }
+
+  /// The entries a Quake engine executable brings: the base game and every mod folder, (title, launch options) (G18).
+  List<(String, String)> quakeEntries(String exe, GameDef d) =>
+      [for (final e in quakeEntrySpecs(exe, d)) (e.title, e.launchOptions)];
 
   /// A retail launcher (cstrike.exe) is titled by its folder plus " retail" (G10).
   String foundTitle(FoundGame f) {

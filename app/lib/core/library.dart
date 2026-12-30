@@ -600,7 +600,7 @@ class AppLibrary {
       if (!respectDismissed) {
         clearDismissedModsForExe(exeNorm);
       }
-      final rows = t.gold ? finder.goldSrcEntries(t.exe, t.def) : finder.quakeEntries(t.exe, t.def);
+      final rows = t.gold ? finder.goldSrcEntrySpecs(t.exe, t.def) : finder.quakeEntrySpecs(t.exe, t.def);
       if (rows.length <= 1) {
         continue;
       }
@@ -609,13 +609,14 @@ class AppLibrary {
       final present = existingMods.putIfAbsent(exeNorm, () => <String>{});
       for (var i = 1; i < rows.length; i++) {
         final r = rows[i];
-        final launchOptions = <String>[r.$2, rodirOpt, defOpts].where((x) => x.isNotEmpty).join(' ');
+        final launchOptions = <String>[r.launchOptions, rodirOpt, defOpts].where((x) => x.isNotEmpty).join(' ');
         final candidate = LibraryEntry(id: _id(t.def.key))
-          ..title = r.$1
+          ..title = r.title
           ..exePath = t.exe
           ..gameKey = t.def.key
           ..path = pdir(t.exe)
           ..launchOptions = launchOptions
+          ..modVersion = r.modVersion
           ..manual = t.rep.manual;
         final modLow = lib.modOf(candidate).toLowerCase();
         if (modLow.isEmpty || present.contains(modLow)) {
@@ -673,12 +674,63 @@ class AppLibrary {
     );
   }
 
-  /// Detects build versions (UT99, UT2004, Quake 3, TeamSpeak 3, plus PE FileVersion fallback) for entries missing one.
+  /// Refreshes [LibraryEntry.modVersion] for a single local entry when its executable exists on disk (skips UNC/missing).
+  /// Clears stale [LibraryEntry.modVersion] when `liblist.gam` is readable and carries no version.
+  bool _refreshModVersion(GameFinder finder, LibraryEntry e) {
+    final exe = e.exePath.trim();
+    if (exe.isEmpty || exe.startsWith(r'\\') || exe.startsWith('//') || !fs.exists(exe)) {
+      return false;
+    }
+    final d = catalog.byKey(e.gameKey);
+    final baseExe = pname(exe).toLowerCase();
+    if (d?.key == 'svencoop' || baseExe == 'svencoop.exe' || baseExe == 'svencoop_linux') {
+      final gamPath = pjoin(pjoin(pdir(exe), 'svencoop'), 'liblist.gam');
+      if (!fs.exists(gamPath)) return false;
+      final sv = finder.standaloneModVersion(exe, d);
+      if (e.modVersion != sv) {
+        e.modVersion = sv;
+        return true;
+      }
+      return false;
+    }
+    final mod = lib.modOf(e);
+    if (d != null && mod.isNotEmpty && GameFinder.isGoldSrcExe(exe, d) && !GameFinder.isCsTitleVersionedMod(mod)) {
+      var ver = versions.goldVersionOf(exe);
+      if (ver.isEmpty && d.key == 'halflife_won') {
+        ver = RegExp(r'\(WON\s+([0-9.]+)\)$').firstMatch(e.title)?.group(1) ?? '';
+      }
+      final info = finder.goldModInfo(mod, d, ver, hlDir: pdir(exe), exe: exe);
+      final gamPath = pjoin(pjoin(pdir(exe), mod), 'liblist.gam');
+      if ((info.modVersion.isNotEmpty || fs.exists(gamPath)) && e.modVersion != info.modVersion) {
+        e.modVersion = info.modVersion;
+        return true;
+      }
+      return false;
+    }
+    if (d != null && d.key == 'quake3' && mod.toLowerCase() == 'q3tc045') {
+      final qInfo = finder.quakeModInfo(mod, d);
+      if (qInfo.modVersion.isNotEmpty && e.modVersion != qInfo.modVersion) {
+        e.modVersion = qInfo.modVersion;
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /// Detects build versions (UT99, UT2004, Quake 3, TeamSpeak 3, plus PE FileVersion fallback) and refreshes
+  /// structured [LibraryEntry.modVersion] for local GoldSrc/Sven Co-op/Quake 3 mods missing one.
   int detectVersions({bool force = false}) {
     var changed = 0;
+    GameFinder? finder;
     for (final e in lib.entries) {
       if (e.exePath.isEmpty) {
         continue;
+      }
+      if (force || e.modVersion.isEmpty) {
+        finder ??= GameFinder(catalog, fs, registry: registry, versions: versions);
+        if (_refreshModVersion(finder, e)) {
+          changed++;
+        }
       }
       if (!force && e.buildVersion != null && e.buildVersion!.isNotEmpty) {
         continue;
@@ -1062,7 +1114,7 @@ class AppLibrary {
           }
         }
         final d = catalog.games.where((g) => g.steamApp == app.id).firstOrNull;
-        if (d == null || lib.entries.any((e) => e.steamAppId == app.id)) {
+        if (d == null) {
           continue;
         }
         if (lib.entries.any((e) => e.gameKey == d.key && e.exePath.isNotEmpty && inSteamApps(e.exePath))) {
@@ -1070,6 +1122,58 @@ class AppLibrary {
         }
         if (respectDismissed && lib.isDismissedSteam(app.id)) {
           noteSkipped();
+          continue;
+        }
+        final existingStub = lib.entries
+            .where((e) => e.steamAppId == app.id && e.exePath.isEmpty && (d.key != 'svencoop' || e.gameKey == 'svencoop'))
+            .firstOrNull;
+        final hasSteamEntry = lib.entries.any((e) {
+          if (e.steamAppId != app.id) return false;
+          if (d.key != 'svencoop') return true;
+          final exeName = pname(e.exePath.trim()).toLowerCase();
+          return e.gameKey == 'svencoop' && exeName != 'hl.exe' && exeName != 'hl_linux';
+        });
+        if (d.key == 'svencoop') {
+          final svenExe = steam.appExecutable(app, 'svencoop.exe') ?? steam.appExecutable(app, 'svencoop_linux');
+          if (svenExe != null) {
+            if (lib.hasProgram(svenExe)) {
+              continue;
+            }
+            if (respectDismissed && lib.isDismissedExe(svenExe)) {
+              noteSkipped();
+              continue;
+            }
+            lib.undismissExe(svenExe);
+            clearDismissedModsForExe(svenExe);
+            if (existingStub != null && !existingStub.manual) {
+              existingStub
+                ..exePath = svenExe
+                ..path = app.dir
+                ..modVersion = finder.standaloneModVersion(svenExe, d);
+              if (existingStub.launchOptions.trim().isEmpty) {
+                existingStub.launchOptions = _templates.defaultOptions(d);
+              }
+              noteAdded(d.key);
+              found.n++;
+              continue;
+            }
+            if (hasSteamEntry) continue;
+            lib.entries.add(
+              LibraryEntry(id: _id(d.key))
+                ..title = d.name
+                ..gameKey = d.key
+                ..exePath = svenExe
+                ..path = app.dir
+                ..steamAppId = app.id
+                ..modVersion = finder.standaloneModVersion(svenExe, d)
+                ..launchOptions = _templates.defaultOptions(d),
+            );
+            noteAdded(d.key);
+            found.n++;
+            continue;
+          }
+        }
+        if (hasSteamEntry) {
           continue;
         }
         if (d.steamExe != null && d.steamExe!.isNotEmpty) {
@@ -1128,6 +1232,10 @@ class AppLibrary {
             found.n++;
             continue;
           }
+        }
+        if (respectDismissed && lib.isDismissedUnderDir(app.dir)) {
+          noteSkipped();
+          continue;
         }
         lib.entries.add(
           LibraryEntry(id: _id(d.key))
@@ -1271,17 +1379,22 @@ class AppLibrary {
     final quake = !gold && GameFinder.isQuakeModExe(d);
     final client = sourcePortClientName(d.key, exe);
     final rows = gold
-        ? finder.goldSrcEntries(exe, d)
-        : (quake ? finder.quakeEntries(exe, d) : <(String, String)>[(title ?? d.name, '')]);
+        ? finder.goldSrcEntrySpecs(exe, d)
+        : (quake
+            ? finder.quakeEntrySpecs(exe, d)
+            : <({String title, String launchOptions, String modVersion})>[
+                (title: title ?? d.name, launchOptions: '', modVersion: finder.standaloneModVersion(exe, d)),
+              ]);
     return <LibraryEntry>[
       for (final (i, r) in rows.indexed)
         LibraryEntry(id: _id(d.key))
-          ..title = i == 0 && title != null && !((gold || quake) && title == d.name) ? title : r.$1
+          ..title = i == 0 && title != null && !((gold || quake) && title == d.name) ? title : r.title
           ..exePath = exe
           ..gameKey = d.key
           ..path = pdir(exe)
           ..clientName = client
-          ..launchOptions = <String>[r.$2, def].where((x) => x.isNotEmpty).join(' ')
+          ..launchOptions = <String>[r.launchOptions, def].where((x) => x.isNotEmpty).join(' ')
+          ..modVersion = r.modVersion
           ..manual = manual,
     ];
   }
@@ -1387,6 +1500,37 @@ class AppLibrary {
         changed = true;
       }
     }
+    // Remove clean unedited exe-less Steam stub duplicates (e.g. SteamAppId 225840 alongside svencoop.exe)
+    // directly from lib.entries so they are never recorded in dismissed.
+    final beforeStubs = lib.entries.length;
+    lib.entries.removeWhere(
+      (e) =>
+          lib.sameSteamInstall(e) &&
+          !e.manual &&
+          !lib.isRenamed(e.id) &&
+          e.launchOptions.trim().isEmpty &&
+          e.iconFile.isEmpty &&
+          !e.iconCustom &&
+          e.customVersion.isEmpty &&
+          e.goldVersion.isEmpty &&
+          e.showVersion == null &&
+          e.listed == null &&
+          e.listMods == null &&
+          e.useSteam == null &&
+          (e.launcher == null || e.launcher!.isEmpty) &&
+          (e.joinLauncher == null || e.joinLauncher!.isEmpty) &&
+          (e.launchIds == null || e.launchIds!.isEmpty) &&
+          (e.joinParams == null || e.joinParams!.isEmpty) &&
+          e.joinExtra.trim().isEmpty &&
+          e.connectArgs.trim().isEmpty &&
+          e.workingDirectory.trim().isEmpty &&
+          e.playerName.trim().isEmpty &&
+          e.configPath.trim().isEmpty,
+    );
+    if (lib.entries.length != beforeStubs) {
+      noteRepair('dupSteamStubs:${beforeStubs - lib.entries.length}');
+      changed = true;
+    }
     for (final e in lib.entries) {
       if (joinFirst && e.launcher == 'steam' && e.joinLauncher == '') {
         e.joinLauncher = null;
@@ -1424,10 +1568,61 @@ class AppLibrary {
         e.buildVersion = '';
         changed = true;
       }
+      // Safe idempotent modVersion & canonical title migration (runs BEFORE redundant-version cleanup so customVersion is preserved).
+      if (e.exePath.isNotEmpty && !e.exePath.startsWith(r'\\') && !e.exePath.startsWith('//') && fs.exists(e.exePath)) {
+        if (_refreshModVersion(finder, e)) {
+          noteRepair('modVersion');
+          changed = true;
+        }
+        final dMig = catalog.byKey(e.gameKey);
+        final modMig = lib.modOf(e);
+        if (dMig != null && modMig.isNotEmpty && GameFinder.isGoldSrcExe(e.exePath, dMig) && !GameFinder.isCsTitleVersionedMod(modMig)) {
+          if (!e.manual && !lib.isRenamed(e.id)) {
+            final existingTailMatch = versionTailRx.firstMatch(e.title);
+            if (existingTailMatch != null) {
+              var ver = versions.goldVersionOf(e.exePath);
+              if (ver.isEmpty && dMig.key == 'halflife_won') {
+                ver = RegExp(r'\(WON\s+([0-9.]+)\)$').firstMatch(e.title)?.group(1) ?? '';
+              }
+              final info = finder.goldModInfo(modMig, dMig, ver, hlDir: pdir(e.exePath), exe: e.exePath);
+              final oldBase = e.title.replaceFirst(versionTailRx, '').trim();
+              final newBase = info.title.replaceFirst(versionTailRx, '').trim();
+              final protoMig = versions.protocolOf(ver) > 0
+                  ? versions.protocolOf(ver)
+                  : (dMig.key == 'halflife_won' ? 46 : 48);
+              final legacyShown = finder.templates.modDisplay(modMig, proto: protoMig, version: ver);
+              final legacyTail = ' ($modMig)';
+              final legacyBase = legacyShown.toLowerCase().endsWith(legacyTail.toLowerCase())
+                  ? legacyShown.substring(0, legacyShown.length - legacyTail.length)
+                  : legacyShown;
+              if (oldBase.toLowerCase() != newBase.toLowerCase() &&
+                  GameFinder.isLegacyGeneratedGoldModTitle(
+                    oldBase,
+                    modMig,
+                    newBase,
+                    modVersion: info.modVersion,
+                    legacyDisplay: legacyBase,
+                  )) {
+                // Keep the entry's existing engine tail verbatim (preserving manual WON versions in title).
+                e.title = '$newBase${existingTailMatch.group(0)!}';
+                noteRepair('modTitle');
+                changed = true;
+              }
+            }
+          }
+        } else if (dMig != null && dMig.key == 'quake3' && modMig.toLowerCase() == 'q3tc045') {
+          if (!e.manual && !lib.isRenamed(e.id) && e.title == 'True Combat 0.45') {
+            e.title = finder.quakeModInfo(modMig, dMig).title;
+            noteRepair('modTitle');
+            changed = true;
+          }
+        }
+      }
       if (e.exePath.isNotEmpty) {
         final modFolder = lib.modOf(e);
         if (modFolder.isNotEmpty) {
           final shownName = lib.shownTitle(e);
+          final canCleanCustom = !e.manual && !lib.isRenamed(e.id);
           if (isXash3DEntry(e)) {
             if (e.clientName.isEmpty) {
               final baseClient = lib.baseOf(e)?.clientName.trim() ?? '';
@@ -1438,7 +1633,8 @@ class AppLibrary {
               e.showVersion = true;
               changed = true;
             }
-            if (e.customVersion.isNotEmpty &&
+            if (canCleanCustom &&
+                e.customVersion.isNotEmpty &&
                 (isRedundantTitleVersion(shownName, e.customVersion) ||
                     (e.clientRelease.isNotEmpty && e.customVersion.toLowerCase() == e.clientRelease.toLowerCase()))) {
               e.customVersion = '';
@@ -1452,7 +1648,7 @@ class AppLibrary {
               changed = true;
             }
           } else if (GameFinder.isGoldSrcExe(e.exePath, catalog.byKey(e.gameKey))) {
-            if (e.customVersion.isNotEmpty && isRedundantTitleVersion(shownName, e.customVersion)) {
+            if (canCleanCustom && e.customVersion.isNotEmpty && isRedundantTitleVersion(shownName, e.customVersion)) {
               e.customVersion = '';
               changed = true;
             }
@@ -1519,16 +1715,22 @@ class AppLibrary {
               (d.key == 'halflife_xash3d' || d.key == 'halflife_steam') &&
               localExe;
           final recheckRicochet = modLow == 'ricochet' && stripped.toLowerCase() == 'ricochet 1';
-          final recheckTfc = modLow == 'tfc' && stripped.toLowerCase() == 'team fortress classic' && localExe;
-          final unknownMod = stripped.toLowerCase() == modLow && !finder.templates.hasModName(mod);
-          if (unknownMod || recheckCstrike || recheckRicochet || recheckTfc) {
+          final unknownMod = localExe && stripped.toLowerCase() == modLow && !finder.templates.hasModName(mod);
+          if (recheckRicochet && !localExe) {
+            final existingTail = versionTailRx.firstMatch(e.title)?.group(0) ?? '';
+            final nextTitle = 'Ricochet$existingTail';
+            if (nextTitle != e.title) {
+              e.title = nextTitle;
+              changed = true;
+            }
+          } else if (localExe && (unknownMod || recheckCstrike || recheckRicochet)) {
             var ver = versions.goldVersionOf(e.exePath);
             if (ver.isEmpty && d.key == 'halflife_won') {
               ver = RegExp(r'\(WON\s+([0-9.]+)\)$').firstMatch(e.title)?.group(1) ?? '';
             }
             final t = finder.goldModTitle(mod, d, ver, hlDir: pdir(e.exePath), exe: e.exePath);
             final newStripped = t.replaceFirst(versionTailRx, '').trim();
-            final okUpdate = recheckRicochet || recheckTfc || newStripped.toLowerCase() != modLow;
+            final okUpdate = recheckRicochet || newStripped.toLowerCase() != modLow;
             if (okUpdate && t != e.title) {
               e.title = t;
               changed = true;

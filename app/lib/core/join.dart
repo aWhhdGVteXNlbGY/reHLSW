@@ -1045,23 +1045,17 @@ class JoinController {
         'autoRetry' => 'auto_retry',
         _ => out.kind,
       };
+      final startedEntry = chosenEntry ??
+          (out.entryId.isNotEmpty ? entries.where((e) => e.id == out.entryId).firstOrNull : null);
       String exePath = out.exe;
-      if (exePath.isEmpty && chosenEntry != null) {
-        exePath = chosenEntry.exe;
-      }
-      if (exePath.isEmpty && out.kind == 'started' && out.detail.isNotEmpty) {
-        for (final e in entries) {
-          if (e.title == out.detail && e.exe.isNotEmpty) {
-            exePath = e.exe;
-            break;
-          }
-        }
+      if (exePath.isEmpty && startedEntry != null) {
+        exePath = startedEntry.exe;
       }
       final exeBase = _exeBaseName(exePath);
       final mod = r.rec.folder.isNotEmpty
           ? r.rec.folder
-          : (chosenEntry != null ? modOfLaunch(chosenEntry.launchOptions) : '');
-      final appId = chosenEntry != null && chosenEntry.steamAppId > 0 ? chosenEntry.steamAppId : (d?.steamApp ?? 0);
+          : (startedEntry != null ? modOfLaunch(startedEntry.launchOptions) : '');
+      final appId = startedEntry != null && startedEntry.steamAppId > 0 ? startedEntry.steamAppId : (d?.steamApp ?? 0);
       final metaParts = <String>[
         if (exeBase.isNotEmpty) 'exe=${DebugLog.safeVal('exe', exeBase, maxLen: 48)}',
         if (mod.isNotEmpty) 'mod=${DebugLog.safeVal('mod', mod, maxLen: 32)}',
@@ -1094,9 +1088,9 @@ class JoinController {
       _watch(r, chosenEntry: chosenEntry);
     }
     if (out.kind == 'started') {
-      _follow(r, out.detail, startedExe: out.exe);
+      _follow(r, out.detail, startedExe: out.exe, entryId: out.entryId.isNotEmpty ? out.entryId : (chosenEntry?.id ?? ''));
     } else if (out.kind == 'steam' && out.exe.isNotEmpty && !_isSteamNonLaunch(out)) {
-      _follow(r, '', steamExe: out.exe);
+      _follow(r, '', steamExe: out.exe, entryId: out.entryId.isNotEmpty ? out.entryId : (chosenEntry?.id ?? ''));
     }
     if (out.kind == 'steam' && (out.detail == 'install' || out.detail.startsWith('steam://install'))) {
       final d = model.catalog.byName(r.rec.game);
@@ -1236,7 +1230,7 @@ class JoinController {
   }
 
   /// J12: the started game is followed (job object, else by its program names); the window shows it while it runs.
-  void _follow(ListRow r, String title, {String steamExe = '', String startedExe = ''}) {
+  void _follow(ListRow r, String title, {String steamExe = '', String startedExe = '', String entryId = ''}) {
     if (_disposed) {
       return;
     }
@@ -1252,9 +1246,13 @@ class JoinController {
         steamExe
       else if (startedExe.isNotEmpty)
         startedExe
-      else
+      else if (entryId.isNotEmpty) ...<String>[
         for (final e in entries)
-          if (e.title == title) e.exe,
+          if (e.id == entryId && e.exe.isNotEmpty) e.exe,
+      ] else ...<String>[
+        for (final e in entries)
+          if (e.title == title && e.exe.isNotEmpty) e.exe,
+      ],
       if (r.rec.game.toLowerCase() == "garry's mod") ...const <String>['gmod.exe', 'hl2.exe'],
     ]);
     bool running(String n) => system.runningNames().any((p) => matchesProcessName(p, n));
@@ -1556,7 +1554,7 @@ class JoinController {
         final lowNote = note.toLowerCase();
         final strippedNote = lowNote.replaceFirst(RegExp(r'^won\s+'), '');
         if (!lowBase.contains(lowNote) && (strippedNote.isEmpty || !lowBase.contains(strippedNote))) {
-          return '$base ($note)';
+          return note.contains('(') ? '$base $note' : '$base ($note)';
         }
       }
       return base;

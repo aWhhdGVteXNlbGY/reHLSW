@@ -323,5 +323,68 @@ void main() {
       final agRow = lib.listRows().firstWhere((r) => r.entry.id == wonAg.id);
       expect((agRow.title, agRow.note), ('Adrenaline Gamer 6.6', 'WON 1.1.1.0'));
     });
+
+    test('Option B modVersion tags format standalone Steam, HL Steam, WON, Xash3D, and Q3 mods and respect overrides/bounds', () {
+      final fs = MemLibFs();
+      final lib = Library(fs, 'C:/d');
+      final sven5 = _e('Sven Co-op', key: 'svencoop', exe: _steamSven, app: 225840, build: '5.0.1.8')..modVersion = '5.26';
+      final sven48 = _e('Sven Co-op (Steam)', key: 'halflife_steam', exe: 'C:/Steam/steamapps/common/Half-Life/hl.exe')
+        ..launchOptions = '-game svencoop'
+        ..modVersion = '4.8';
+      final sven40b = _e('Sven Co-op (Steam)', key: 'halflife_steam', exe: 'C:/Steam/steamapps/common/Half-Life/hl.exe')
+        ..launchOptions = '-game svencoop40b'
+        ..modVersion = '4.0b';
+      final svenWon = _e('Sven Co-op (WON 1.1.1.0)', key: 'halflife_won', exe: 'C:/Games/HL1110/hl.exe')
+        ..launchOptions = '-game svencoop'
+        ..modVersion = '3.0';
+      final xashAg = _e('Adrenaline Gamer (Xash3D)', key: 'halflife_xash3d', exe: 'C:/Games/Xash/xash3d.exe')
+        ..launchOptions = '-game ag'
+        ..clientName = 'Xash3D FWGS'
+        ..modVersion = '6.6';
+      final tcQ3 = _e('True Combat', key: 'quake3', exe: 'C:/Games/Q3/quake3.exe')
+        ..launchOptions = '+set fs_game q3tc045'
+        ..modVersion = '0.45';
+      final tcIoq3 = _e('True Combat', key: 'quake3', exe: 'C:/Games/ioq3/ioquake3.exe')
+        ..launchOptions = '+set fs_game q3tc045'
+        ..clientName = 'ioquake3'
+        ..modVersion = '0.45';
+      lib.entries.addAll([sven5, sven48, sven40b, svenWon, xashAg, tcQ3, tcIoq3]);
+
+      final rows = {for (final r in lib.listRows()) r.entry.id: (r.title, r.note)};
+      expect(rows[sven5.id], ('Sven Co-op', '5.26 (Steam)'));
+      expect(rows[sven48.id], ('Sven Co-op', '4.8 (HL Steam)'));
+      expect(rows[sven40b.id], ('Sven Co-op', '4.0b (HL Steam)'));
+      expect(rows[svenWon.id], ('Sven Co-op', '3.0 (WON 1.1.1.0)'));
+      expect(rows[xashAg.id], ('Adrenaline Gamer', '6.6 (Xash3D FWGS)'));
+      expect(rows[tcQ3.id], ('True Combat', '0.45'));
+      expect(rows[tcIoq3.id], ('True Combat', '0.45 (ioquake3)'));
+
+      // showVersion == false hides from list while Choose a version (versionOf) keeps Option B tag.
+      sven5.showVersion = false;
+      expect(lib.versionNote(sven5, lib.entries), '');
+      expect(lib.versionOf(sven5), '5.26 (Steam)');
+      sven5.showVersion = null;
+
+      // customVersion wins over modVersion.
+      sven48.customVersion = '4.8 LAN';
+      expect(lib.versionNote(sven48, lib.entries), '4.8 LAN');
+      expect(lib.versionOf(sven48), '4.8 LAN');
+
+      // ModVersion JSON serialization omits when empty and round-trips when set.
+      final plain = _e('Quake 3 Arena', key: 'quake3');
+      expect(plain.toJson().containsKey('ModVersion'), isFalse);
+      final back = LibraryEntry.fromJson(jsonDecode(jsonEncode(sven5.toJson())))!;
+      expect(back.modVersion, '5.26');
+
+      // Changing exePath in OptionsDraft or GameOptions.changeExe clears stale modVersion.
+      final draft = OptionsDraft(GameOptions(shippedCatalog(), fs, sven5), lib)
+        ..exe = 'D:/Other/Sven Co-op/svencoop.exe';
+      draft.apply();
+      expect(sven5.modVersion, '');
+
+      svenWon.modVersion = '3.0';
+      GameOptions(shippedCatalog(), fs, svenWon).changeExe('D:/Games/HL1110/hl.exe', lib.entries);
+      expect(svenWon.modVersion, '');
+    });
   });
 }

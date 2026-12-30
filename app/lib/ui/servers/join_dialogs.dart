@@ -972,8 +972,26 @@ class AppJoinUi implements JoinUi {
       selectedEntry.value = i >= 0 && i < items.length ? items[i] : null;
     }
 
+    String baseNote(JoinEntry e) => e.note.isNotEmpty
+        ? e.note
+        : (e.goldVersion.isNotEmpty ? e.goldVersion : (e.exe.isEmpty && e.steamAppId > 0 ? 'Steam' : ''));
+
     String rowNote(JoinEntry e) {
-      final base = e.note.isNotEmpty ? e.note : e.goldVersion;
+      var base = baseNote(e);
+      final mod = modOfLaunch(e.launchOptions).trim();
+      if (mod.isNotEmpty && !base.toLowerCase().contains(mod.toLowerCase())) {
+        final sameKey = '${e.title.toLowerCase()}\n${base.toLowerCase()}';
+        final collides = items.any(
+          (o) =>
+              o != null &&
+              o.id != e.id &&
+              '${o.title.toLowerCase()}\n${baseNote(o).toLowerCase()}' == sameKey &&
+              modOfLaunch(o.launchOptions).trim().toLowerCase() != mod.toLowerCase(),
+        );
+        if (collides) {
+          base = base.isEmpty ? mod : '$base ($mod)';
+        }
+      }
       if (!e.incompatible) {
         return base;
       }
@@ -983,8 +1001,8 @@ class AppJoinUi implements JoinUi {
 
     ({double gameW, double verW, double fileW}) colWidths(double totalW) {
       final w = math.max(180.0, totalW);
-      final verW = (w * 0.25).clamp(85.0, 240.0).floorToDouble();
-      final gameW = (w * 0.42).clamp(110.0, math.max(110.0, w - verW - 70.0)).floorToDouble();
+      final verW = (w * 0.28).clamp(100.0, 250.0).floorToDouble();
+      final gameW = (w * 0.39).clamp(110.0, math.max(110.0, w - verW - 70.0)).floorToDouble();
       final fileW = math.max(60.0, w - gameW - verW);
       return (gameW: gameW, verW: verW, fileW: fileW);
     }

@@ -237,7 +237,7 @@ abstract class JoinUi {
 
 /// The result of one join.
 class JoinOutcome {
-  const JoinOutcome(this.kind, [this.detail = '', this.exe = '']);
+  const JoinOutcome(this.kind, [this.detail = '', this.exe = '', this.entryId = '']);
 
   /// nothing, refused, ignored, cancel, autoRetry, started, steam, url, launcher, note, failed, missing.
   final String kind;
@@ -245,6 +245,9 @@ class JoinOutcome {
 
   /// The program file of the entry a join started, '' when none is known.
   final String exe;
+
+  /// The library entry id that a join started, '' when none is known.
+  final String entryId;
   @override
   String toString() => detail.isEmpty ? kind : '$kind: $detail';
 }
@@ -925,7 +928,7 @@ class JoinFlow {
     if (cands.length == 1) return go(cands[0]);
     final remembered = settings['join.pick.$game'];
     final rem = cands.where((e) => e.id == remembered).firstOrNull;
-    if (rem != null) return go(rem);
+    if (rem != null && _rememberedFitsFolder(rem, r.folder)) return go(rem);
     final pref = preferredEntry(
       catalog,
       cands,
@@ -943,6 +946,29 @@ class JoinFlow {
     final keep = rememberChoice(game, pick.$1, shown, pick.$2);
     if (keep != null) settings[keep.key] = keep.value;
     return go(pick.$1);
+  }
+
+  /// Validates that a remembered `join.pick.<game>` entry is compatible with the server's mod [folder],
+  /// so remembering a mod-specific entry (e.g. `-game svencoop40b`) cannot hijack a different mod or base server.
+  bool _rememberedFitsFolder(JoinEntry e, String folder) {
+    final sf = folder.trim().toLowerCase();
+    if (sf.isEmpty) return true;
+    final em = modOfLaunch(e.launchOptions).trim().toLowerCase();
+    final keyMod = switch (e.gameKey) {
+      'counterstrike16' => 'cstrike',
+      'cs_cz' => 'czero',
+      'dod_13' => 'dod',
+      'tfc' => 'tfc',
+      _ => '',
+    };
+    final exeStem = e.exe.replaceAll(r'\', '/').split('/').last.toLowerCase().replaceFirst(RegExp(r'\.exe$'), '');
+    final effMod = em.isNotEmpty ? em : (keyMod.isNotEmpty ? keyMod : (exeStem == 'cstrike' ? 'cstrike' : ''));
+    final isBaseEntry = effMod.isEmpty || baseModFolders.contains(effMod);
+    if (baseModFolders.contains(sf)) {
+      return isBaseEntry;
+    }
+    if (isBaseEntry) return true;
+    return effMod == sf || isGoldSrcModFamilyMatch(effMod, sf);
   }
 
   /// Incompatible library entries matching [d] and [r]'s mod folder (shown dimmed at the bottom of Choose a version
@@ -1116,7 +1142,7 @@ class JoinFlow {
           if (err == null && pw.isNotEmpty && steamDef?.passwordMode != 'none' && !plainPasswordRx.hasMatch(pw)) {
             notice?.call(warmPasswordNotSentText);
           }
-          return err == null ? JoinOutcome('steam', log.redact(warmUrl), e.exe) : JoinOutcome('failed', err);
+          return err == null ? JoinOutcome('steam', log.redact(warmUrl), e.exe, e.id) : JoinOutcome('failed', err);
         }
         if (ip == null) {
           const msg = 'Could not resolve server address for Steam connect.';
@@ -1197,14 +1223,14 @@ class JoinFlow {
           : 'Join (Steam)';
       log.log('$prefix: ${e.title} $shown -> ${err ?? 'started'}');
       if (err == null && plan.note.isNotEmpty) notice?.call(plan.note);
-      return err == null ? JoinOutcome('steam', log.redact(plan.spec != null ? plan.line : plan.url), e.exe) : JoinOutcome('failed', err);
+      return err == null ? JoinOutcome('steam', log.redact(plan.spec != null ? plan.line : plan.url), e.exe, e.id) : JoinOutcome('failed', err);
     }
     if (beforeStart != null && !await beforeStart!(e)) return const JoinOutcome('cancel');
     if (stale()) return const JoinOutcome('cancel');
     final err = await runPlan(launcher, plan, windows: windows);
     log.log('Join: ${e.title} ${e.launchOptions} ${masked(args, pw).join(' ')} -> ${err ?? 'started'}');
     return err == null
-        ? JoinOutcome('started', e.title, e.exe.isNotEmpty ? e.exe : (plan.spec?.file ?? ''))
+        ? JoinOutcome('started', e.title, e.exe.isNotEmpty ? e.exe : (plan.spec?.file ?? ''), e.id)
         : JoinOutcome('failed', err);
   }
 }

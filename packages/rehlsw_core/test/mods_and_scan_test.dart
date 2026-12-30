@@ -246,10 +246,10 @@ void main() {
     expect(finder.goldModTitle('ricochet', steam, '', hlDir: r'C:\Steam\Half-Life'), 'Ricochet (Steam)');
     expect(finder.goldModTitle('custommod', won, '1.1.1.0', hlDir: r'C:\Games\HL1110'), 'Custom Mod (WON 1.1.1.0)');
 
-    // TFC picks up 1.5 from liblist.gam, 1.0 for WON HL 1.0.x.x with version "1", and stays plain without a real version.
-    expect(finder.goldModTitle('tfc', won, '1.1.1.0', hlDir: r'C:\Games\HL1110'), 'Team Fortress Classic 1.5 (WON 1.1.1.0)');
-    expect(finder.goldModTitle('tfc', won, '1.0.1.6', hlDir: r'C:\Games\HL1016'), 'Team Fortress Classic 1.0 (WON 1.0.1.6)');
-    expect(finder.goldModTitle('tfc', steam, '', hlDir: r'C:\Steam\Half-Life'), 'Team Fortress Classic (Steam)');
-    expect(finder.goldModTitle('tfc', won, '1.1.1.0'), 'Team Fortress Classic (WON 1.1.1.0)');
+    // TFC picks up 1.5 from liblist.gam, 1.0 for WON HL 1.0.x.x with version "1", and keeps canonical title + modVersion.
+    expect(finder.goldModInfo('tfc', won, '1.1.1.0', hlDir: r'C:\Games\HL1110'), (title: 'Team Fortress Classic (WON 1.1.1.0)', modVersion: '1.5'));
+    expect(finder.goldModInfo('tfc', won, '1.0.1.6', hlDir: r'C:\Games\HL1016'), (title: 'Team Fortress Classic (WON 1.0.1.6)', modVersion: '1.0'));
+    expect(finder.goldModInfo('tfc', steam, '', hlDir: r'C:\Steam\Half-Life'), (title: 'Team Fortress Classic (Steam)', modVersion: ''));
+    expect(finder.goldModInfo('tfc', won, '1.1.1.0'), (title: 'Team Fortress Classic (WON 1.1.1.0)', modVersion: ''));
   });
 }

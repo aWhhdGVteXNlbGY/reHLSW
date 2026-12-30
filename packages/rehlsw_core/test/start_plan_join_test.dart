@@ -1537,5 +1537,231 @@ void main() {
       expect(launcher2.opened.single, 'steam://connect/198.51.100.55:27015');
       expect(notices, [warmPasswordNotSentText]);
     });
+
+    test('P0 Steam AppID routing, CS Beta DoD guard, Sven HL exclusion, and join.pick mod compatibility', () async {
+      final hlSteamDef = c.byKey('halflife_steam')!;
+      final svenDef = c.byKey('svencoop')!;
+      final dodDef = c.byKey('dod_13')!;
+
+      // 1. goldSrcApps excludes svencoop; steamAppOf routes HL1 Steam hl.exe mods strictly within goldSrcEngineApps else 70.
+      expect(goldSrcApps.containsKey('svencoop'), isFalse);
+      expect(ownBaseModBySteamApp[225840], 'svencoop');
+
+      const hlSven48 = JoinEntry(
+        id: 'hl-sven48',
+        title: 'Sven Co-op',
+        exe: r'C:\Steam\steamapps\common\Half-Life\hl.exe',
+        gameKey: 'halflife_steam',
+        launchOptions: '-game svencoop -console',
+        useSteam: true,
+        startSteam: true,
+      );
+      const hlSven40b = JoinEntry(
+        id: 'hl-sven40b',
+        title: 'Sven Co-op',
+        exe: r'C:\Steam\steamapps\common\Half-Life\hl.exe',
+        gameKey: 'halflife_steam',
+        launchOptions: '-game svencoop40b -console',
+        useSteam: true,
+        startSteam: true,
+      );
+      const hlDodBeta = JoinEntry(
+        id: 'hl-dod-beta',
+        title: 'Day of Defeat',
+        exe: r'C:\Steam\steamapps\common\Half-Life\hl.exe',
+        gameKey: 'halflife_steam',
+        launchOptions: '-game dod_beta13b -console',
+        useSteam: true,
+        startSteam: true,
+      );
+      const svenStandalone = JoinEntry(
+        id: 'sven-5',
+        title: 'Sven Co-op',
+        exe: r'C:\Steam\steamapps\common\Sven Co-op\svencoop.exe',
+        gameKey: 'svencoop',
+        steamAppId: 225840,
+        useSteam: true,
+        startSteam: true,
+      );
+
+      expect(steamAppOf(hlSven48, svenDef, folder: 'svencoop', chosen: true), 70);
+      expect(steamAppOf(hlSven40b, svenDef, folder: 'svencoop', chosen: true), 70);
+      expect(
+        steamAppOf(
+          const JoinEntry(
+            id: 'hl-legacy-225840',
+            title: 'Sven Co-op',
+            exe: r'C:\Steam\steamapps\common\Half-Life\hl.exe',
+            gameKey: 'halflife_steam',
+            steamAppId: 225840,
+            launchOptions: '-game svencoop',
+            useSteam: true,
+          ),
+          svenDef,
+          folder: 'svencoop',
+          chosen: true,
+        ),
+        70,
+        reason: 'hl.exe with legacy steamAppId 225840 must still route to HL app 70',
+      );
+      expect(steamAppOf(hlDodBeta, dodDef, folder: 'dod', chosen: true), 70);
+      expect(steamAppOf(svenStandalone, svenDef, folder: 'svencoop', chosen: true), 225840);
+
+      // Launching HL1 Steam Sven Co-op mod via Steam uses AppID 70 with -game svencoop preserved.
+      final launchSven48 = planStart(hlSven48, def: hlSteamDef, windows: true);
+      expect(launchSven48.kind, StartKind.steam);
+      expect(launchSven48.steamApp, 70);
+      expect(launchSven48.url, startsWith('steam://run/70//-game%20svencoop'));
+
+      // Joining a dod server with renamed local mod dod_beta13b via Steam keeps AppID 70 and -game dod_beta13b.
+      final joinDodBeta = planStart(
+        hlDodBeta,
+        def: dodDef,
+        join: const JoinTarget(['-game', 'dod', '+connect', '198.51.100.7:27015'], ipv4: '198.51.100.7', port: 27015, folder: 'dod'),
+        windows: true,
+      );
+      expect(joinDodBeta.steamApp, 70);
+      expect(joinDodBeta.url, contains('dod_beta13b'));
+
+      // 2. isHalfLifeClientEntry excludes explicit gameKey == 'svencoop' even if title mentions Half-Life.
+      expect(
+        isHalfLifeClientEntry(
+          const JoinEntry(
+            id: 'sven-renamed',
+            title: 'Half-Life Sven Co-op',
+            exe: r'C:\Steam\steamapps\common\Sven Co-op\svencoop.exe',
+            gameKey: 'svencoop',
+          ),
+        ),
+        isFalse,
+      );
+
+      // 3. csBetaGameDirForEntry never misclassifies Day of Defeat Beta 3.1 as cstrk31.
+      expect(
+        csBetaGameDirForEntry(
+          const JoinEntry(
+            id: 'dod-b31',
+            title: 'Day of Defeat',
+            note: 'Beta 3.1 (WON 1.1.1.0)',
+            exe: r'C:\Games\HL1110\hl.exe',
+            gameKey: 'halflife_won',
+            launchOptions: '-game dodbeta31',
+          ),
+        ),
+        '',
+      );
+      expect(
+        csBetaGameDirForEntry(
+          const JoinEntry(
+            id: 'cs-b31',
+            title: 'Counter-Strike Beta 3.1',
+            exe: r'C:\Games\HL1016\hl.exe',
+            gameKey: 'halflife_won',
+          ),
+        ),
+        'cstrk31',
+      );
+
+      // 4. join.pick.$game remembered mod entry is validated against server folder compatibility.
+      const baseHl = JoinEntry(
+        id: 'hl-base',
+        title: 'Half-Life',
+        exe: r'C:\Steam\steamapps\common\Half-Life\hl.exe',
+        gameKey: 'halflife_steam',
+        direct: true,
+      );
+      const dodEntry = JoinEntry(
+        id: 'hl-dod',
+        title: 'Day of Defeat',
+        exe: r'C:\Steam\steamapps\common\Half-Life\hl.exe',
+        gameKey: 'halflife_steam',
+        launchOptions: '-game dod',
+        direct: true,
+      );
+      const sven40bDirect = JoinEntry(
+        id: 'hl-sven40b-direct',
+        title: 'Sven Co-op',
+        exe: r'C:\Steam\steamapps\common\Half-Life\hl.exe',
+        gameKey: 'halflife_steam',
+        launchOptions: '-game svencoop40b',
+        direct: true,
+      );
+      final clock = FakeClock();
+      final launcher = FakeLauncher();
+      final flow = JoinFlow(
+        catalog: c,
+        clock: clock,
+        ui: ScriptUi(),
+        launcher: launcher,
+        passwords: SavedPasswords(MemStore()),
+        settings: <String, String>{'join.pick.${hlSteamDef.name}': sven40bDirect.id},
+        history: History(),
+        log: JoinLog(),
+        entries: const [baseHl, dodEntry, sven40bDirect],
+        quick: (r) async => null,
+      );
+
+      // Remembered svencoop40b fits a svencoop server.
+      final outSven = await clock.run(
+        () => flow.connect(
+          JoinRow(host: '198.51.100.1', port: 27015, game: hlSteamDef.name, folder: 'svencoop', proto: 48),
+          force: true,
+          asked: true,
+        ),
+      );
+      expect(outSven.kind, 'started');
+      expect(outSven.entryId, sven40bDirect.id);
+      expect(launcher.started.last.args, contains('svencoop40b'));
+
+      // Remembered svencoop40b must NOT hijack a dod server -> preferredEntry picks dodEntry.
+      final outDod = await clock.run(
+        () => flow.connect(
+          JoinRow(host: '198.51.100.2', port: 27015, game: hlSteamDef.name, folder: 'dod', proto: 48),
+          force: true,
+          asked: true,
+        ),
+      );
+      expect(outDod.kind, 'started');
+      expect(outDod.entryId, dodEntry.id);
+      expect(launcher.started.last.args, contains('dod'));
+
+      // Remembered svencoop40b must NOT hijack a plain valve server -> preferredEntry picks baseHl.
+      final outValve = await clock.run(
+        () => flow.connect(
+          JoinRow(host: '198.51.100.3', port: 27015, game: hlSteamDef.name, folder: 'valve', proto: 48),
+          force: true,
+          asked: true,
+        ),
+      );
+      expect(outValve.kind, 'started');
+      expect(outValve.entryId, baseHl.id);
+      expect(launcher.started.last.args, isNot(contains('-game')));
+
+      // cstrike_beta* folders still resolve their CS Beta gamedir while non-CS beta folders do not.
+      expect(
+        csBetaGameDirForEntry(
+          const JoinEntry(
+            id: 'cs-b71',
+            title: 'Counter-Strike Beta 7.1',
+            exe: r'C:\Games\HL\hl.exe',
+            gameKey: 'halflife_won',
+            launchOptions: '-game cstrike_beta71',
+          ),
+        ),
+        'cstrk71',
+      );
+      expect(
+        csBetaGameDirForEntry(
+          const JoinEntry(
+            id: 'dod-b13',
+            title: 'Day of Defeat Beta 1.3',
+            exe: r'C:\Games\HL\hl.exe',
+            gameKey: 'halflife_won',
+            launchOptions: '-game dod_beta13b',
+          ),
+        ),
+        '',
+      );
+    });
   });
 }

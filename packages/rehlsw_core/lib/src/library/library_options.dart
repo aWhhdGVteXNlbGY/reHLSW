@@ -151,10 +151,12 @@ class GameOptions {
     final old = entry.exePath;
     final changed = <LibraryEntry>[];
     for (final e in allMods ? all.where((x) => pnorm(x.exePath) == pnorm(old)) : [entry]) {
+      if (pnorm(e.exePath) != pnorm(exe)) e.modVersion = '';
       e.exePath = exe;
       changed.add(e);
     }
     if (!changed.contains(entry)) {
+      if (pnorm(entry.exePath) != pnorm(exe)) entry.modVersion = '';
       entry.exePath = exe;
       changed.add(entry);
     }
@@ -380,6 +382,7 @@ class OptionsDraft {
     final g = entry;
     final newExe = exe.trim();
     final oldKey = g.gameKey;
+    final oldMod = library.modOf(g).toLowerCase();
     final exeChanged = pnorm(g.exePath) != pnorm(newExe);
     final keyChanged = oldKey != _gameKey;
     if (allMods && newExe.isNotEmpty) {
@@ -390,6 +393,7 @@ class OptionsDraft {
         if (m.workingDirectory.isNotEmpty && pnorm(m.workingDirectory) == pnorm(modDir)) m.workingDirectory = pdir(newExe);
         if (modExeChanged) {
           m.buildVersion = null;
+          m.modVersion = '';
           m.clientName = sourcePortClientName(m.gameKey, newExe);
         }
       }
@@ -399,6 +403,7 @@ class OptionsDraft {
     if (keyChanged || exeChanged) {
       g.buildVersion = null;
       if (exeChanged) {
+        g.modVersion = '';
         g.clientName = sourcePortClientName(_gameKey, newExe);
       } else if (g.clientName.isEmpty || g.clientName == sourcePortClientName(oldKey, newExe)) {
         g.clientName = sourcePortClientName(_gameKey, newExe);
@@ -411,6 +416,9 @@ class OptionsDraft {
     g.joinLauncher = joinLauncher;
     g.useSteam = launcher == 'steam';
     g.launchOptions = launchOptions.trim();
+    if (library.modOf(g).toLowerCase() != oldMod) {
+      g.modVersion = '';
+    }
     final idKey = launcher.isEmpty ? 'steam' : launcher;
     final id = launchId.trim();
     if (id.isEmpty) {

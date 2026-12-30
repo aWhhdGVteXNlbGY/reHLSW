@@ -85,6 +85,55 @@ void main() {
         [for (final x in lib.entries) [x.gameKey, x.title, x.launchOptions]]);
   });
 
+  test('_svenCoop skips manual entries, renamed entries, and local hl.exe / hl_linux paths', () {
+    final fs = MemLibFs();
+    final lib = Library(fs, 'C:/d2');
+    fs.put(
+      lib.file,
+      utf8.encode(
+        jsonEncode([
+          {
+            'Id': '11111111-1111-4111-8111-000000000001',
+            'Title': 'Sven Co-op (Steam)',
+            'GameKey': 'halflife_steam',
+            'SteamAppId': 225840,
+            'LaunchOptions': '-game svencoop',
+            'Manual': true,
+          },
+          {
+            'Id': '11111111-1111-4111-8111-000000000002',
+            'Title': 'Sven Co-op (Steam)',
+            'GameKey': 'halflife_steam',
+            'SteamAppId': 225840,
+            'LaunchOptions': '-game svencoop',
+          },
+          {
+            'Id': '11111111-1111-4111-8111-000000000003',
+            'Title': 'Sven Co-op (Steam)',
+            'GameKey': 'halflife_steam',
+            'SteamAppId': 225840,
+            'ExePath': r'C:\Steam\steamapps\common\Half-Life\hl.exe',
+            'LaunchOptions': '-game svencoop -console',
+          },
+          {
+            'Id': '11111111-1111-4111-8111-000000000004',
+            'Title': 'Sven Co-op (Steam)',
+            'GameKey': 'halflife_steam',
+            'SteamAppId': 225840,
+            'ExePath': '/home/u/.steam/steam/steamapps/common/Half-Life/hl_linux',
+            'LaunchOptions': '-game svencoop',
+          },
+        ]),
+      ),
+    );
+    fs.put(lib.aliasFile, utf8.encode(jsonEncode({'11111111-1111-4111-8111-000000000002': 'Renamed Sven'})));
+    lib.load();
+    for (final e in lib.entries) {
+      expect(e.gameKey, 'halflife_steam', reason: e.id);
+      expect(e.launchOptions, contains('-game svencoop'), reason: e.id);
+    }
+  });
+
   dedupeTests();
   streamTests();
   group('client install', () {

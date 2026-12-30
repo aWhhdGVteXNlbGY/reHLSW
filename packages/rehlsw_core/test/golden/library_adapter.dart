@@ -656,6 +656,7 @@ class LibraryAdapter extends AreaAdapter {
         ..steamAppId = (x['steamApp'] as int?) ?? 0
         ..buildVersion = x['build'] as String?
         ..customVersion = (x['custom'] as String?) ?? ''
+        ..modVersion = (x['modVersion'] as String?) ?? ''
         ..clientName = (x['client'] as String?) ?? ''
         ..listed = x['listed'] as bool?);
     }

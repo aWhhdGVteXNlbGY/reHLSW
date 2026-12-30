@@ -8,7 +8,7 @@ import 'library_fs.dart';
 
 /// GoldSrc mod folder -> Steam app (all live in the Half-Life folder).
 const Map<String, int> goldSrcApps = {
-  'valve': 70, 'cstrike': 10, 'czero': 80, 'czeror': 100, 'dod': 30, 'tfc': 20, 'dmc': 40, 'ricochet': 60, 'gearbox': 50, 'bshift': 130, 'svencoop': 225840,
+  'valve': 70, 'cstrike': 10, 'czero': 80, 'czeror': 100, 'dod': 30, 'tfc': 20, 'dmc': 40, 'ricochet': 60, 'gearbox': 50, 'bshift': 130,
 };
 
 /// The Windows registry, read only (hives HKLM, HKCU, HKCR, 64 and 32 bit views). The real one in io.dart.

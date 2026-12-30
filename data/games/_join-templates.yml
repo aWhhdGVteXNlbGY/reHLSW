@@ -531,10 +531,10 @@ join-templates:
   mods:
     HL:
       3wave: ThreeWave CTF
-      action: Action Halflife
+      action: Action Half-Life
       ag: Adrenaline Gamer
       aghl: Adrenaline Gamer
-      ahl: Action Halflife
+      ahl: Action Half-Life
       bc: Bumper Cars
       bg: The Battle Grounds
       brainbread: BrainBread
@@ -587,7 +587,7 @@ join-templates:
       ship: The Ship
       si: Science and Industry
       snow: Snow-War
-      svencoop: Sven Co-op 4   # the old Half-Life mod, Sven Co-op 5 is the game svencoop
+      svencoop: Sven Co-op   # Half-Life mod (version read from liblist.gam); Sven Co-op 5 is the game svencoop
       tfc: Team Fortress Classic
       th: They Hunger
       ts: The Specialists
@@ -600,10 +600,10 @@ join-templates:
       zombie_master: Zombie Master
     HLWON:
       3wave: ThreeWave CTF
-      action: Action Halflife
+      action: Action Half-Life
       ag: Adrenaline Gamer
       aghl: Adrenaline Gamer
-      ahl: Action Halflife
+      ahl: Action Half-Life
       bc: Bumper Cars
       bg: The Battle Grounds
       brainbread: BrainBread
@@ -656,7 +656,7 @@ join-templates:
       ship: The Ship
       si: Science and Industry
       snow: Snow-War
-      svencoop: Sven Co-op 4
+      svencoop: Sven Co-op
       tfc: Team Fortress Classic
       th: They Hunger
       ts: The Specialists

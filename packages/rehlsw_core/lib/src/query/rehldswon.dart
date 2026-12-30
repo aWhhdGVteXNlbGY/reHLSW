@@ -540,16 +540,21 @@ String csBetaGameDirForEntry(JoinEntry e) {
   final mod = modOfLaunch(e.launchOptions).toLowerCase();
   final mm = _betaDirRx.firstMatch(mod);
   if (mm != null) return 'cstrk${mm.group(1)}';
+  if (mod.isNotEmpty && mod != 'valve' && !isCsModFolder(mod) && !mod.startsWith('cstrike_')) return '';
 
   final blob = '${e.title} ${e.note} ${e.exe.replaceAll('/', r'\')}';
   final dm = _betaDirRx.firstMatch(blob);
   if (dm != null) return 'cstrk${dm.group(1)}';
 
-  final nm = _betaNameRx.firstMatch(blob);
-  if (nm != null) return 'cstrk${nm.group(1)!.replaceAll('.', '')}';
-
   final lower = blob.toLowerCase();
-  if (lower.contains('counter-strike') || lower.contains('counter strike') || lower.contains('cstrike') || RegExp(r'\bcs\b').hasMatch(lower)) {
+  if (e.gameKey == 'counterstrike16' ||
+      isCsModFolder(mod) ||
+      lower.contains('counter-strike') ||
+      lower.contains('counter strike') ||
+      lower.contains('cstrike') ||
+      RegExp(r'\bcs\b').hasMatch(lower)) {
+    final nm = _betaNameRx.firstMatch(blob);
+    if (nm != null) return 'cstrk${nm.group(1)!.replaceAll('.', '')}';
     final tm = _betaTokenRx.firstMatch(blob);
     if (tm != null) return 'cstrk${tm.group(1)}';
   }
