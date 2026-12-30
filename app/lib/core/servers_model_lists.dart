@@ -63,6 +63,7 @@ mixin _ServersModelLists on _ServersModelBase {
   }
 
   void useList(String name) {
+    _navRev++;
     lists.use(name);
     // 05 L24: another list opens on All games
     _allGamesOn(ServersTab.lists);
@@ -174,9 +175,13 @@ mixin _ServersModelLists on _ServersModelBase {
   }
 
   bool deleteList(String name) {
+    final prevCur = lists.current;
     final was = _asKept(name);
     final ok = lists.delete(name);
     if (ok) {
+      if (lists.current != prevCur) {
+        _navRev++;
+      }
       _entryRows.remove(_ServersModelBase._listKey(was));
       _undo.removeWhere((u) => u.$1.toLowerCase() == name.toLowerCase());
       saveLists();
@@ -347,9 +352,20 @@ mixin _ServersModelLists on _ServersModelBase {
     if (valid.isEmpty) {
       return false;
     }
+    final gen = ++_enterAddressGen;
+    final nav0 = _navRev;
     final (host, typedPort, qport) = valid.first;
-    final port = noPortHosts(t).contains(host) ? await findPort(host, each: () => _looking(host)) : typedPort;
-    if (_disposed) {
+    final port = noPortHosts(t).contains(host)
+        ? await findPort(
+            host,
+            each: () {
+              if (!_disposed && _enterAddressGen == gen && _navRev == nav0) {
+                _looking(host);
+              }
+            },
+          )
+        : typedPort;
+    if (_disposed || _enterAddressGen != gen || _navRev != nav0) {
       return false;
     }
     final addr = qport > 0 ? '$host:$port:$qport' : '$host:$port';
@@ -358,9 +374,9 @@ mixin _ServersModelLists on _ServersModelBase {
     if (lists.current.toLowerCase() != ServersModel.favorites.toLowerCase()) {
       useList(ServersModel.favorites);
     }
-    final before = _listKeys;
+    final navAfter = _navRev;
     await addServers(ServersModel.favorites, addr);
-    if (_disposed) {
+    if (_disposed || _enterAddressGen != gen || _navRev != navAfter) {
       return false;
     }
     ListRow? hit;
@@ -368,9 +384,6 @@ mixin _ServersModelLists on _ServersModelBase {
       if (r.key == targetKey) {
         hit = r;
         break;
-      }
-      if (!before.contains(r.key)) {
-        hit ??= r;
       }
     }
     if (hit != null) {
@@ -467,6 +480,7 @@ mixin _ServersModelLists on _ServersModelBase {
     }
     final n = lists.entries(name).length;
     lists.use(name);
+    _navRev++;
     saveLists();
     note = '${counted(n, 'server')} imported${r.skipped > 0 ? ', ${r.skipped} skipped' : ''}';
     _changed();

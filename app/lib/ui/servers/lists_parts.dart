@@ -612,7 +612,10 @@ void showExportHistory(BuildContext context, ServersModel m, ListFiles? files) =
 
 /// 05 L20a, L20b: an existing file is replaced only when the user says so (as the old app's save dialog asked).
 void askReplace(BuildContext context, ListFiles? files, String p, VoidCallback save) {
-  if (files == null || !files.exists(p) || !context.mounted) {
+  if (!context.mounted) {
+    return;
+  }
+  if (files == null || !files.exists(p)) {
     save();
     return;
   }
@@ -621,7 +624,15 @@ void askReplace(BuildContext context, ListFiles? files, String p, VoidCallback s
     context,
     title: 'Export',
     body: (ctx, _) => Label('${p.split(RegExp(r'[\\/]')).last} exists. Replace it?', style: RehlswTheme.textOf(ctx).body, color: c.text),
-    buttons: <(String, bool, VoidCallback?)>[('Cancel', false, null), ('Replace', true, save)],
+    buttons: <(String, bool, VoidCallback?)>[
+      ('Cancel', false, null),
+      ('Replace', true, () {
+        if (!context.mounted) {
+          return;
+        }
+        save();
+      }),
+    ],
   );
 }
 
@@ -642,8 +653,64 @@ List<String> addPreview(ServersModel m, String list, String text, {int max = 6})
   return out.length <= max ? out : [...out.take(max - 1), '${out.length - max + 1} more'];
 }
 
+/// Owner-scoped single-instance dialog guard keyed per [OverlayState] so separate native windows remain independent.
+abstract final class OverlayDialogGuard {
+  static final Expando<Map<String, Future<void>>> _open = Expando<Map<String, Future<void>>>();
+
+  static Map<String, Future<void>>? _mapOf(BuildContext context) {
+    final overlay = Overlay.maybeOf(context);
+    return overlay == null ? null : (_open[overlay] ??= <String, Future<void>>{});
+  }
+
+  /// Reserves [id] on [context]'s overlay. Returns null if [id] is already open, else a release callback.
+  static VoidCallback? tryClaim(BuildContext context, String id) {
+    final map = _mapOf(context);
+    if (map == null || map.containsKey(id)) {
+      return null;
+    }
+    final c = Completer<void>();
+    map[id] = c.future;
+    var done = false;
+    return () {
+      if (done) {
+        return;
+      }
+      done = true;
+      if (identical(map[id], c.future)) {
+        map.remove(id);
+      }
+      if (!c.isCompleted) {
+        c.complete();
+      }
+    };
+  }
+
+  /// Runs [open] once per [id] on [context]'s overlay, returning the active Future if already open.
+  static Future<void> runOnce(BuildContext context, String id, Future<void> Function() open) {
+    final map = _mapOf(context);
+    if (map == null) {
+      return open();
+    }
+    final existing = map[id];
+    if (existing != null) {
+      return existing;
+    }
+    final f = open();
+    map[id] = f;
+    return f.whenComplete(() {
+      if (identical(map[id], f)) {
+        map.remove(id);
+      }
+    });
+  }
+}
+
 /// Add a server: one or many addresses (typed or pasted) into the open list (Lists) or Favorites, with a preview.
 void showAddServer(BuildContext context, ServersModel m, {bool queries = hostHasQueries}) {
+  final release = OverlayDialogGuard.tryClaim(context, 'add-server');
+  if (release == null) {
+    return;
+  }
   final list = m.addList;
   final ctl = TextEditingController();
   // 05 L17b: the game to join the new entries with ('' = not set)
@@ -685,6 +752,7 @@ void showAddServer(BuildContext context, ServersModel m, {bool queries = hostHas
     submit: (close) => unawaited(submit(close)),
     busy: looking,
     onClosed: () {
+      release();
       if (!gone) {
         gone = true;
         if (DebugLog.enabled) {
@@ -986,14 +1054,18 @@ class _FakeReportBodyState extends State<_FakeReportBody> {
 }
 
 /// Ignored servers (05 L36): every ignored address; Stop ignoring shows the chosen ones again.
-Future<void> showIgnoredServers(BuildContext context, ServersModel m) => showWindowDialog<void>(
+Future<void> showIgnoredServers(BuildContext context, ServersModel m) => OverlayDialogGuard.runOnce(
   context,
-  name: 'ignored-servers',
-  width: 360,
-  height: 360,
-  title: 'Ignored servers',
-  belowTitleBar: true,
-  body: (ctx, close) => _IgnoredBody(model: m, onClose: () => close()),
+  'ignored-servers',
+  () => showWindowDialog<void>(
+    context,
+    name: 'ignored-servers',
+    width: 360,
+    height: 360,
+    title: 'Ignored servers',
+    belowTitleBar: true,
+    body: (ctx, close) => _IgnoredBody(model: m, onClose: () => close()),
+  ),
 );
 
 class _IgnoredBody extends StatefulWidget {
@@ -1153,13 +1225,17 @@ void exportListDialog(BuildContext context, ServersModel m, String list, ListFil
 );
 
 /// Server lists (05 L19a): the named lists dialog of the classic 2003 skin, which has no sidebar.
-Future<void> showServerLists(BuildContext context, ServersModel m, ListFiles? files) => showWindowDialog<void>(
+Future<void> showServerLists(BuildContext context, ServersModel m, ListFiles? files) => OverlayDialogGuard.runOnce(
   context,
-  name: 'server-lists',
-  width: 400,
-  height: 312,
-  title: 'Server lists',
-  body: (ctx, close) => ServerListsBody(model: m, files: files),
+  'server-lists',
+  () => showWindowDialog<void>(
+    context,
+    name: 'server-lists',
+    width: 400,
+    height: 312,
+    title: 'Server lists',
+    body: (ctx, close) => ServerListsBody(model: m, files: files),
+  ),
 );
 
 class ServerListsBody extends StatefulWidget {

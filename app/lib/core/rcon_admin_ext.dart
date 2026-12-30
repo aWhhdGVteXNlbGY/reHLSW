@@ -219,8 +219,14 @@ extension RconControllerAdmin on RconController {
       return;
     }
     final cleanReason = (reason ?? '').trim();
+    final rev0 = _playersRev;
     await _guard((l) async {
-      for (final p in list) {
+      final targets = _playersRev == rev0 ? list : <RconPlayer>[for (final p in list) if (_playerStillPresent(p)) p];
+      if (targets.isEmpty) {
+        _say('Player left before command ran.', bad: true);
+        return;
+      }
+      for (final p in targets) {
         await l.kick(p, reason: cleanReason);
         _consoleAdd('Kicked ${Q3Text.plain(p.name)}.');
       }
@@ -232,7 +238,12 @@ extension RconControllerAdmin on RconController {
   /// Kicks [p] and immediately invokes [onConnect] when the kick succeeds.
   Future<bool> kickAndConnect(RconPlayer p, VoidCallback onConnect) async {
     var kicked = false;
+    final rev0 = _playersRev;
     await _guard((l) async {
+      if (_playersRev != rev0 && !_playerStillPresent(p)) {
+        _say('Player left before command ran.', bad: true);
+        return;
+      }
       await l.kick(p);
       _consoleAdd('Kicked ${Q3Text.plain(p.name)} before connecting.');
       kicked = true;
@@ -260,9 +271,15 @@ extension RconControllerAdmin on RconController {
       return;
     }
     final min = minutes;
+    final rev0 = _playersRev;
     await _guard((l) async {
+      final targets = _playersRev == rev0 ? list : <RconPlayer>[for (final p in list) if (_playerStillPresent(p)) p];
+      if (targets.isEmpty) {
+        _say('Player left before command ran.', bad: true);
+        return;
+      }
       final skipped = <String>[];
-      for (final p in list) {
+      for (final p in targets) {
         try {
           if (l is RconBanAdvanced) {
             final adv = l as RconBanAdvanced;
@@ -284,7 +301,7 @@ extension RconControllerAdmin on RconController {
           final how = min == 0 ? 'permanent' : '$min min';
           _consoleAdd('Banned ${Q3Text.plain(p.name)} by ${byIp ? 'IP' : 'ID'} ($how)${kick ? ' + kick' : ''}.');
         } on RconError catch (e) {
-          if (e.message == rconLostMessage || list.length == 1) {
+          if (e.message == rconLostMessage || targets.length == 1) {
             rethrow;
           }
           skipped.add('${Q3Text.plain(p.name)} (${e.message})');

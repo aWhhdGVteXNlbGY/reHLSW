@@ -3008,7 +3008,12 @@ class BandTableState extends State<BandTable> {
           onTap: () => ui.setTableColumnShown(_key(widget.columns[i].title), ui.hiddenTableColumns.contains(_key(widget.columns[i].title))),
         ),
       const MenuEntry.separator(),
-      MenuEntry('Reset column width', key: ValueKey<String>('column:${widget.id}:reset'), onTap: () => ui.resetTableColumns(widget.id)),
+      MenuEntry(
+        'Reset column width',
+        key: ValueKey<String>('column:${widget.id}:reset'),
+        enabled: ui.tableColumns.keys.any((k) => k.startsWith('${widget.id}.')),
+        onTap: () => ui.resetTableColumns(widget.id),
+      ),
     ], minWidth: 190);
   }
 

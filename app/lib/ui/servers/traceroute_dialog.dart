@@ -15,6 +15,7 @@ import '../widgets/field.dart';
 import '../widgets/scroll_lane.dart';
 import '../window/window_frame.dart';
 import 'country_flag.dart';
+import 'lists_parts.dart' show OverlayDialogGuard;
 
 /// Formats a [TraceSnapshot] as a clean plain-text table suitable for clipboard export.
 String formatTraceReport(TraceSnapshot snapshot, {GeoService? geo}) {
@@ -43,7 +44,7 @@ Future<void> showTracerouteDialog(
   String initialHost = '',
   GeoService? geo,
   TracerouteSession Function(String host)? sessionFactory,
-}) {
+}) => OverlayDialogGuard.runOnce(context, 'traceroute', () {
   final overlay = Overlay.of(context);
   final completer = Completer<void>();
   late OverlayEntry entry;
@@ -53,10 +54,8 @@ Future<void> showTracerouteDialog(
       return;
     }
     open = false;
-    if (entry.mounted) {
-      entry.remove();
-      entry.dispose();
-    }
+    entry.remove();
+    entry.dispose();
     if (!completer.isCompleted) {
       completer.complete();
     }
@@ -135,7 +134,7 @@ Future<void> showTracerouteDialog(
   );
   overlay.insert(entry);
   return completer.future;
-}
+});
 
 /// Interactive body of the Traceroute window (also directly mountable in widget tests).
 class TraceroutePanel extends StatefulWidget {

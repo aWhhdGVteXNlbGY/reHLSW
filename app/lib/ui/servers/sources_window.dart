@@ -17,6 +17,7 @@ import '../widgets/menus.dart' show HoverTip;
 import '../widgets/scroll_lane.dart';
 import '../window/native_window.dart';
 import '../window/window_frame.dart';
+import 'lists_parts.dart' show OverlayDialogGuard;
 
 /// Switch (design: track with a knob; on = the primary grey).
 class SkinSwitch extends StatelessWidget {
@@ -465,25 +466,36 @@ void showSources(BuildContext context, ServersModel m) {
   if (m.game.isEmpty) {
     return;
   }
-  if (NativeWindow.canOpenFurther) {
-    unawaited(_openSourcesWindow(context, m, _sourcesSize(RehlswTheme.metricsOf(context), px: oldLook(context) != null)));
+  final release = OverlayDialogGuard.tryClaim(context, 'sources');
+  if (release == null) {
     return;
   }
-  _showSourcesOverlay(context, m);
+  if (NativeWindow.canOpenFurther) {
+    unawaited(_openSourcesWindow(context, m, _sourcesSize(RehlswTheme.metricsOf(context), px: oldLook(context) != null), release));
+    return;
+  }
+  _showSourcesOverlay(context, m, release);
 }
 
 /// The old window's own size (13 S97f); else wide enough for long master names.
 Size _sourcesSize(RehlswMetrics mt, {required bool px}) => px ? Size(mt.px(460), mt.px(380)) : Size(mt.px(520), mt.px(390));
 
-Future<void> _openSourcesWindow(BuildContext context, ServersModel m, Size size) async {
-  final id = await NativeWindow.instance.openWindow('sources', size, centre: true, title: 'Server sources');
+Future<void> _openSourcesWindow(BuildContext context, ServersModel m, Size size, VoidCallback release) async {
+  int? id;
+  try {
+    id = await NativeWindow.instance.openWindow('sources', size, centre: true, title: 'Server sources');
+  } on Object {
+    release();
+    rethrow;
+  }
   if (id != null || !context.mounted) {
+    release();
     return;
   }
-  _showSourcesOverlay(context, m);
+  _showSourcesOverlay(context, m, release);
 }
 
-void _showSourcesOverlay(BuildContext context, ServersModel m) {
+void _showSourcesOverlay(BuildContext context, ServersModel m, VoidCallback release) {
   late OverlayEntry e;
   var open = true;
   void close() {
@@ -491,9 +503,8 @@ void _showSourcesOverlay(BuildContext context, ServersModel m) {
       return;
     }
     open = false;
-    if (e.mounted) {
-      e.remove();
-    }
+    release();
+    e.remove();
     e.dispose();
   }
 

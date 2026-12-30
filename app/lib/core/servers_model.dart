@@ -1841,6 +1841,11 @@ abstract class _ServersModelBase extends ChangeNotifier {
   static int viewWork = 0;
   Timer? _auto;
   bool _disposed = false;
+  int _enterAddressGen = 0;
+  int _navRev = 0;
+
+  /// True after [dispose] has been called.
+  bool get isDisposed => _disposed;
 
   /// Files that were there but could not be read: moved to NAME.bad before the first save over them (05 L27a).
   final Set<String> _unreadable = <String>{};
@@ -2811,6 +2816,7 @@ abstract class _ServersModelBase extends ChangeNotifier {
     if (t == tab) {
       return;
     }
+    _navRev++;
     if (tab == ServersTab.lan && t != ServersTab.lan) {
       _cancelLanRediscovery(markPending: false);
     }
@@ -2982,6 +2988,7 @@ abstract class _ServersModelBase extends ChangeNotifier {
     final sw = DebugLog.enabled ? (Stopwatch()..start()) : null;
     final isMod = name.indexOf(modSep) > 0;
     if (real != game) {
+      _navRev++;
       _viewportGen++;
       _scrollViewportTimer?.cancel();
       _scrollViewportTimer = null;

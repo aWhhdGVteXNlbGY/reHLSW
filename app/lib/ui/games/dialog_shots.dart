@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/widgets.dart';
 import 'package:rehlsw_core/rehlsw_core.dart';
 
+import '../../core/desktop.dart';
 import '../../core/install.dart';
 import '../../core/library.dart';
 import '../home/about_windows.dart';
@@ -131,7 +132,7 @@ void showDialogShot(BuildContext context, String name, AppLibrary lib, GamesFlow
         showGameFileProblems(context, const [
           FileProblem('mygame.yml', 12, 7, "unknown key 'quer'", '    quer:'),
           FileProblem('other.yml', 3, 1, 'title missing'),
-        ], openFolder: () {}),
+        ], openFolder: () => DesktopPlatform.current.openFolder(r'C:\Users\x\reHLSW\games')),
       );
     case 'redist' || 'redist-two':
       final two = name == 'redist-two';

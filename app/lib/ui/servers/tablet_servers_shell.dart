@@ -110,6 +110,17 @@ class _TabletServersShellState extends State<TabletServersShell> {
   }
 
   @override
+  void didUpdateWidget(TabletServersShell oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.model, widget.model)) {
+      oldWidget.model.removeListener(_watchDrawerSelection);
+      _lastDrawerGame = widget.model.game;
+      _lastDrawerList = widget.model.lists.current;
+      widget.model.addListener(_watchDrawerSelection);
+    }
+  }
+
+  @override
   void dispose() {
     widget.model.removeListener(_watchDrawerSelection);
     super.dispose();

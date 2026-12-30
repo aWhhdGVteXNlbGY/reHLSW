@@ -848,6 +848,9 @@ mixin _ServersModelFilter on _ServersModelBase {
     bool? dead,
     bool? fake,
   }) {
+    if (_disposed) {
+      return;
+    }
     // read before the change: the view shown must be whole and in order, and nothing but the two texts may change
     final onlyText = version == null &&
         mode == null &&

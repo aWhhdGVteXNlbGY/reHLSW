@@ -790,27 +790,20 @@ class _ServersWindowState extends State<ServersWindow> with WidgetsBindingObserv
     _showTimer?.cancel();
     _showTimer = null;
     _previewTimer?.cancel();
-    if (_gamesHere != null) {
-      if (_gamesHere!.mounted) {
-        _gamesHere!.remove();
-      }
-      _gamesHere!.dispose();
-      _gamesHere = null;
-    }
-    if (_settingsHere != null) {
-      if (_settingsHere!.mounted) {
-        _settingsHere!.remove();
-      }
-      _settingsHere!.dispose();
-      _settingsHere = null;
-    }
-    for (final e in _infoHere.values) {
-      if (e.mounted) {
-        e.remove();
-      }
-      e.dispose();
-    }
+    final closeGames = _closeGamesHere;
+    _gamesHere = null;
+    _closeGamesHere = null;
+    closeGames?.call();
+    final closeSettings = _closeSettingsHere;
+    _settingsHere = null;
+    _closeSettingsHere = null;
+    closeSettings?.call();
+    final closeInfos = _closeInfoHere.values.toList();
+    _closeInfoHere.clear();
     _infoHere.clear();
+    for (final close in closeInfos) {
+      close();
+    }
     if (_problemsHook != null && identical(gameFileProblemsHook, _problemsHook)) {
       gameFileProblemsHook = null;
     }
@@ -870,6 +863,10 @@ class _ServersWindowState extends State<ServersWindow> with WidgetsBindingObserv
   /// The Games window (08 G0) from the nav bar: its own top-level window of this process (kept place, else beside this
   /// one); where there is none (tests, other systems) inside this window.
   /// The Games window opens at its kept size ([gamesOpenSize], 13 S50).
+  bool _openingGames = false;
+  bool _openingSettings = false;
+  final Set<String> _openingInfo = <String>{};
+
   Future<void> _openGames() async {
     final lib = widget.library;
     if (lib == null) {
@@ -878,8 +875,18 @@ class _ServersWindowState extends State<ServersWindow> with WidgetsBindingObserv
       }
       return;
     }
-    if (NativeWindow.multiWindow && await NativeWindow.instance.openWindow('games', gamesOpenSize(_ui), at: _ui.windowPlace('games'), title: 'Games') != null) {
+    if (_openingGames) {
       return;
+    }
+    if (NativeWindow.multiWindow) {
+      _openingGames = true;
+      try {
+        if (await NativeWindow.instance.openWindow('games', gamesOpenSize(_ui), at: _ui.windowPlace('games'), title: 'Games') != null) {
+          return;
+        }
+      } finally {
+        _openingGames = false;
+      }
     }
     if (!mounted || _gamesHere != null) {
       return;
@@ -892,9 +899,7 @@ class _ServersWindowState extends State<ServersWindow> with WidgetsBindingObserv
         return;
       }
       closed = true;
-      if (e.mounted) {
-        e.remove();
-      }
+      e.remove();
       e.dispose();
       if (identical(_gamesHere, e)) {
         _closeGamesHere = null;
@@ -969,9 +974,7 @@ class _ServersWindowState extends State<ServersWindow> with WidgetsBindingObserv
         return;
       }
       closed = true;
-      if (overlay.mounted && e.mounted) {
-        e.remove();
-      }
+      e.remove();
       e.dispose();
       if (identical(_gamesHere, e)) {
         _closeGamesHere = null;
@@ -1066,16 +1069,25 @@ class _ServersWindowState extends State<ServersWindow> with WidgetsBindingObserv
   /// Settings top-level window (13 S19, S52: centred every time; overlay in tests without a runner).
   Future<void> _openSettings() async {
     OpenPopups.closeAll();
-    if (NativeWindow.multiWindow &&
-        await NativeWindow.instance.openWindow(
-          'settings',
-          // 13 S19g: the size of the look's page at the text step in use
-          SettingsWindow.openSizeFor(_ui),
-          centre: true,
-          title: 'Settings',
-        ) !=
-            null) {
+    if (_openingSettings) {
       return;
+    }
+    if (NativeWindow.multiWindow) {
+      _openingSettings = true;
+      try {
+        if (await NativeWindow.instance.openWindow(
+              'settings',
+              // 13 S19g: the size of the look's page at the text step in use
+              SettingsWindow.openSizeFor(_ui),
+              centre: true,
+              title: 'Settings',
+            ) !=
+            null) {
+          return;
+        }
+      } finally {
+        _openingSettings = false;
+      }
     }
     if (!mounted) {
       return;
@@ -1094,9 +1106,7 @@ class _ServersWindowState extends State<ServersWindow> with WidgetsBindingObserv
       if (DebugLog.enabled) {
         DebugLog.log('win', 'close kind=settings overlay=true');
       }
-      if (e.mounted) {
-        e.remove();
-      }
+      e.remove();
       e.dispose();
       if (identical(_settingsHere, e)) {
         _settingsHere = null;
@@ -1239,6 +1249,7 @@ class _ServersWindowState extends State<ServersWindow> with WidgetsBindingObserv
 
   /// The Server info panels inside this window by row key, where there is no runner.
   final Map<String, OverlayEntry> _infoHere = <String, OverlayEntry>{};
+  final Map<String, VoidCallback> _closeInfoHere = <String, VoidCallback>{};
 
   /// Server info window of a row (06 S0): its own top-level window, one per server (the same server again: its window comes
   /// to the front), in the middle of the screen every time, size kept; where there is no runner (tests) inside this window.
@@ -1247,11 +1258,21 @@ class _ServersWindowState extends State<ServersWindow> with WidgetsBindingObserv
     final first = _ui.infoSize;
     final open = first + Offset(_ui.infoCvars ? UiSettings.infoCvarsWidth : 0, 0);
     final shift = WindowViews.instance.infoShift(kind);
-    if (NativeWindow.multiWindow && await NativeWindow.instance.openWindow(kind, open, centre: true, shift: shift, title: infoWindowName, fill: infoWindowFill(r)) != null) {
-      return;
-    }
     // not by the window kind: servers without an address share one
     final key = r.key;
+    if (_openingInfo.contains(key)) {
+      return;
+    }
+    if (NativeWindow.multiWindow) {
+      _openingInfo.add(key);
+      try {
+        if (await NativeWindow.instance.openWindow(kind, open, centre: true, shift: shift, title: infoWindowName, fill: infoWindowFill(r)) != null) {
+          return;
+        }
+      } finally {
+        _openingInfo.remove(key);
+      }
+    }
     if (!mounted || _infoHere.containsKey(key)) {
       return;
     }
@@ -1268,10 +1289,9 @@ class _ServersWindowState extends State<ServersWindow> with WidgetsBindingObserv
       }
       if (identical(_infoHere[key], e)) {
         _infoHere.remove(key);
+        _closeInfoHere.remove(key);
       }
-      if (e.mounted) {
-        e.remove();
-      }
+      e.remove();
       e.dispose();
     }
 
@@ -1360,8 +1380,9 @@ class _ServersWindowState extends State<ServersWindow> with WidgetsBindingObserv
         ),
       ),
     );
-    _infoHere[key] = e;
     overlay.insert(e);
+    _infoHere[key] = e;
+    _closeInfoHere[key] = close;
   }
 
   /// Check runs (`--show=view-stress`, offscreen only): further windows opened and closed 100 times, the same server

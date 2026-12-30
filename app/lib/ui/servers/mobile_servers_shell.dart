@@ -78,7 +78,7 @@ class MobileServersShell extends StatefulWidget {
 }
 
 class _MobileServersShellState extends State<MobileServersShell> {
-  late final FilterTyping _typing = FilterTyping(widget.model);
+  late FilterTyping _typing = FilterTyping(widget.model);
   final GlobalKey _moreKey = GlobalKey();
   final GlobalKey _sortKey = GlobalKey();
   final GlobalKey _listMenuKey = GlobalKey();
@@ -96,6 +96,17 @@ class _MobileServersShellState extends State<MobileServersShell> {
     ('map', 'Map'),
     ('country', 'Country'),
   ];
+
+  @override
+  void didUpdateWidget(MobileServersShell oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.model, widget.model)) {
+      _typing
+        ..flush()
+        ..dispose();
+      _typing = FilterTyping(widget.model);
+    }
+  }
 
   @override
   void dispose() {

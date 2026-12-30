@@ -245,12 +245,22 @@ class FilterBand extends StatefulWidget {
 }
 
 class _FilterBandState extends State<FilterBand> {
-  late final FilterTyping _typing;
+  late FilterTyping _typing;
 
   @override
   void initState() {
     super.initState();
     _typing = FilterTyping(widget.model);
+  }
+
+  @override
+  void didUpdateWidget(FilterBand oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.model, widget.model)) {
+      _typing.flush();
+      _typing.dispose();
+      _typing = FilterTyping(widget.model);
+    }
   }
 
   @override
@@ -922,6 +932,8 @@ class ButtonRow extends StatefulWidget {
 class _ButtonRowState extends State<ButtonRow> {
   /// Wakes the footer when the notice's time is over (L32).
   Timer? _notice;
+  String? _lastNoteText;
+  int _noteSeq = 0;
 
   void _wakeForNotice() {
     _notice?.cancel();
@@ -950,6 +962,10 @@ class _ButtonRowState extends State<ButtonRow> {
     _wakeForNotice();
     final st = t.secondary.copyWith(color: c.textMuted);
     final noteText = footerNote(md);
+    if (_lastNoteText != noteText) {
+      _lastNoteText = noteText;
+      _noteSeq++;
+    }
     final retryingNow = widget.retryingOf?.call() ?? widget.retrying;
     final retrySpans = retryingNow.isEmpty
         ? const <InlineSpan>[]
@@ -1083,7 +1099,7 @@ class _ButtonRowState extends State<ButtonRow> {
                                 layoutBuilder: (current, previous) =>
                                     Stack(alignment: Alignment.topRight, children: <Widget>[...previous, ?current]),
                                 child: KeyedSubtree(
-                                  key: ValueKey<String>('notice:$noteText'),
+                                  key: ValueKey<int>(_noteSeq),
                                   child: Text.rich(
                                     TextSpan(style: st, children: spans),
                                     key: const ValueKey<String>('count-line'),

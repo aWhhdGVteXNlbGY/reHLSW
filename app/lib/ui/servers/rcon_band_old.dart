@@ -366,60 +366,84 @@ class _OldRconBandState extends State<_OldRconBand> {
     return const <RconPlayer>[];
   }
 
+  bool _stillTarget(RconController ctl, String? rowKey) =>
+      mounted && identical(_c, ctl) && rconTargetStillValid(ctl, rowKey);
+
+  static bool _playerStillPresent(RconController ctl, RconPlayer p) =>
+      ctl.players.any((x) => rconSamePlayer(x, p));
+
   Future<void> _kick() async {
+    final ctl = _c;
+    final rowKey = ctl.row?.key;
     final chosen = _chosenPlayers;
     if (chosen.isEmpty) {
       return;
     }
     if (chosen.length == 1) {
       final p = chosen.first;
-      if (await _ask('Kick player', 'Kick ${Q3Text.plain(p.name)} from $_server?', 'Kick')) {
-        await _c.kick(p);
+      if (await _ask('Kick player', 'Kick ${Q3Text.plain(p.name)} from $_server?', 'Kick') &&
+          _stillTarget(ctl, rowKey) &&
+          _playerStillPresent(ctl, p)) {
+        await ctl.kick(p);
       }
       return;
     }
-    if (await _ask('Kick player', 'Kick ${chosen.length} players from $_server?', 'Kick')) {
-      await _c.kickPlayers(chosen);
+    if (await _ask('Kick player', 'Kick ${chosen.length} players from $_server?', 'Kick') && _stillTarget(ctl, rowKey)) {
+      final still = <RconPlayer>[for (final p in chosen) if (_playerStillPresent(ctl, p)) p];
+      if (still.isNotEmpty) {
+        await ctl.kickPlayers(still);
+      }
     }
   }
 
   Future<void> _banPlayer() async {
+    final ctl = _c;
+    final rowKey = ctl.row?.key;
     final chosen = _chosenPlayers;
     if (chosen.isEmpty) {
       return;
     }
-    final min = banMinutes(_minutes.text);
+    final minutesText = _minutes.text;
+    final min = banMinutes(minutesText);
     if (min == null) {
-      await _c.ban(chosen.first, _minutes.text);
+      await ctl.ban(chosen.first, minutesText);
       return;
     }
     final how = min == 0 ? 'permanently' : 'for $min minutes';
     if (chosen.length == 1) {
       final p = chosen.first;
-      if (await _ask('Ban player', 'Ban ${Q3Text.plain(p.name)} $how?', 'Ban')) {
-        await _c.ban(p, _minutes.text);
+      if (await _ask('Ban player', 'Ban ${Q3Text.plain(p.name)} $how?', 'Ban') &&
+          _stillTarget(ctl, rowKey) &&
+          _playerStillPresent(ctl, p)) {
+        await ctl.ban(p, minutesText);
       }
       return;
     }
-    if (await _ask('Ban player', 'Ban ${chosen.length} players $how and kick?', 'Ban')) {
-      await _c.banPlayers(chosen, min, byIp: false, kick: true);
+    if (await _ask('Ban player', 'Ban ${chosen.length} players $how and kick?', 'Ban') && _stillTarget(ctl, rowKey)) {
+      final still = <RconPlayer>[for (final p in chosen) if (_playerStillPresent(ctl, p)) p];
+      if (still.isNotEmpty) {
+        await ctl.banPlayers(still, min, byIp: false, kick: true);
+      }
     }
   }
 
   void _playersContextMenu(Set<int> indices, Offset at) {
+    final ctl = _c;
+    final rowKey = ctl.row?.key;
     final sorted = indices.toList()..sort();
     final list = <RconPlayer>[
       for (final i in sorted)
-        if (i >= 0 && i < _c.players.length) _c.players[i],
+        if (i >= 0 && i < ctl.players.length) ctl.players[i],
     ];
     if (list.isEmpty) {
       return;
     }
     final entries = buildRconPlayerContextMenu(
       context: context,
-      controller: _c,
+      controller: ctl,
       selected: list,
       ask: _ask,
+      validateTarget: () => _stillTarget(ctl, rowKey),
       onConnectServer: _connectCallback,
     );
     showMenuAt(context, at, entries, minWidth: 190);
@@ -445,18 +469,20 @@ class _OldRconBandState extends State<_OldRconBand> {
   });
 
   Future<void> _change([String? explicitMap]) async {
+    final ctl = _c;
+    final rowKey = ctl.row?.key;
     final mapName = explicitMap ?? _chosenMap;
     if (mapName.isEmpty) {
       return;
     }
     final override = _mapCmdOverride.trim();
-    final effectiveCmd = override.isEmpty ? _c.detectedMapChangeCommand : override;
-    final willKickAll = _kickAll && _c.hasKickChange && effectiveCmd != 'amx_map' && effectiveCmd != 'sm_map';
+    final effectiveCmd = override.isEmpty ? ctl.detectedMapChangeCommand : override;
+    final willKickAll = _kickAll && ctl.hasKickChange && effectiveCmd != 'amx_map' && effectiveCmd != 'sm_map';
     final prompt = willKickAll
         ? 'Change the level of $_server to $mapName (kick all players)?'
         : 'Change the level of $_server to $mapName?';
-    if (await _ask('Change level', prompt, 'Change level')) {
-      await _c.changeMap(mapName, kickAll: willKickAll, overrideCmd: override.isEmpty ? null : override);
+    if (await _ask('Change level', prompt, 'Change level') && _stillTarget(ctl, rowKey)) {
+      await ctl.changeMap(mapName, kickAll: willKickAll, overrideCmd: override.isEmpty ? null : override);
     }
   }
 
@@ -483,12 +509,16 @@ class _OldRconBandState extends State<_OldRconBand> {
   }
 
   Future<void> _unban([RconBan? explicit]) async {
+    final ctl = _c;
+    final rowKey = ctl.row?.key;
     final b = explicit ?? _chosenBan;
     if (b == null) {
       return;
     }
-    if (await _ask('Unban', 'Lift the ban of ${b.value}?', 'Unban')) {
-      await _c.unban(b);
+    if (await _ask('Unban', 'Lift the ban of ${b.value}?', 'Unban') &&
+        _stillTarget(ctl, rowKey) &&
+        ctl.bans.any((x) => x.kind == b.kind && x.value == b.value)) {
+      await ctl.unban(b);
     }
   }
 
@@ -1091,16 +1121,28 @@ class _OldRconBandState extends State<_OldRconBand> {
                         return;
                       }
                       final b = filteredBans[i];
+                      final ctl = _c;
+                      final expectedRowKey = ctl.row?.key;
                       _redraw(() {
                         _selectedBanKey = '${b.kind}|${b.value}';
-                        _ban = _c.bans.indexOf(b);
+                        _ban = ctl.bans.indexOf(b);
                       });
                       showMenuAt(
                         context,
                         atPos,
                         <MenuEntry>[
                           MenuEntry('Copy', onTap: () => unawaited(Clipboard.setData(ClipboardData(text: b.value)))),
-                          MenuEntry('Unban', enabled: on, onTap: () => unawaited(_unban(b))),
+                          MenuEntry(
+                            'Unban',
+                            enabled: on,
+                            onTap: () {
+                              if (!_stillTarget(ctl, expectedRowKey) ||
+                                  !ctl.bans.any((x) => x.kind == b.kind && x.value == b.value)) {
+                                return;
+                              }
+                              unawaited(_unban(b));
+                            },
+                          ),
                         ],
                         minWidth: 140,
                         anchorRect: Rect.fromLTWH(atPos.dx, atPos.dy, 0, 0),

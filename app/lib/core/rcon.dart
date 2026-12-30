@@ -22,6 +22,22 @@ part 'rcon_live_log_ext.dart';
 enum RconState { off, connecting, connected }
 
 /// The rcon band (12-rcon R15 to R34, R42): one server, its password, console, chat, players, maps, bans, live log, stats.
+/// Whether two [RconPlayer] snapshots identify the same player on a server (survives renames when ID or address matches).
+bool rconSamePlayer(RconPlayer a, RconPlayer b) {
+  if (a.slot != b.slot) {
+    return false;
+  }
+  final aid = a.id.trim(), bid = b.id.trim();
+  if (aid.isNotEmpty && bid.isNotEmpty && rconBannableId(aid) && rconBannableId(bid)) {
+    return aid == bid;
+  }
+  final aa = a.address.trim(), ba = b.address.trim();
+  if (aa.isNotEmpty && ba.isNotEmpty) {
+    return aa == ba;
+  }
+  return a.name == b.name;
+}
+
 class RconController extends ChangeNotifier {
   RconController({
     required this.catalog,
@@ -1018,7 +1034,12 @@ class RconController extends ChangeNotifier {
     _notify();
   }
 
+  int _playersRev = 0;
+
+  bool _playerStillPresent(RconPlayer p) => players.any((x) => rconSamePlayer(x, p));
+
   void _fillPlayers(List<RconPlayer> l) {
+    _playersRev++;
     players = l;
     playersHint = l.isEmpty ? noPlayersText : '';
   }
@@ -1272,12 +1293,19 @@ class RconController extends ChangeNotifier {
   Future<void> loadMaps() => _guard((l) async => _mapsOf(l, await l.mapFiles()), retryOnReconnect: true);
   Future<void> loadBans() => _guard((l) async => _bansOf(l, await l.bans()), retryOnReconnect: true);
 
-  Future<void> kick(RconPlayer p, {String reason = ''}) => _guard((l) async {
-    await l.kick(p, reason: reason);
-    _consoleAdd('Kicked ${Q3Text.plain(p.name)}.');
-    _changed();
-    _playersOf(l, await l.players());
-  });
+  Future<void> kick(RconPlayer p, {String reason = ''}) {
+    final rev0 = _playersRev;
+    return _guard((l) async {
+      if (_playersRev != rev0 && !_playerStillPresent(p)) {
+        _say('Player left before command ran.', bad: true);
+        return;
+      }
+      await l.kick(p, reason: reason);
+      _consoleAdd('Kicked ${Q3Text.plain(p.name)}.');
+      _changed();
+      _playersOf(l, await l.players());
+    });
+  }
 
   static String _hhmmssNow() {
     final dt = DateTime.now();
@@ -1318,8 +1346,15 @@ class RconController extends ChangeNotifier {
       _say(banMinutesHint, bad: true);
       return false;
     }
-    return _guard((l) async {
+    final rev0 = _playersRev;
+    var executed = false;
+    final ok = await _guard((l) async {
+      if (_playersRev != rev0 && !_playerStillPresent(p)) {
+        _say('Player left before command ran.', bad: true);
+        return;
+      }
       await l.ban(p, min);
+      executed = true;
       _consoleAdd('Banned ${Q3Text.plain(p.name)} (${min == 0 ? 'permanent' : '$min min'}).');
       _changed();
       try {
@@ -1329,6 +1364,7 @@ class RconController extends ChangeNotifier {
       }
       _playersOf(l, await l.players());
     });
+    return ok && executed;
   }
 
   Future<void> unban(RconBan b) => _guard((l) async {

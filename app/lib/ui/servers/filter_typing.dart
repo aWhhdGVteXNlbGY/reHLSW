@@ -84,12 +84,26 @@ class FilterTyping {
     if (nextName == null && nextMap == null) {
       return;
     }
+    final clears = model.filterClears;
+    final game = model.game;
+    final tab = model.tab;
+    final oldName = model.fName;
+    final oldMap = model.fMap;
+    void commit() {
+      if (model.isDisposed || model.filterClears != clears || model.game != game || model.tab != tab) {
+        return;
+      }
+      final n = model.fName == oldName ? nextName : null;
+      final m = model.fMap == oldMap ? nextMap : null;
+      if (n != null || m != null) {
+        model.setFilters(name: n, map: m);
+      }
+    }
+
     if (WidgetsBinding.instance.schedulerPhase == SchedulerPhase.idle) {
-      model.setFilters(name: nextName, map: nextMap);
+      commit();
     } else {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        model.setFilters(name: nextName, map: nextMap);
-      });
+      WidgetsBinding.instance.addPostFrameCallback((_) => commit());
     }
   }
 

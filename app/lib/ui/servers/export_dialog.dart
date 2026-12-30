@@ -14,7 +14,7 @@ import '../../core/servers_model.dart';
 import '../../theme/theme.dart';
 import '../widgets/controls.dart';
 import '../widgets/field.dart';
-import 'lists_parts.dart' show ListFiles, askReplace, exportFileName, showNote, showSkinDialog;
+import 'lists_parts.dart' show ListFiles, OverlayDialogGuard, askReplace, exportFileName, showNote, showSkinDialog;
 
 /// Output formats supported by the customizable export dialog.
 enum ExportFormat {
@@ -240,6 +240,10 @@ void showExportDialog(
   GeoService? geo,
   void Function(String note)? onDone,
 }) {
+  final release = OverlayDialogGuard.tryClaim(context, 'export');
+  if (release == null) {
+    return;
+  }
   final sourceRows = rows ?? model.view;
   final baseName = exportFileName(listName);
   final sep = !kIsWeb && (files != null && files.folder.contains(r'\') || defaultTargetPlatform == TargetPlatform.windows)
@@ -312,6 +316,7 @@ void showExportDialog(
       },
     },
     onClosed: () {
+      release();
       disposed = true;
       pathCtl.dispose();
     },

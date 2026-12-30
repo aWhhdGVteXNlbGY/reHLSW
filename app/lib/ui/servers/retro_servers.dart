@@ -279,7 +279,12 @@ class RetroServersViewState extends State<RetroServersView> {
         ],
         if (hostHasDesktop) ...<MenuEntry>[
           const MenuEntry.separator(),
-          MenuEntry('Exit', key: const ValueKey<String>('menu:exit'), onTap: WindowViews.instance.exitApp),
+          MenuEntry(
+            'Exit',
+            key: const ValueKey<String>('menu:exit'),
+            enabled: WindowViews.instance.exitApp != null,
+            onTap: WindowViews.instance.exitApp,
+          ),
         ],
       ]),
       ('Server list', () => <MenuEntry>[
@@ -378,13 +383,14 @@ class RetroServersViewState extends State<RetroServersView> {
     }
     final k = e.logicalKey;
     final VoidCallback? action = switch (k) {
-      LogicalKeyboardKey.keyI || LogicalKeyboardKey.keyN => widget.onAddServer,
+      LogicalKeyboardKey.keyI => widget.onAddServer,
+      LogicalKeyboardKey.keyN when hostHasDesktop => widget.onAddServer,
       LogicalKeyboardKey.keyO => widget.onLists,
       LogicalKeyboardKey.keyG => widget.onConnect,
       LogicalKeyboardKey.keyP => widget.onProperties,
-      LogicalKeyboardKey.keyR when hostHasRcon => widget.onRconToggle,
-      LogicalKeyboardKey.keyT => widget.onTraceroute,
-      LogicalKeyboardKey.keyM => widget.onMinimizeNoTraffic,
+      LogicalKeyboardKey.keyR when hostHasDesktop && hostHasRcon => widget.onRconToggle,
+      LogicalKeyboardKey.keyT when hostHasDesktop => widget.onTraceroute,
+      LogicalKeyboardKey.keyM when hostHasDesktop => widget.onMinimizeNoTraffic,
       LogicalKeyboardKey.keyD => widget.onDelete,
       _ => null,
     };

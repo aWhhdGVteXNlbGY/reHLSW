@@ -236,6 +236,7 @@ class RconBansView extends StatelessWidget {
                 return;
               }
               final b = filteredBans[i];
+              final expectedRowKey = controller.row?.key;
               onSelect(b);
               showMenuAt(context, at, <MenuEntry>[
                 MenuEntry(
@@ -246,7 +247,15 @@ class RconBansView extends StatelessWidget {
                   MenuEntry(
                     'Unban',
                     enabled: on && !controller.busy,
-                    onTap: () => onUnbanBan!(b),
+                    onTap: () {
+                      if (controller.isDisposed ||
+                          !controller.connected ||
+                          controller.row?.key != expectedRowKey ||
+                          !controller.bans.any((x) => x.kind == b.kind && x.value == b.value)) {
+                        return;
+                      }
+                      onUnbanBan!(b);
+                    },
                   ),
               ], minWidth: 140);
             },

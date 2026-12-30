@@ -566,11 +566,9 @@ bool botsCertain(ServerRecord f) => f.bots > 0 && (f.botsByServer || f.appId > 0
 
 /// The players text of an answer (L12).
 String playersText(ServerRecord f, {bool playersExcludeBots = false}) {
-  if (f.bots > 0 && (playersExcludeBots || f.playersExcludeBots || f.bots > f.players)) {
-    return '${f.players} (${f.players + f.bots}) / ${f.max}';
-  }
-  if (f.bots > 0 && (f.bots < f.players || botsCertain(f))) return '${f.players - f.bots} (${f.players}) / ${f.max}';
-  return '${f.players} / ${f.max}';
+  final o = serverOccupancy(f, playersExcludeBots: playersExcludeBots);
+  final mx = f.max < 0 ? 0 : f.max;
+  return o.bots > 0 ? '${o.humans} (${o.total}) / $mx' : '${o.humans} / $mx';
 }
 
 /// Formats players text with a leading queue prefix when [queue] > 0 (e.g. `(+7) 100 / 100`).

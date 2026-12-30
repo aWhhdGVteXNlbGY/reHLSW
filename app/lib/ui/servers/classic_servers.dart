@@ -151,7 +151,7 @@ class _ClassicServersViewState extends State<ClassicServersView> {
   /// The width of the count line's text in [style] (its pixel face in the Original looks).
   static double _countWidth(ServersModel md, TextStyle style) => _textWidth(footerParts(md, withNote: false).map((p) => p.$1).join(), style);
 
-  late final FilterTyping _typing;
+  late FilterTyping _typing;
 
   /// Quick add's own text (05 L18a): never the map filter.
   final TextEditingController _quick = TextEditingController();
@@ -163,8 +163,21 @@ class _ClassicServersViewState extends State<ClassicServersView> {
   }
 
   @override
+  void didUpdateWidget(ClassicServersView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.model, widget.model)) {
+      _typing
+        ..flush()
+        ..dispose();
+      _typing = FilterTyping(widget.model);
+    }
+  }
+
+  @override
   void dispose() {
-    _typing.dispose();
+    _typing
+      ..flush()
+      ..dispose();
     _quick.dispose();
     super.dispose();
   }
