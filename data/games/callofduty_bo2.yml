@@ -12,4 +12,24 @@ games:
     identify:
       priority: 500
       match:
-        - gamename: T6.*
+        - gamename: 'P?T6.*'
+        - gamename: 'Plutonium T6.*'
+    modes:
+      dm: Free-for-all
+      tdm: Team Deathmatch
+      sd: Search and Destroy
+      dom: Domination
+      ctf: Capture the Flag
+      hq: Headquarters
+      koth: Hardpoint
+      dem: Demolition
+      conf: Kill Confirmed
+      gun: Gun Game
+      oic: One in the Chamber
+      sas: Sticks and Stones
+      shrp: Sharpshooter
+      zom: Zombies
+      zclassic: Zombies Classic
+      zstandard: Zombies Survival
+      zgrief: Zombies Grief
+      zturned: Zombies Turned

@@ -458,7 +458,7 @@ List<MtaEntry> parseMtaList(List<int> b, {int limit = 20000}) {
     final ver = String.fromCharCodes(b.sublist(q, q + vn));
     q += vn;
     final pw = q < end && b[q] == 1;
-    if (port > 0 && ip != '0.0.0.0') {
+    if (port > 0 && publicV4(ip)) {
       res.add(MtaEntry(ip, port, TextSafe.clean(name, 120), pl, mx, TextSafe.clean(ver, 20), pw));
     }
     p = end;

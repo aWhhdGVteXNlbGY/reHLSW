@@ -14,6 +14,19 @@ games:
       priority: 500
       match:
         - gamename: Call\ of\ Duty:\ World\ at\ War
+        - gamename: 'PT4(MP|SP)'
+        - gamename: 'Plutonium T4 (Singleplayer|Multiplayer)( \(r[0-9]+\))?'
+    modes:
+      dm: Free-for-all
+      tdm: Team Deathmatch
+      sd: Search and Destroy
+      dom: Domination
+      ctf: Capture the Flag
+      koth: Headquarters
+      sab: Sabotage
+      twar: War
+      zom: Zombies
+      cmp: Campaign Co-op
 
 join-templates:
   games:

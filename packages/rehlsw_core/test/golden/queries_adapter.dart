@@ -157,8 +157,9 @@ class QueriesAdapter extends AreaAdapter {
       case 'live-q3-urt-mode': // fix rule 36: the game's modes table and version in the detail
         m(m(m(e)['result'])['info'])['mode'] = 'Team Survivor';
         m(m(m(e)['result'])['info'])['version'] = '4.3.4 (P68)';
-      case 'q3-info': // ServerRecord.toJson now persists infoOnly for cache reload
+      case 'q3-info': // ServerRecord.toJson now persists infoOnly for cache reload; data fix: CoD MW3 modes table
         m(e)['infoOnly'] = true;
+        m(e)['mode'] = 'Team Deathmatch';
       case 'real-q3-players': // Q3 live now populates version, folder, rosterHash, and botsByServer (bot_minplayers=4 with all ping=0)
         m(m(m(e)['result'])['info'])['version'] = '1.36 (P71)';
         m(m(m(e)['result'])['info'])['folder'] = 'baseq3';
@@ -172,9 +173,10 @@ class QueriesAdapter extends AreaAdapter {
         ];
       case 'live-zandronum-none': // fix rule 74: the detail asks the server query with player flags (0x100000), then basic fallback
         m(e)['requests'] = ['ffc7000000f9061800xxxxxxxx', 'ffc7000000f9060800xxxxxxxx'];
-      case 'live-q3-getinfo-fallback': // fix: probe: getinfo games (CoD MW3/BO/BO2) ask getinfo directly without wasting 2s on getstatus
+      case 'live-q3-getinfo-fallback': // fix: probe: getinfo games (CoD MW3/BO/BO2) ask getinfo directly without wasting 2s on getstatus; CoD MW3 modes table
         m(e)['requests'] = ['ffffffff676574696e666f20787878'];
         m(m(m(e)['result'])['info'])['infoOnly'] = true;
+        m(m(m(e)['result'])['info'])['mode'] = 'Free-for-all';
       case 'live-gs1-players': // fix rule 91: queryPort + 1; primary NUL-free \status\ then NUL-free \basic\\info\\rules\ + \players\ fallback
         final info = m(m(e)['result'])['info'];
         if (info != null) m(info)['queryPort'] = (m(info)['queryPort']! as int) + 1;

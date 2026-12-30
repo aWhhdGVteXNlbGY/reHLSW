@@ -1656,12 +1656,19 @@ Future<MasterResult> mta05Master(QueryEnv env, GameDef d, String source, [Master
   if (a == null || a.status < 200 || a.status > 299) return const MasterResult([], 'The MTA 0.5 master server did not answer.');
   final list = parseMta05(utf8.decode(a.body, allowMalformed: true));
   if (list.isEmpty) return const MasterResult([], 'The MTA 0.5 master list is empty.');
-  final asked = await probeListed(env, d, [for (final x in list) if (x.port + 123 < 65536) Endpoint(x.host, x.port + 123)], run);
+  final seen = <String>{};
+  final validList = [
+    for (final x in list)
+      if (x.port + 123 < 65536 && seen.add('${x.host}:${x.port}')) x,
+  ].take(run.limit).toList();
+  if (validList.isEmpty) return const MasterResult([], 'The MTA 0.5 master list is empty.');
+  final asked = await probeListed(env, d, [for (final x in validList) Endpoint(x.host, x.port + 123)], run);
   final have = {for (final f in asked) '${f.host}:${f.port}'};
+  final haveQp = {for (final f in asked) '${f.host}:${f.queryPort > 0 ? f.queryPort : f.port}'};
   return MasterResult([
     ...asked,
-    for (final x in list)
-      if (!have.contains('${x.host}:${x.port}'))
+    for (final x in validList)
+      if (!have.contains('${x.host}:${x.port}') && !haveQp.contains('${x.host}:${x.port + 123}'))
         ServerRecord(
             name: x.name, game: d.name, players: x.players, max: x.max, map: x.map, pingMs: 0, host: x.host, port: x.port, queryPort: x.port + 123, version: '0.5'),
   ], '');

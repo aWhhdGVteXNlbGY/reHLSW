@@ -22,9 +22,10 @@ final RegExp _qcVersionRx = RegExp(r'^[A-Za-z0-9_]{1,20}:(\d{1,4}(?:\.\d{1,4}){1
 final RegExp _qcModeRx = RegExp(r'^([A-Za-z]{1,12}):');
 /// Rule 34a: not inside a word or number, a leading v allowed, one letter after it kept when no letter or digit follows.
 final RegExp _dottedVersionRx = RegExp(r'(?<![\w.])[vV]?(\d+(?:\.\d+)+(?:[a-z](?![A-Za-z0-9]))?)');
+final RegExp _revVersionRx = RegExp(r'^r\d{2,6}$', caseSensitive: false);
 final RegExp _digitRx = RegExp(r'\d');
 
-/// Version of the Quake 3 family: shortversion (else the number after "urt", else the first dotted number of version) and (Pprotocol).
+/// Version of the Quake 3 family: shortversion (else the number after "urt", else the first dotted number or rNNNN revision of version) and (Pprotocol).
 String q3Version(Map<String, String> kv) {
   var pr = sOf(kv, 'protocol').isNotEmpty ? sOf(kv, 'protocol') : sOf(kv, 'com_protocol');
   if (pr.length > 9) pr = pr.substring(0, 9);
@@ -32,10 +33,14 @@ String q3Version(Map<String, String> kv) {
   // CoD4X sends shortversion -
   if (!_digitRx.hasMatch(sv)) sv = '';
   if (sv.isEmpty) {
-    final ver = sOf(kv, 'version');
+    final ver = sOf(kv, 'version').trim();
     var m = _urtVersionRx.firstMatch(ver);
     m ??= _dottedVersionRx.firstMatch(ver);
-    if (m != null) sv = m.group(1)!;
+    if (m != null) {
+      sv = m.group(1)!;
+    } else if (_revVersionRx.hasMatch(ver)) {
+      sv = ver;
+    }
   }
   // DarkPlaces games (Xonotic) name it only in qcstatus: MODE:VERSION:...
   if (sv.isEmpty) sv = _qcVersionRx.firstMatch(sOf(kv, 'qcstatus'))?.group(1) ?? '';
@@ -158,7 +163,23 @@ abstract final class Q3Text {
   static String plain(String t) => strip(shown(TextSafe.stripControls(t)));
 }
 
-bool _locked(Map<String, String> kv) => iOf(kv, 'g_needpass') == 1 || iOf(kv, 'needpass') == 1 || iOf(kv, 'pswrd') == 1;
+bool _locked(Map<String, String> kv) =>
+    iOf(kv, 'g_needpass') == 1 ||
+    iOf(kv, 'needpass') == 1 ||
+    iOf(kv, 'pswrd') == 1 ||
+    iOf(kv, 'isPrivate') == 1 ||
+    sOf(kv, 'isPrivate').trim().toLowerCase() == 'true';
+
+bool _hasQ3Header(String t, String kind) {
+  final nl = t.indexOf('\n');
+  var head = nl < 0 ? t : t.substring(0, nl);
+  var i = 0;
+  while (i < head.length && head.codeUnitAt(i) == 0xFF) {
+    i++;
+  }
+  head = head.substring(i).trim();
+  return head == kind || head.startsWith('$kind ');
+}
 
 /// Mod folder of a Quake 3 family server: fs_game, else gamename (skipping CoD and the game's own name), else game.
 String _q3Folder(GameDef d, Map<String, String> kv) {
@@ -289,7 +310,7 @@ class Quake3Family extends QueryFamily {
       if (nq != null) return nq;
     }
     final t = latin1Of(r);
-    if (t.contains('statusResponse')) {
+    if (_hasQ3Header(t, 'statusResponse')) {
       final ls = t.split('\n');
       if (ls.length < 2) return null;
       final sk = rawKeyVals(ls[1], RawText.q3);
@@ -327,30 +348,35 @@ class Quake3Family extends QueryFamily {
         rosterHash: q3RosterHash(roster),
       );
     }
-    final i = t.indexOf('infoResponse');
-    if (i < 0) return null;
-    final nl = t.indexOf('\n', i);
+    if (!_hasQ3Header(t, 'infoResponse')) return null;
+    final nl = t.indexOf('\n');
     if (nl < 0) return null;
     final kv = rawKeyVals(trimEndChars(t.substring(nl + 1), '\n\x00'), RawText.q3);
     final cl = iOf(kv, 'clients');
     if (_isEmptyStatus(kv, cl)) return null;
     final hp = iOf(kv, 'hostport');
     final hasVer = sOf(kv, 'version').isNotEmpty || sOf(kv, 'shortversion').isNotEmpty || sOf(kv, 'qcstatus').isNotEmpty;
-    final bc = _q3BotCount(kv, clients: cl, ping0Bots: 0, isStatus: false, pingMs: pingMs, host: from.host);
+    final isIw4x = d.key == 'callofduty_mw2' || sOf(kv, 'gamename').toUpperCase().startsWith('IW4');
+    final iw4xBots = isIw4x ? tryInt(sOf(kv, 'bots').trim()) : null;
+    final hasIw4xBots = iw4xBots != null && iw4xBots >= 0 && iw4xBots <= 1000;
+    final bc = hasIw4xBots
+        ? (bots: iw4xBots, botsByServer: true)
+        : _q3BotCount(kv, clients: cl, ping0Bots: 0, isStatus: false, pingMs: pingMs, host: from.host);
     return ServerRecord(
-      name: sOf(kv, 'hostname'),
+      name: sOf(kv, 'hostname').isNotEmpty ? sOf(kv, 'hostname') : sOf(kv, 'sv_hostname'),
       game: d.name,
       players: cl,
       max: iOf(kv, 'sv_maxclients'),
       map: Q3Text.plain(sOf(kv, 'mapname')).trim(),
       pingMs: pingMs,
       host: from.host,
-      port: hp > 0 ? hp : from.port,
+      port: hp > 0 && hp <= 65535 ? hp : from.port,
       password: _locked(kv),
       folder: _q3Folder(d, kv),
       mode: q3ModeFor(d, kv),
       bots: bc.bots,
       botsByServer: bc.botsByServer,
+      playersExcludeBots: hasIw4xBots,
       version: q3Version(kv),
       raw: kv,
       desc: sOf(kv, 'gamename'),
@@ -364,7 +390,7 @@ class Quake3Family extends QueryFamily {
     final fa = [0];
     bool isInfo(Uint8List b) {
       final s = latin1Of(b);
-      return s.contains('infoResponse') && s.contains('\n');
+      return _hasQ3Header(s, 'infoResponse') && s.contains('\n');
     }
 
     if (d.probe == 'getinfo') {
@@ -372,7 +398,7 @@ class Quake3Family extends QueryFamily {
       c.sw.restart();
       final pk2 = await collect(udp, 600, sw: c.sw, first: fa, cancel: c.cancel, isLast: isInfo);
       for (final ib in pk2) {
-        if (!latin1Of(ib).contains('infoResponse')) continue;
+        if (!_hasQ3Header(latin1Of(ib), 'infoResponse')) continue;
         final inf = parseSafe(this, d, ib, c.ep, fa[0]);
         if (inf != null) {
           res.info = inf.copyWith(host: c.host, port: c.port);
@@ -403,7 +429,7 @@ class Quake3Family extends QueryFamily {
       sw: c.sw,
       first: fa,
       cancel: c.cancel,
-      isLast: (b) => latin1Of(b).contains('statusResponse'),
+      isLast: (b) => _hasQ3Header(latin1Of(b), 'statusResponse'),
     );
     if (c.isCancelled) return;
     var ping = fa[0];
@@ -411,7 +437,7 @@ class Quake3Family extends QueryFamily {
     (List<String>, Map<String, String>, List<PlayerInfo>)? parsed;
     for (final b in pk) {
       final s = latin1Of(b);
-      if (s.contains('statusResponse')) {
+      if (_hasQ3Header(s, 'statusResponse')) {
         sawStatus = true;
         parsed = parseStatus(s);
         if (parsed != null) break;
@@ -427,13 +453,13 @@ class Quake3Family extends QueryFamily {
         sw: c.sw,
         first: fa2,
         cancel: c.cancel,
-        isLast: (b) => latin1Of(b).contains('statusResponse'),
+        isLast: (b) => _hasQ3Header(latin1Of(b), 'statusResponse'),
       );
       if (c.isCancelled) return;
       if (fa2[0] > 0) ping = fa2[0];
       for (final b in pk2) {
         final s = latin1Of(b);
-        if (s.contains('statusResponse')) {
+        if (_hasQ3Header(s, 'statusResponse')) {
           parsed = parseStatus(s);
           if (parsed != null) break;
         }
@@ -446,7 +472,7 @@ class Quake3Family extends QueryFamily {
       c.sw.restart();
       final pk2 = await collect(udp, 600, sw: c.sw, first: fa, cancel: c.cancel, isLast: isInfo);
       for (final ib in pk2) {
-        if (!latin1Of(ib).contains('infoResponse')) continue;
+        if (!_hasQ3Header(latin1Of(ib), 'infoResponse')) continue;
         final inf = parseSafe(this, d, ib, c.ep, fa[0]);
         if (inf != null) {
           res.playersReceived = false;

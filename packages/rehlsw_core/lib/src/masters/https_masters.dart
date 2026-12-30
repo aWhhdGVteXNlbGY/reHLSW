@@ -254,6 +254,20 @@ Future<MasterResult> tribesNextMaster(QueryEnv env, GameDef d, String source, [M
 
 const String plutoniumUrl = 'https://plutonium.pw/api/servers';
 
+final RegExp _bareProtoVerRx = RegExp(r'^P\d+$');
+
+ServerRecord _enrichJsonVersion(ServerRecord live, Map<String, ServerRecord> byAddr) {
+  final lver = live.version.trim();
+  if (lver.isNotEmpty && !_bareProtoVerRx.hasMatch(lver)) return live;
+  final qp = live.queryPort > 0 ? live.queryPort : live.port;
+  final j = byAddr['${live.host}:$qp'] ?? byAddr['${live.host}:${live.port}'];
+  if (j == null) return live;
+  final jver = j.version.trim();
+  if (jver.isEmpty || _bareProtoVerRx.hasMatch(jver)) return live;
+  final merged = lver.isEmpty ? jver : '$jver ($lver)';
+  return live.copyWith(version: merged);
+}
+
 Future<MasterResult> plutoniumMaster(QueryEnv env, GameDef d, String source, [MasterRun run = const MasterRun()]) async {
   final game = sourceArg(source);
   final url = _listUrl(env, 'plutonium', plutoniumUrl);
@@ -275,12 +289,27 @@ Future<MasterResult> plutoniumMaster(QueryEnv env, GameDef d, String source, [Ma
   }
   if (jsonRows.isEmpty) return const MasterResult([], 'The Plutonium list has no servers of this game right now.');
   if (!run.collect) run.listed?.call(jsonRows);
-  final asked = await probeListed(env, d, [for (final r in jsonRows) Endpoint(r.host, r.port)], run);
+  final byAddr = <String, ServerRecord>{for (final r in jsonRows) '${r.host}:${r.port}': r};
+  final probeRun = run.found == null
+      ? run
+      : MasterRun(
+          collect: run.collect,
+          limit: run.limit,
+          progress: run.progress,
+          listed: run.listed,
+          found: (f) => run.found!(_enrichJsonVersion(f, byAddr)),
+          cancelled: run.cancelled,
+        );
+  final asked = [
+    for (final f in await probeListed(env, d, [for (final r in jsonRows) Endpoint(r.host, r.port)], probeRun))
+      _enrichJsonVersion(f, byAddr),
+  ];
   final got = {for (final f in asked) '${f.host}:${f.port}'};
+  final byQp = {for (final f in asked) '${f.host}:${f.queryPort > 0 ? f.queryPort : f.port}'};
   final rows = [
     ...asked,
     for (final r in jsonRows)
-      if (!got.contains('${r.host}:${r.port}')) r,
+      if (!got.contains('${r.host}:${r.port}') && !byQp.contains('${r.host}:${r.port}')) r,
   ];
   return MasterResult(rows, rows.isEmpty ? 'The list named servers but none answered.' : '');
 }
@@ -408,7 +437,30 @@ Future<MasterResult> mtaMaster(QueryEnv env, GameDef d, String source, [MasterRu
   if (a == null || a.status < 200 || a.status > 299) return const MasterResult([], 'The MTA master server did not answer.');
   final entries = parseMtaList(a.body);
   if (entries.isEmpty) return const MasterResult([], 'The MTA master list could not be read.');
-  final qeps = [for (final e in entries) if (e.port + 123 < 65536) Endpoint(e.host, e.port + 123)];
+  final byQuery = <Endpoint, MtaEntry>{};
+  for (final e in entries) {
+    final qp = e.port + 123;
+    if (qp < 65536) byQuery.putIfAbsent(Endpoint(e.host, qp), () => e);
+  }
+  final qeps = targets(byQuery.keys).take(run.limit).toList();
+  if (!run.collect && qeps.isNotEmpty) {
+    run.listed?.call([
+      for (final qp in qeps)
+        ServerRecord(
+          name: byQuery[qp]!.name,
+          game: d.name,
+          players: byQuery[qp]!.players,
+          max: byQuery[qp]!.max,
+          map: '',
+          pingMs: 0,
+          host: qp.host,
+          port: byQuery[qp]!.port,
+          password: byQuery[qp]!.password,
+          version: byQuery[qp]!.version,
+          queryPort: qp.port,
+        ),
+    ]);
+  }
   final rows = await probeListed(env, d, qeps, run);
   return MasterResult(rows, rows.isEmpty ? 'The master server listed servers but none answered.' : '');
 }
@@ -933,19 +985,25 @@ List<ServerRecord> parseIw4x(String json, GameDef d) {
     final name = TextSafe.clean(rawHost, 128).trim();
     final gt = s(item['gametype'], 32);
     final gtDisplay = s(item['gametype_display'], 48);
-    final mode = gt.isNotEmpty && d.modes != null ? tableMode(d, gt) : (gtDisplay.isNotEmpty ? gtDisplay : gt);
+    final mapped = gt.isNotEmpty && d.modes != null ? tableMode(d, gt) : '';
+    final mode = (mapped.isNotEmpty && mapped != gt) ? mapped : (gtDisplay.isNotEmpty ? gtDisplay : gt);
     final protoRaw = item['protocol'];
     final proto = protoRaw is int && protoRaw > 0 && protoRaw < 100000 ? protoRaw : 0;
     final ver = s(item['version'], 24);
     final version = ver.isNotEmpty ? ver : (proto > 0 ? 'P$proto' : '');
     final priv = item['isPrivate'];
     final locked = priv == 1 || priv == true || item['password'] == true;
+    final rawBots = item['bots'];
+    final parsedBots = rawBots is int ? rawBots : (rawBots is String ? tryInt(rawBots.trim()) : null);
+    final hasBots = parsedBots != null && parsedBots >= 0 && parsedBots <= 1000;
     out.add(ServerRecord(
       name: name.isNotEmpty ? name : '$ip:$port',
       game: d.name,
       players: n(item['clients']),
       max: n(item['sv_maxclients']),
-      bots: n(item['bots']),
+      bots: hasBots ? parsedBots : 0,
+      botsByServer: hasBots,
+      playersExcludeBots: true,
       map: s(item['mapname'], 64),
       folder: s(item['fs_game'], 64),
       mode: mode,
@@ -973,12 +1031,27 @@ Future<MasterResult> iw4xMaster(QueryEnv env, GameDef d, String source, [MasterR
   final list = parseIw4x(utf8.decode(a.body, allowMalformed: true), d).take(run.limit).toList();
   if (list.isEmpty) return const MasterResult([], 'The IW4x server list has no servers right now.');
   if (!run.collect) run.listed?.call(list);
-  final asked = await probeListed(env, d, [for (final x in list) Endpoint(x.host, x.port)], run);
+  final byAddr = <String, ServerRecord>{for (final x in list) '${x.host}:${x.port}': x};
+  final probeRun = run.found == null
+      ? run
+      : MasterRun(
+          collect: run.collect,
+          limit: run.limit,
+          progress: run.progress,
+          listed: run.listed,
+          found: (f) => run.found!(_enrichJsonVersion(f, byAddr)),
+          cancelled: run.cancelled,
+        );
+  final asked = [
+    for (final f in await probeListed(env, d, [for (final x in list) Endpoint(x.host, x.port)], probeRun))
+      _enrichJsonVersion(f, byAddr),
+  ];
   final got = {for (final f in asked) '${f.host}:${f.port}'};
+  final byQp = {for (final f in asked) '${f.host}:${f.queryPort > 0 ? f.queryPort : f.port}'};
   return MasterResult([
     ...asked,
     for (final x in list)
-      if (!got.contains('${x.host}:${x.port}')) x,
+      if (!got.contains('${x.host}:${x.port}') && !byQp.contains('${x.host}:${x.port}')) x,
   ]);
 }
 

@@ -16,3 +16,17 @@ games:
       match:
         - gamename: IW4.*
         - protocol: '142|152|153'
+    modes:
+      dm: Free-for-all
+      war: Team Deathmatch
+      sd: Search and Destroy
+      dom: Domination
+      koth: Headquarters
+      sab: Sabotage
+      ctf: Capture the Flag
+      dd: Demolition
+      gtnw: Global Thermonuclear War
+      conf: Kill Confirmed
+      gun: Gun Game
+      infect: Infected
+      oneflag: One Flag CTF

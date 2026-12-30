@@ -109,4 +109,48 @@ void main() {
     expect(listKeeps(cat, l4d2, l4d2Rec), isTrue);
     expect(listKeeps(cat, l4d1, l4d2Rec), isFalse);
   });
+
+  test('Plutonium CoD WaW/BO/BO2 aliases and CoD4X protocol 17..21 keep live servers without colliding with UO', () {
+    expect(keepers({'gamename': 'Call of Duty: World at War', 'protocol': '101'}), ['callofduty_waw']);
+    expect(keepers({'gamename': 'PT4SP', 'protocol': '62'}), ['callofduty_waw']);
+    expect(keepers({'gamename': 'PT4MP', 'protocol': '101'}), ['callofduty_waw']);
+    expect(keepers({'gamename': 'Plutonium T4 Singleplayer (r4060)', 'protocol': '62'}), ['callofduty_waw']);
+    expect(keepers({'gamename': 'Plutonium T4 Multiplayer', 'protocol': '101'}), ['callofduty_waw']);
+    expect(keepers({'gamename': 'PT5MP', 'protocol': '146'}), ['callofduty_bo']);
+    expect(keepers({'gamename': 'Plutonium T5 Multiplayer', 'protocol': '146'}), ['callofduty_bo']);
+    expect(keepers({'gamename': 'PT6ZM', 'protocol': '21810'}), ['callofduty_bo2']);
+    expect(keepers({'gamename': 'Plutonium T6 Zombies', 'protocol': '21810'}), ['callofduty_bo2']);
+
+    // CoD4X getinfo-only replies on protocols 17..21 require ki and never collide with CoD UO 21/22.
+    expect(keepers({'ki': '1', 'protocol': '21', 'hostname': 'CoD4X v21'}), ['callofduty4']);
+    expect(keepers({'ki': '1', 'protocol': '17', 'hostname': 'CoD4X v17'}), ['callofduty4']);
+    expect(keepers({'ki': '1', 'protocol': '16', 'hostname': 'Unknown'}), isNot(contains('callofduty4')));
+    expect(keepers({'ki': '1', 'protocol': '22', 'hostname': 'Unknown'}), isNot(contains('callofduty4')));
+    expect(keepers({'protocol': '21', 'hostname': 'No ki'}), isNot(contains('callofduty4')));
+    expect(keepers({'gamename': 'CoD:United Offensive', 'protocol': '21'}), ['callofduty_uo']);
+    expect(keepers({'gamename': 'Call of Duty', 'protocol': '21'}), ['callofduty_uo']);
+    expect(keepers({'gamename': 'Call of Duty', 'ki': '1', 'protocol': '21'}), ['callofduty_uo']);
+  });
+
+  test('Counter-Strike: Source keeps csso (Source Offensive) on AppID 240 and rejects unrelated folders or apps', () {
+    final css = cat.byKey('cs_source')!;
+    final cssoRec = ServerRecord(
+      name: 'CS:SO v2.1 [Official]',
+      game: '',
+      players: 6,
+      max: 32,
+      map: 'de_mirage_go',
+      pingMs: 20,
+      host: '198.51.100.30',
+      port: 27015,
+      folder: 'csso',
+      appId: 240,
+      raw: {'appid': '240', 'folder': 'csso'},
+    );
+    final badFolder = cssoRec.copyWith(folder: 'other_mod', raw: {'appid': '240', 'folder': 'other_mod'});
+    final badApp = cssoRec.copyWith(appId: 730, raw: {'appid': '730', 'folder': 'csso'});
+    expect(listKeeps(cat, css, cssoRec), isTrue);
+    expect(listKeeps(cat, css, badFolder), isFalse);
+    expect(listKeeps(cat, css, badApp), isFalse);
+  });
 }

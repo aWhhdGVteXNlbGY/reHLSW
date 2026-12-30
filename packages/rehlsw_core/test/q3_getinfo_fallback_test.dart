@@ -257,4 +257,38 @@ void main() {
       expect(seen[2].$1 - seen[1].$1, greaterThanOrEqualTo(4000));
     }
   });
+
+  test('Q3 parser matches header line only, falls back to sv_hostname on infoResponse, parses isPrivate and rNNNN version', () {
+    final mw2 = cat.byKey('callofduty_mw2')!;
+    final fam = Families().of(mw2)!;
+    final trickyInfo = Uint8List.fromList([
+      ...ff4,
+      ...latin1.encode(
+        'infoResponse\n\\sv_hostname\\statusResponse Trap\\gamename\\IW4\\protocol\\153\\version\\r5167\\isPrivate\\1\\clients\\3\\bots\\5\\sv_maxclients\\18\\gametype\\dom\\mapname\\mp_rust',
+      ),
+    ]);
+    final rec = fam.parse(mw2, trickyInfo, const Endpoint('198.51.100.70', 28960), 22)!;
+    expect(rec.name, 'statusResponse Trap');
+    expect(rec.password, isTrue);
+    expect(rec.version, 'r5167 (P153)');
+    expect(rec.mode, 'Domination');
+    expect(rec.players, 3);
+    expect(rec.bots, 5);
+    expect(rec.botsByServer, isTrue);
+    expect(rec.playersExcludeBots, isTrue);
+
+    // Malformed header token must be rejected; overflowing hostport falls back to from.port.
+    final badHeader = Uint8List.fromList([
+      ...ff4,
+      ...latin1.encode('notinfoResponse\n\\hostname\\Bad\\mapname\\mp_rust\\sv_maxclients\\18'),
+    ]);
+    expect(fam.parse(mw2, badHeader, const Endpoint('198.51.100.70', 28960), 22), isNull);
+
+    final badHostPort = Uint8List.fromList([
+      ...ff4,
+      ...latin1.encode('infoResponse\n\\hostname\\Overflow\\gamename\\IW4\\protocol\\153\\hostport\\65536\\clients\\1\\sv_maxclients\\18\\mapname\\mp_rust'),
+    ]);
+    final overflowRec = fam.parse(mw2, badHostPort, const Endpoint('198.51.100.71', 28960), 22)!;
+    expect(overflowRec.port, 28960);
+  });
 }

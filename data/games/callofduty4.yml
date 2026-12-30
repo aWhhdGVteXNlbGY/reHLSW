@@ -27,7 +27,7 @@ games:
       match:
         - gamename: Call\ of\ Duty\ 4
         - ki: .*   # getinfo answers of CoD4 X servers that ignore getstatus
-          protocol: '[1-8]'
+          protocol: '[1-8]|1[7-9]|2[01]'
     modes:   # g_gametype
       dm: Free-for-all
       war: Team Deathmatch

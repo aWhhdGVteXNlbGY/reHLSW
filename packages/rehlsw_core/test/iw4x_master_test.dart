@@ -319,5 +319,114 @@ void main() {
       expect(httpsRes.ip, '198.51.100.6');
       expect(httpsRes.port, 443);
     });
+
+    test('IW4x preserves playersExcludeBots occupancy, gametype_display for custom modes, UDP bots/isPrivate/version, and hostport dedup', () async {
+      final json = jsonEncode({
+        'servers': [
+          {
+            'hostname': 'Mixed Bots',
+            'gamename': 'IW4',
+            'bots': 1,
+            'version': 'r5292',
+            'clients': 13,
+            'gametype': 'war',
+            'gametype_display': 'Team Deathmatch',
+            'sv_maxclients': 18,
+            'protocol': 153,
+            'mapname': 'mp_terminal',
+            'ip': '38.54.104.20',
+            'port': 28960,
+          },
+          {
+            'hostname': 'Equal Bots',
+            'gamename': 'IW4',
+            'bots': 4,
+            'version': 'r5292',
+            'clients': 4,
+            'gametype': 'xpapadx_esd',
+            'gametype_display': 'Extreme S&D',
+            'sv_maxclients': 18,
+            'protocol': 153,
+            'mapname': 'mp_highrise',
+            'ip': '38.54.104.21',
+            'port': 28960,
+          },
+          {
+            'hostname': 'Private IP Ignored By Live Index',
+            'gamename': 'IW4',
+            'ip': '192.168.1.50',
+            'port': 28960,
+            'clients': 1,
+            'sv_maxclients': 18,
+          },
+          {
+            'hostname': 'Negative Bots',
+            'gamename': 'IW4',
+            'bots': -1,
+            'ip': '38.54.104.22',
+            'port': 28960,
+            'clients': 2,
+            'sv_maxclients': 18,
+          },
+          {
+            'hostname': 'Huge Bots',
+            'gamename': 'IW4',
+            'bots': 9999,
+            'ip': '38.54.104.23',
+            'port': 28960,
+            'clients': 2,
+            'sv_maxclients': 18,
+          },
+        ],
+      });
+      final rows = parseIw4x(json, mw2);
+      expect(rows.length, 4);
+      expect(rows[0].playersExcludeBots, isTrue);
+      expect(rows[0].botsByServer, isTrue);
+      expect(serverOccupancy(rows[0]).humans, 13);
+      expect(serverOccupancy(rows[0]).total, 14);
+      expect(rows[0].mode, 'Team Deathmatch');
+      expect(rows[1].mode, 'Extreme S&D');
+      expect(serverOccupancy(rows[1]).humans, 4);
+      expect(serverOccupancy(rows[1]).total, 8);
+      expect((rows[2].bots, rows[2].botsByServer), (0, false));
+      expect((rows[3].bots, rows[3].botsByServer), (0, false));
+
+      // parseIw4xLive rejects private/invalid IPs, out-of-range bots as authoritative, and preserves occupancy/mode
+      expect(parseIw4xLive(json, mw2, '192.168.1.50', '192.168.1.50', 28960), isNull);
+      final liveDetail = parseIw4xLive(json, mw2, '38.54.104.21', '38.54.104.21', 28960);
+      expect(liveDetail?.info?.mode, 'Extreme S&D');
+      expect(liveDetail?.info?.playersExcludeBots, isTrue);
+      expect(liveDetail?.info?.botsByServer, isTrue);
+      final negLive = parseIw4xLive(json, mw2, '38.54.104.22', '38.54.104.22', 28960);
+      expect((negLive?.info?.bots, negLive?.info?.botsByServer), (0, false));
+      final hugeLive = parseIw4xLive(json, mw2, '38.54.104.23', '38.54.104.23', 28960);
+      expect((hugeLive?.info?.bots, hugeLive?.info?.botsByServer), (0, false));
+
+      // UDP infoResponse parses IW4x bots, isPrivate, rNNNN version, and hostport deduplicates without double rows
+      final clock = FakeClock();
+      final net = FakeNetwork(clock, replyDelayMs: 12);
+      net.web[iw4xUrl] = (_, _) => HttpAnswer(200, Uint8List.fromList(utf8.encode(json)));
+      net.udpServer('38.54.104.20', 28960).on(
+        q3GetInfo,
+        [
+          _q3Info(r'\hostname\^1Mixed Bots\gamename\IW4\protocol\153\version\r5292\bots\8\clients\2\sv_maxclients\18\isPrivate\1\gametype\war\mapname\mp_terminal\hostport\28970'),
+        ],
+      );
+      final env = QueryEnv(catalog: cat, net: net, clock: clock);
+      final res = await clock.run(() => iw4xMaster(env, mw2, 'iw4x:$iw4xUrl'));
+      expect(res.rows.length, 4);
+      final live = res.rows.firstWhere((r) => r.host == '38.54.104.20');
+      expect(live.port, 28970);
+      expect(live.queryPort, 28960);
+      expect(live.password, isTrue);
+      expect(live.bots, 8);
+      expect(live.botsByServer, isTrue);
+      expect(live.playersExcludeBots, isTrue);
+      expect(serverOccupancy(live).humans, 2);
+      expect(serverOccupancy(live).total, 10);
+      expect(live.version, 'r5292 (P153)');
+      expect(live.mode, 'Team Deathmatch');
+    });
   });
 }
