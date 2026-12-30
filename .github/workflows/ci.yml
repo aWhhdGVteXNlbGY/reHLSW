@@ -572,6 +572,63 @@ jobs:
             exit 1
           fi
 
+  linux-app-trial:
+    needs: [guard]
+    if: needs.guard.outputs.run_builds == 'true'
+    continue-on-error: true
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2]
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2
+        with:
+          flutter-version: '3.50.1'
+          channel: stable
+          cache: true
+
+      - name: Dependencies
+        run: |
+          (cd app && flutter pub get --enforce-lockfile)
+
+      - name: Trial app tests on Ubuntu (shard ${{ matrix.shard }})
+        run: |
+          set -euo pipefail
+          mkdir -p dist/trial
+          mapfile -t all < <(cd app && find test -type f -name '*_test.dart' | LC_ALL=C sort)
+          shard="${{ matrix.shard }}"
+          files=()
+          for ((i = 0; i < ${#all[@]}; i++)); do
+            if (( i % 3 == shard )); then
+              files+=("${all[$i]}")
+            fi
+          done
+          echo "Running ${#files[@]} of ${#all[@]} app test files on Ubuntu (shard $shard)"
+          report="$(pwd)/dist/trial/shard-${shard}.json"
+          set +e
+          (cd app && flutter test -j 2 -r failures-only --exclude-tags ux-crawl,slow,live,rcon-live,win-only --file-reporter "json:${report}" "${files[@]}")
+          status=$?
+          set -e
+          if [ -s "$report" ]; then
+            summary="$(dart tools/qa/results.dart "$report" || true)"
+            echo "TRIAL_SUMMARY shard=${shard} files=${#files[@]} exit=${status} ${summary}"
+            {
+              echo "### Ubuntu App Trial (shard ${shard})"
+              echo "- Files: ${#files[@]} of ${#all[@]}"
+              echo "- Exit: ${status}"
+              echo "- Counts: \`${summary}\`"
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit "$status"
+
   ci-required:
     name: ci / required
     needs: [guard, static, windows-build, windows-core, windows-app, linux-tests, linux-build, web]

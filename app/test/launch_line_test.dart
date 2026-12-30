@@ -391,7 +391,7 @@ void main() {
     expect(l.started, isEmpty, reason: 'nothing starts before the answer');
     await t.pumpWidget(const SizedBox());
     await settle(t);
-  }, skip: !Platform.isWindows);
+  }, skip: !Platform.isWindows, tags: const <String>['win-only']);
 
   testWidgets('05 L36a, 07 J10g: Game options... of the row menu and Open game folder of the game menu act on the chosen version', (t) async {
     final opened = <String>[];

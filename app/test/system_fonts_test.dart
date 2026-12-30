@@ -91,5 +91,5 @@ void main() {
     for (final f in <String>['Arial', 'Consolas', 'Courier New', 'Lucida Console', 'Tahoma']) {
       expect(fonts, contains(f));
     }
-  }, skip: !Platform.isWindows);
+  }, skip: !Platform.isWindows, tags: const <String>['win-only']);
 }

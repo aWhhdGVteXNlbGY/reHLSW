@@ -463,6 +463,6 @@ void main() {
         await t.pump();
         await t.pumpWidget(const SizedBox());
       }
-    });
+    }, tags: const <String>['win-only']);
   });
 }

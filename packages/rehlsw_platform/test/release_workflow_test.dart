@@ -268,7 +268,7 @@ void main() {
     final jobs = ['static', 'windows-build', 'windows-core', 'windows-app', 'linux-tests', 'linux-build', 'web'];
     for (var i = 0; i < jobs.length; i++) {
       final start = ci.indexOf('  ${jobs[i]}:');
-      final end = i + 1 < jobs.length ? ci.indexOf('  ${jobs[i + 1]}:') : ci.indexOf('  ci-required:');
+      final end = i + 1 < jobs.length ? ci.indexOf('  ${jobs[i + 1]}:') : ci.indexOf('  linux-app-trial:');
       expect(start, greaterThan(0), reason: jobs[i]);
       expect(end, greaterThan(start), reason: jobs[i]);
       final section = ci.substring(start, end);
@@ -281,9 +281,15 @@ void main() {
       }
     }
 
+    final trialSection = ci.substring(ci.indexOf('  linux-app-trial:'), ci.indexOf('  ci-required:'));
+    expect(trialSection, contains('needs: [guard]'));
+    expect(trialSection, contains("if: needs.guard.outputs.run_builds == 'true'"));
+    expect(trialSection, contains('continue-on-error: true'));
+
     final reqSection = ci.substring(ci.indexOf('  ci-required:'));
     expect(reqSection, contains('name: ci / required'));
     expect(reqSection, contains('if: always()'));
+    expect(reqSection, isNot(contains('linux-app-trial')));
     for (final j in ['guard', ...jobs]) {
       expect(reqSection, contains(j));
     }

@@ -74,7 +74,7 @@ void main() {
     await t.pump();
     expect(await asked, 'Cancel');
     await t.pumpWidget(const SizedBox());
-  });
+  }, tags: const <String>['win-only']);
 
   testWidgets('runInDialogWindow supports non-modal windows with per-key deduplication and stagger', (t) async {
     dialogWindows = true;
