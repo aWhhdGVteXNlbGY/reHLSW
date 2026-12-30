@@ -80,6 +80,7 @@ bool _lateProbeAnswer(String t, Uint8List? accepted, Uint8List b) {
 final RegExp _perPlayer = RegExp(
     r'^(player|playername|frags|score|ping|team|teamname|deaths|kills|skill|mesh|skin|face|character|ngsecret|keyhash|squad)_\d+$',
     caseSensitive: false);
+final RegExp _playerKey = RegExp(r'^(playername|player|frags|score|kills|ping|team|deaths)_(\d+)$', caseSensitive: false);
 final RegExp _playerField = RegExp(r'\\(playername|player|frags|score|kills|ping|team|deaths)_(\d+)\\([^\\]*)', caseSensitive: false);
 final RegExp _queryIdFrag = RegExp(r'\\queryid\\(\d+)\.(\d+)', caseSensitive: false);
 final RegExp _queryIdInt = RegExp(r'\\queryid\\(\d+)(?:\\|$)', caseSensitive: false);
@@ -443,7 +444,6 @@ class Gamespy1Family extends QueryFamily {
       return cmp != 0 ? cmp : a.$1.compareTo(b.$1);
     });
     final texts = [for (final x in indexed) x.$2];
-    final all = texts.join();
     for (final t in texts) {
       if (t.contains(r'\hostname\')) {
         // rule 91: the query port it was asked on (the parser sees the game port address)
@@ -454,13 +454,36 @@ class Gamespy1Family extends QueryFamily {
     var pwFromAny = false;
     final seen = <String>{};
     final seenMut = <String>{};
+    final dict = <int, ({String name, int score, String ping, String team, int? deaths})>{};
+    void putPlayer(String field, String idxText, String val) {
+      final i = tryInt(idxText);
+      if (i == null || i < 0 || i > 4096) return;
+      final e = dict[i] ?? (name: '', score: 0, ping: '', team: '', deaths: null);
+      dict[i] = switch (field) {
+        'player' || 'playername' => (name: val, score: e.score, ping: e.ping, team: e.team, deaths: e.deaths),
+        'frags' || 'score' || 'kills' => (name: e.name, score: tryInt(val) ?? 0, ping: e.ping, team: e.team, deaths: e.deaths),
+        'team' => (name: e.name, score: e.score, ping: e.ping, team: val, deaths: e.deaths),
+        'deaths' => (name: e.name, score: e.score, ping: e.ping, team: e.team, deaths: tryInt(val)),
+        _ => (name: e.name, score: e.score, ping: val.trim(), team: e.team, deaths: e.deaths),
+      };
+    }
+
+    var misalignedPlayers = texts.any((t) => t.isNotEmpty && !t.startsWith(r'\'));
+    var valuePlayerHits = 0;
     for (final t in texts) {
-      final parts = t.split(r'\');
-      for (var i = 1; i + 1 < parts.length; i += 2) {
-        final k = parts[i];
+      for (final (k, rawV) in keyValPairs(t)) {
         final kl = k.toLowerCase();
-        final v = gs1Field(parts[i + 1]);
+        final v = gs1Field(rawV);
         if (kl == 'password' && gs1Password(v)) pwFromAny = true;
+        final pm = _playerKey.firstMatch(kl);
+        if (pm != null) {
+          putPlayer(pm.group(1)!, pm.group(2)!, v);
+          continue;
+        }
+        if (_playerKey.hasMatch(rawV)) {
+          valuePlayerHits++;
+          if (valuePlayerHits >= 2) misalignedPlayers = true;
+        }
         if (!c.rules || res.rules.length >= 512) continue;
         if (kl == 'queryid' || kl == 'final' || kl == 'statusresponse' || kl == 'eof' || _perPlayer.hasMatch(k)) continue;
         if (kl == 'mutator') {
@@ -473,19 +496,12 @@ class Gamespy1Family extends QueryFamily {
         res.rules.add((k, v));
       }
     }
-    final dict = <int, ({String name, int score, String ping, String team, int? deaths})>{};
-    for (final m in _playerField.allMatches(all)) {
-      final i = tryInt(m.group(2));
-      if (i == null || i < 0 || i > 4096) continue;
-      final e = dict[i] ?? (name: '', score: 0, ping: '', team: '', deaths: null);
-      final v = gs1Field(m.group(3)!);
-      dict[i] = switch (m.group(1)!.toLowerCase()) {
-        'player' || 'playername' => (name: v, score: e.score, ping: e.ping, team: e.team, deaths: e.deaths),
-        'frags' || 'score' || 'kills' => (name: e.name, score: tryInt(v) ?? 0, ping: e.ping, team: e.team, deaths: e.deaths),
-        'team' => (name: e.name, score: e.score, ping: e.ping, team: v, deaths: e.deaths),
-        'deaths' => (name: e.name, score: e.score, ping: e.ping, team: e.team, deaths: tryInt(v)),
-        _ => (name: e.name, score: e.score, ping: v.trim(), team: e.team, deaths: e.deaths),
-      };
+    if (misalignedPlayers) {
+      dict.clear();
+      final all = texts.join();
+      for (final m in _playerField.allMatches(all)) {
+        putPlayer(m.group(1)!.toLowerCase(), m.group(2)!, gs1Field(m.group(3)!));
+      }
     }
     final keys = dict.keys.toList()..sort();
     for (final k in keys) {
@@ -552,9 +568,9 @@ class Gamespy1Family extends QueryFamily {
         final statusTracker = _Gs1Tracker(1);
         final gk = await collect(c.udp, 500, cancel: c.cancel, isLast: statusTracker.add);
         final gt = [for (final b in gk) if (b.isNotEmpty && b[0] == 0x5C) latin1Of(b)].join();
-        final gp = gt.split(r'\');
-        for (var i = 1; i + 1 < gp.length && res.rules.length < 512; i += 2) {
-          if (gp[i] != 'queryid' && gp[i] != 'final') res.rules.add((gp[i], gp[i + 1]));
+        for (final (k, v) in keyValPairs(gt)) {
+          if (res.rules.length >= 512) break;
+          if (k != 'queryid' && k != 'final') res.rules.add((k, v));
         }
       }
       if (c.isCancelled) return;

@@ -459,9 +459,8 @@ class Quake3Family extends QueryFamily {
       return;
     }
     final (lines, kv, pls) = parsed;
-    final parts = lines[1].split(r'\');
-    for (var i = 1; i + 1 < parts.length; i += 2) {
-      res.rules.add((parts[i], rawText(parts[i + 1], RawText.q3)));
+    for (final (k, v) in keyValPairs(lines[1])) {
+      res.rules.add((k, rawText(v, RawText.q3)));
     }
     res.players.addAll(pls);
     res.playersReceived = true;

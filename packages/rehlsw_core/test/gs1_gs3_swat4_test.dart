@@ -49,6 +49,44 @@ void main() {
     expect(light.rules, isEmpty);
   });
 
+  test('GS1 handles double-backslash empty keys, empty values, non-contiguous player indices, and player-like values', () async {
+    final ut = cat.byKey('ut99')!;
+    final clock = FakeClock();
+    final net = FakeNetwork(clock, replyDelayMs: 10);
+    const host = '198.51.100.75';
+    net.udpServer(host, 7778)
+      ..on(latin1Bytes(r'\status\'), [
+        latin1Bytes(
+          r'\gamename\ut\queryid\1.1\\hostname\Double Slash UT\hostport\7777\mapname\DM-Deck16'
+          r'\password\\adminname\player_0\numplayers\3\maxplayers\16\mutator\InstaGib'
+          r'\player_1\Alpha\frags_1\10\ping_1\25\player_2\Beta\frags_2\7\ping_2\30'
+          r'\player_4\Delta\frags_4\3\ping_4\55\final\',
+        ),
+      ]);
+
+    final env = QueryEnv(catalog: cat, net: net, clock: clock);
+    final live = await clock.run(() => Queries(env).live(ut, host, 7777, queryPort: 7778));
+    expect(live.info?.name, 'Double Slash UT');
+    expect(live.info?.port, 7777);
+    expect(live.info?.map, 'DM-Deck16');
+    expect(live.info?.password, isFalse);
+    expect(live.rule('mutator'), 'InstaGib');
+    expect(live.rule('adminname'), 'player_0');
+    expect(live.players.map((p) => p.name).toList(), ['Alpha', 'Beta', 'Delta']);
+    expect(live.players.map((p) => p.score).toList(), [10, 7, 3]);
+
+    // Embedded backslash in hostname and continuation fragment without leading backslash still recover players.
+    const host2 = '198.51.100.76';
+    net.udpServer(host2, 7778)
+      ..on(latin1Bytes(r'\status\'), [
+        latin1Bytes(r'\hostname\Clan\Tag\mapname\DM-Face\numplayers\2\maxplayers\16\player_0\A\B\frags_0\5\ping_0\20\player_1\Al'),
+        latin1Bytes(r'pha\frags_1\9\ping_1\35\final\'),
+      ]);
+    final live2 = await clock.run(() => Queries(env).live(ut, host2, 7777, queryPort: 7778));
+    expect(live2.players.map((p) => p.name).toList(), ['A', 'Alpha']);
+    expect(live2.players.map((p) => p.score).toList(), [5, 9]);
+  });
+
   test('GS3 split tracker exits immediately without silence wait and normalizes Pac -> PAC', () async {
     final named = gs3NameTeams([const PlayerInfo('A', 10, '20', team: '1'), const PlayerInfo('B', 5, '25', team: '2')], ['Pac', 'EU']);
     expect([for (final p in named) p.team], ['PAC', 'EU']);

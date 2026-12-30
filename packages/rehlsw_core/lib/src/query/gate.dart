@@ -394,6 +394,71 @@ class MasterGate {
     }
   }
 
+  static const int _json333MaxStaleMs = 60 * 60 * 1000;
+
+  final Map<String, ({int atMs, int savedAtMs, List<Endpoint> eps, bool answered})> _json333Cache = {};
+
+  /// Checks the per-gamename 333networks JSON cooldown ([cooldownMs], 0 = always allowed).
+  /// Returns null when a fresh HTTP query is permitted (stamping the reservation atomically while
+  /// preserving the last good endpoints up to 1 hour in case the refresh fails),
+  /// or returns the cached endpoints to reuse while the cooldown is active.
+  ({List<Endpoint> eps, bool answered})? takeJson333Slot(String gamename, int cooldownMs) {
+    if (cooldownMs <= 0) return null;
+    final key = gamename.trim().toLowerCase();
+    final now = clock.nowMs();
+    final prev = _json333Cache[key];
+    final prevFresh = prev != null &&
+        prev.answered &&
+        prev.savedAtMs > 0 &&
+        now >= prev.savedAtMs &&
+        now - prev.savedAtMs < _json333MaxStaleMs;
+    if (prev != null && now >= prev.atMs && now - prev.atMs < cooldownMs) {
+      return (eps: prevFresh ? prev.eps : const <Endpoint>[], answered: prevFresh);
+    }
+    if (_json333Cache.length >= 200 && !_json333Cache.containsKey(key)) {
+      _json333Cache.removeWhere((_, v) => now < v.atMs || now - v.atMs >= cooldownMs);
+      if (_json333Cache.length >= 200) return const (eps: <Endpoint>[], answered: false);
+    }
+    _json333Cache[key] = (
+      atMs: now,
+      savedAtMs: prevFresh ? prev.savedAtMs : 0,
+      eps: prevFresh ? prev.eps : const <Endpoint>[],
+      answered: prevFresh,
+    );
+    return null;
+  }
+
+  /// Stores the endpoints returned by a successful 333networks JSON query so sweeps inside the cooldown reuse them.
+  /// Failed refreshes (`answered == false`) leave any previously cached good endpoints intact.
+  void saveJson333Result(String gamename, List<Endpoint> eps, {required bool answered}) {
+    final key = gamename.trim().toLowerCase();
+    final prev = _json333Cache[key];
+    if (prev == null || !answered) return;
+    _json333Cache[key] = (
+      atMs: prev.atMs,
+      savedAtMs: clock.nowMs(),
+      eps: List<Endpoint>.unmodifiable(eps),
+      answered: true,
+    );
+  }
+
+  /// Returns the last good cached 333networks endpoints for [gamename] if still within [_json333MaxStaleMs], else null.
+  List<Endpoint>? cachedJson333Endpoints(String gamename) {
+    final key = gamename.trim().toLowerCase();
+    final now = clock.nowMs();
+    final prev = _json333Cache[key];
+    if (prev == null || !prev.answered || prev.savedAtMs <= 0) return null;
+    if (now < prev.savedAtMs || now - prev.savedAtMs >= _json333MaxStaleMs) return null;
+    return prev.eps;
+  }
+
+  /// Pre-stamps a cooldown reservation for [gamename] so worker restarts or `--once` runs cannot re-poll immediately.
+  void seedJson333Cooldown(String gamename) {
+    final key = gamename.trim().toLowerCase();
+    if (key.isEmpty || (_json333Cache.length >= 200 && !_json333Cache.containsKey(key))) return;
+    _json333Cache[key] = (atMs: clock.nowMs(), savedAtMs: 0, eps: const <Endpoint>[], answered: false);
+  }
+
   /// The blocked DNS answer of a master name, if any.
   String? blockedOf(String host) => blocked[host.toLowerCase()];
 }

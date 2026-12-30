@@ -349,11 +349,10 @@ LiveResult? _plutoniumEntryToLive(Map<dynamic, dynamic> e, String game, Set<Stri
   if (desc.isNotEmpty) res.rules.add(('description', desc));
   final codInfo = e['codInfo'];
   if (codInfo is String && codInfo.isNotEmpty) {
-    final parts = codInfo.split(r'\');
-    final start = codInfo.startsWith(r'\') ? 1 : 0;
-    for (var i = start; i + 1 < parts.length; i += 2) {
-      final k = _cleanStr(parts[i], 40);
-      final v = _cleanStr(parts[i + 1], 120);
+    final normalized = codInfo.startsWith(r'\') ? codInfo : '\\$codInfo';
+    for (final (rawK, rawV) in keyValPairs(normalized)) {
+      final k = _cleanStr(rawK, 40);
+      final v = _cleanStr(rawV, 120);
       if (k.isNotEmpty && v.isNotEmpty) res.rules.add((k, v));
     }
   }

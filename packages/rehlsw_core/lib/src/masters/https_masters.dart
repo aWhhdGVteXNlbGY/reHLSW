@@ -287,32 +287,40 @@ Future<MasterResult> plutoniumMaster(QueryEnv env, GameDef d, String source, [Ma
 
 // 333networks (rule 27).
 
-const int json333Pages = 80, json333Parallel = 6, json333PageMax = 4000000;
+const int json333PerPage = 1000, json333Pages = 80, json333Parallel = 6, json333PageMax = 4000000;
+
+/// Unescapes HTML angle-bracket entities emitted by 333networks' JSON endpoint.
+String _unescape333(String s) {
+  if (!s.contains('&')) return s;
+  final cut = s.length > TextSafe.maxIn ? s.substring(0, TextSafe.maxIn) : s;
+  return cut.replaceAll('&lt;', '<').replaceAll('&gt;', '>');
+}
 
 /// Like [json333], also reporting whether 333networks answered with a valid JSON list.
 Future<({List<ServerRecord> rows, bool answered})> json333Query(QueryEnv env, GameDef d, String gamename, [MasterRun run = const MasterRun()]) async {
   final res = <ServerRecord>[];
   var answered = false;
-  int parse(HttpAnswer? a) {
-    if (a == null || a.status < 200 || a.status > 299) return 0;
+  ({int total, int count}) parse(HttpAnswer? a) {
+    if (a == null || a.status < 200 || a.status > 299) return (total: 0, count: 0);
     final doc = boundedJson(utf8.decode(a.body, allowMalformed: true), maxChars: json333PageMax, maxDepth: 16);
-    if (doc is! List) return 0;
+    if (doc is! List) return (total: 0, count: 0);
     if (doc.isEmpty) {
       answered = true;
-      return 0;
+      return (total: 0, count: 0);
     }
-    if (doc[0] is! List) return 0;
+    if (doc[0] is! List) return (total: 0, count: 0);
     answered = true;
+    final list = doc[0] as List;
     final t = doc.length > 1 && doc[1] is Map ? (doc[1] as Map)['total'] : null;
     final total = t is int && t > 0 && t < 1 << 31 ? t : 0;
-    for (final e in doc[0] as List) {
+    for (final e in list) {
       if (e is! Map) continue;
-      String sx(String k, int max) => e[k] is String ? TextSafe.clean(e[k] as String, max) : '';
+      String sx(String k, int max) => e[k] is String ? TextSafe.clean(_unescape333(e[k] as String), max) : '';
       int ix(String k) => e[k] is int && (e[k] as int).abs() < 1 << 31 ? e[k] as int : 0;
       final ip = sx('ip', 64);
       final hp = ix('hostport'), qp = ix('queryport');
       if (v4Bytes(ip) == null || hp < 1 || hp > 65535 || qp < 0 || qp > 65535) continue;
-      if (res.length >= udpMasterCap) return 0;
+      if (res.length >= udpMasterCap) break;
       final name = sx('hostname', 120);
       res.add(ServerRecord(
         name: name.isNotEmpty ? name : ip,
@@ -327,22 +335,27 @@ Future<({List<ServerRecord> rows, bool answered})> json333Query(QueryEnv env, Ga
         queryPort: qp,
       ));
     }
-    return total;
+    return (total: total, count: list.length);
   }
 
-  String url(int page) => 'https://master.333networks.com/json/$gamename${page > 1 ? '?p=$page' : ''}';
+  String url(int page) => 'https://master.333networks.com/json/$gamename?r=$json333PerPage${page > 1 ? '&p=$page' : ''}';
   if (_json333GameRx.hasMatch(gamename) && !(run.cancelled?.call() ?? false)) {
-    final total = parse(await env.net.getUrl(url(1), maxBytes: json333PageMax, timeoutMs: 15000));
-    final pages = ((total + 49) ~/ 50).clamp(0, json333Pages);
-    var next = 2;
-    Future<void> worker() async {
-      while (next <= pages && !(run.cancelled?.call() ?? false)) {
-        final p = next++;
-        parse(await env.net.getUrl(url(p), maxBytes: json333PageMax, timeoutMs: 15000));
+    final page1 = parse(await env.net.getUrl(url(1), maxBytes: json333PageMax, timeoutMs: 15000));
+    final pages = page1.count > 0 && page1.total > page1.count
+        ? ((page1.total + page1.count - 1) ~/ page1.count).clamp(1, json333Pages)
+        : 1;
+    if (pages > 1 && res.length < udpMasterCap) {
+      var next = 2;
+      final workers = (pages - 1) < json333Parallel ? (pages - 1) : json333Parallel;
+      Future<void> worker() async {
+        while (next <= pages && res.length < udpMasterCap && !(run.cancelled?.call() ?? false)) {
+          final p = next++;
+          parse(await env.net.getUrl(url(p), maxBytes: json333PageMax, timeoutMs: 15000));
+        }
       }
-    }
 
-    await Future.wait([for (var i = 0; i < json333Parallel; i++) worker()]);
+      await Future.wait([for (var i = 0; i < workers; i++) worker()]);
+    }
   }
   final rows = masterRows(res);
   final out = run.collect ? rows : await pingRows(env, rows, cancelled: run.cancelled);

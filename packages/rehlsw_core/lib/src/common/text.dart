@@ -204,12 +204,38 @@ LinkedHashMap<String, V> ciMap<V>() => LinkedHashMap<String, V>(
     equals: (a, b) => a.toLowerCase() == b.toLowerCase(),
     hashCode: (k) => k.toLowerCase().hashCode);
 
+/// Splits "\k\v\k\v..." into pairs, skipping empty keys from stray "\\" delimiters while keeping empty values.
+List<(String, String)> keyValPairs(String s, [String sep = r'\']) {
+  final parts = s.split(sep);
+  final out = <(String, String)>[];
+  var i = 1;
+  while (i < parts.length) {
+    final k = parts[i];
+    if (k.isEmpty) {
+      i++;
+      continue;
+    }
+    if (i + 1 >= parts.length) break;
+    out.add((k, parts[i + 1]));
+    i += 2;
+  }
+  return out;
+}
+
 /// "\k\v\k\v..." to a map (case blind keys, a later key wins), the first part before the first separator is skipped.
 Map<String, String> keyVals(String s, [String sep = r'\']) {
   final parts = s.split(sep);
   final d = ciMap<String>();
-  for (var i = 1; i + 1 < parts.length; i += 2) {
-    d[parts[i]] = parts[i + 1];
+  var i = 1;
+  while (i < parts.length) {
+    final k = parts[i];
+    if (k.isEmpty) {
+      i++;
+      continue;
+    }
+    if (i + 1 >= parts.length) break;
+    d[k] = parts[i + 1];
+    i += 2;
   }
   return d;
 }
