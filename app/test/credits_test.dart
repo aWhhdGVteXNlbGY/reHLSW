@@ -5,6 +5,7 @@ import 'package:flutter/gestures.dart' show TapGestureRecognizer;
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:rehlsw/core/credits.dart';
+import 'package:rehlsw/core/version.dart';
 import 'package:rehlsw/theme/classic_skins.g.dart';
 import 'package:rehlsw/theme/theme.dart';
 import 'package:rehlsw/ui/home/about_windows.dart';
@@ -69,16 +70,112 @@ void main() {
       expect(creditsLines('1', text: '[a](http://x.org)').single.pieces.single.url, '');
     });
 
-    testWidgets('window: the text, a link click opens its address, Close', (t) async {
+    test('every bare domain in creditsText is auto-linked to https without false-matching versions, files, or emails', () {
+      final l = creditsLines('1.1.0');
+      final linkedUrls = <String>{
+        for (final line in l)
+          for (final p in line.pieces)
+            if (p.url.isNotEmpty) p.url,
+      };
+      const expectedBareDomains = <String>[
+        'https://api.steampowered.com',
+        'https://master.hypercoop.tk',
+        'https://won2.steamlessproject.nl',
+        'https://baseq.fr',
+        'https://sauerbraten.org',
+        'https://frag-net.com',
+        'https://noccer.de',
+        'https://ofpisnotdead.com',
+        'https://hosthpc.com',
+        'https://avp2msp.com',
+        'https://retro-core.de',
+        'https://excessiveplus.net',
+        'https://fodquake.net',
+        'https://etmaster.net',
+        'https://1fxmod.org',
+        'https://stvef.org',
+        'https://tjps.eu',
+        'https://daggolin.de',
+        'https://quakehub.net',
+        'https://forbidden.gg',
+        'https://worldofpadman.com',
+        'https://cstrike.ndlp.info',
+        'https://betastrike.net',
+        'https://eisbaer.essentrix.net',
+        'https://hl.la10cy.net',
+      ];
+      for (final u in expectedBareDomains) {
+        expect(linkedUrls, contains(u), reason: 'missing auto-linked domain $u');
+      }
+      // BaseQ.fr keeps original display casing while linking lowercase https://baseq.fr.
+      final baseqLine = l.firstWhere((x) => x.text.contains('Ch0wW from BaseQ.fr'));
+      expect(baseqLine.pieces, contains((text: 'BaseQ.fr', url: 'https://baseq.fr')));
+      final eisbaerLine = l.firstWhere((x) => x.text.contains('eisbaer.essentrix.net'));
+      expect(eisbaerLine.pieces, contains((text: 'eisbaer.essentrix.net', url: 'https://eisbaer.essentrix.net')));
+
+      // Emails, version numbers, filenames, abbreviations, and non-https URLs must never auto-link.
+      const nonDomains = 'HL 1.1.1.0, hl.exe, pak0.pk3, 7z.dll, rehlsw@proton.me, Bitstream Inc., http://legacy.org, v2.1.0';
+      final parsed = creditsLines('1.1.0', text: nonDomains).single;
+      expect(parsed.pieces.where((p) => p.url.isNotEmpty), isEmpty);
+    });
+
+    test('AppBuildInfo formats dart-define build metadata and local dev fallbacks cleanly', () {
+      const release = AppBuildInfo(
+        version: '1.1.0',
+        date: '2026-12-30',
+        commit: '6ba7c39',
+        platform: 'Windows',
+        arch: 'x64',
+        mode: 'release',
+      );
+      expect(release.buildDateLine, 'Build date: 2026-12-30 UTC');
+      expect(release.buildInfoLine, 'Build info: Windows x64, release, 6ba7c39');
+
+      const webBuild = AppBuildInfo(
+        version: '1.1.0',
+        date: '2026-12-30 UTC',
+        commit: 'abc1234',
+        platform: 'Web',
+        arch: 'web',
+        mode: 'release',
+      );
+      expect(webBuild.buildDateLine, 'Build date: 2026-12-30 UTC');
+      expect(webBuild.buildInfoLine, 'Build info: Web, release, abc1234');
+
+      const localDev = AppBuildInfo(
+        version: '1.1.0',
+        date: '',
+        commit: '',
+        platform: 'Windows',
+        arch: '',
+        mode: 'debug',
+      );
+      expect(localDev.buildDateLine, 'Build date: local dev build');
+      expect(localDev.buildInfoLine, 'Build info: Windows, debug, local');
+    });
+
+    testWidgets('window: the text, build info, a link click opens its address, Close', (t) async {
       final opened = <String>[];
       final old = openAboutLink;
       openAboutLink = opened.add;
       addTearDown(() => openAboutLink = old);
       final ctx = await host(t);
-      unawaited(showCredits(ctx, version: '1.0.0'));
+      const customInfo = AppBuildInfo(
+        version: '1.0.0',
+        date: '2026-12-30',
+        commit: '6ba7c39',
+        platform: 'Windows',
+        arch: 'x64',
+        mode: 'release',
+      );
+      unawaited(showCredits(ctx, version: '1.0.0', buildInfo: customInfo));
       await t.pumpAndSettle();
       expect(find.text('Credits'), findsOneWidget);
       expect(find.byKey(const ValueKey<String>('credits:logo')), findsOneWidget);
+      expect(find.byKey(const ValueKey<String>('credits:build-date')), findsOneWidget);
+      expect(find.byKey(const ValueKey<String>('credits:build-info')), findsOneWidget);
+      expect(find.text('Build date: 2026-12-30 UTC'), findsOneWidget);
+      expect(find.text('Build info: Windows x64, release, 6ba7c39'), findsOneWidget);
       expect(find.byKey(const ValueKey<String>('credits:disclaimer')), findsOneWidget);
       final srcRich = t.widget<RichText>(find.descendant(of: find.byKey(const ValueKey<String>('credits-line:2')), matching: find.byType(RichText)));
       final srcSpan = (srcRich.text as TextSpan).children!.whereType<TextSpan>().expand((s) => s.children ?? [s]).whereType<TextSpan>().firstWhere((s) => s.text == 'github.com/triple030/reHLSW');

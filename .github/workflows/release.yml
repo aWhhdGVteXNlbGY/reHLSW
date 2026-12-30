@@ -265,10 +265,12 @@ jobs:
           ARCH="${{ matrix.arch }}"
           DEB_ARCH="${{ matrix.deb_arch }}"
           RPM_ARCH="${{ matrix.rpm_arch }}"
+          BUILD_DATE="$(date -u +%Y-%m-%d)"
+          BUILD_COMMIT="$(git rev-parse --short=7 HEAD)"
           SYM="dist/release/rehlsw-$VERSION-linux-$ARCH-symbols"
           rm -rf "$SYM"
           mkdir -p "$SYM"
-          (cd app && flutter build linux --release --no-pub --dart-define-from-file=release.json --split-debug-info="../$SYM")
+          (cd app && flutter build linux --release --no-pub --dart-define-from-file=release.json --dart-define="REHLSW_BUILD_DATE=$BUILD_DATE" --dart-define="REHLSW_BUILD_COMMIT=$BUILD_COMMIT" --dart-define="REHLSW_BUILD_ARCH=$ARCH" --split-debug-info="../$SYM")
           STAGE="dist/release/reHLSW"
           rm -rf "$STAGE"
           mkdir -p "$STAGE"

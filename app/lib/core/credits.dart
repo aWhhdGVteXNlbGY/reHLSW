@@ -129,7 +129,86 @@ class CreditsLine {
 
 final RegExp _link = RegExp(r'\[([^\]]+)\]\((https://[^\s)]+)\)');
 
-/// The lines of [text] (at most 400): leading blank lines dropped, `{version}` replaced; links only https.
+/// Matches candidate bare hostnames in plain text; further filtered by boundaries and [_knownDomainTlds].
+final RegExp _bareDomainRx = RegExp(
+  r'[A-Za-z0-9](?:[A-Za-z0-9\-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9\-]{0,61}[A-Za-z0-9])?)+',
+);
+
+/// Known public TLDs linked automatically in credits text (excludes file extensions such as exe, dll, pk3, txt, cfg).
+const Set<String> _knownDomainTlds = <String>{
+  'com', 'net', 'org', 'info', 'io', 'gg', 'dev', 'app', 'co', 'me', 'tv', 'cc', 'pw', 'nu', 'mp', 'xyz', 'pro', 'live',
+  'eu', 'fr', 'de', 'nl', 'tk', 'ru', 'pl', 'uk', 'us', 'ca', 'au', 'ch', 'at', 'be', 'dk', 'fi', 'no', 'se', 'is', 'ie',
+  'cz', 'sk', 'hu', 'ro', 'bg', 'hr', 'rs', 'si', 'es', 'it', 'pt', 'gr', 'tr', 'ua', 'lt', 'lv', 'ee', 'jp', 'kr', 'tw',
+  'br', 'mx', 'ar', 'cl', 'nz', 'za', 'sg', 'hk', 'in', 'edu', 'gov',
+};
+
+bool _isBoundaryBeforeDomain(String s, int start) {
+  if (start == 0) {
+    return true;
+  }
+  final prev = s.codeUnitAt(start - 1);
+  // Reject emails (user@domain), URLs with explicit schemes (http://domain), paths (a/domain), or attached words.
+  if (prev == 0x40 /* @ */ || prev == 0x2F /* / */ || prev == 0x5C /* \ */ || prev == 0x3A /* : */ || prev == 0x2E /* . */ || prev == 0x2D /* - */ || prev == 0x5F /* _ */) {
+    return false;
+  }
+  final isAlnum = (prev >= 0x30 && prev <= 0x39) || (prev >= 0x41 && prev <= 0x5A) || (prev >= 0x61 && prev <= 0x7A);
+  return !isAlnum;
+}
+
+bool _isBoundaryAfterDomain(String s, int end) {
+  if (end >= s.length) {
+    return true;
+  }
+  final next = s.codeUnitAt(end);
+  if (next == 0x40 /* @ */ || next == 0x2F /* / */ || next == 0x5C /* \ */ || next == 0x2D /* - */ || next == 0x5F /* _ */) {
+    return false;
+  }
+  if (next == 0x2E /* . */ && end + 1 < s.length) {
+    final afterDot = s.codeUnitAt(end + 1);
+    final isAlnum = (afterDot >= 0x30 && afterDot <= 0x39) || (afterDot >= 0x41 && afterDot <= 0x5A) || (afterDot >= 0x61 && afterDot <= 0x7A);
+    if (isAlnum) {
+      return false;
+    }
+  }
+  final isAlnum = (next >= 0x30 && next <= 0x39) || (next >= 0x41 && next <= 0x5A) || (next >= 0x61 && next <= 0x7A);
+  return !isAlnum;
+}
+
+void _appendPlainWithDomains(String seg, List<CreditsPiece> out) {
+  if (seg.isEmpty) {
+    return;
+  }
+  var at = 0;
+  for (final m in _bareDomainRx.allMatches(seg)) {
+    final cand = m.group(0)!;
+    if (!_isBoundaryBeforeDomain(seg, m.start) || !_isBoundaryAfterDomain(seg, m.end)) {
+      continue;
+    }
+    final lastDot = cand.lastIndexOf('.');
+    if (lastDot <= 0 || lastDot >= cand.length - 1) {
+      continue;
+    }
+    final tld = cand.substring(lastDot + 1).toLowerCase();
+    if (!_knownDomainTlds.contains(tld)) {
+      continue;
+    }
+    final url = 'https://${cand.toLowerCase()}';
+    if (Uri.tryParse(url)?.host.isEmpty ?? true) {
+      continue;
+    }
+    if (m.start > at) {
+      out.add((text: seg.substring(at, m.start), url: ''));
+    }
+    out.add((text: cand, url: url));
+    at = m.end;
+  }
+  if (at < seg.length) {
+    out.add((text: seg.substring(at), url: ''));
+  }
+}
+
+/// The lines of [text] (at most 400): leading blank lines dropped, `{version}` replaced, links only https.
+/// Both explicit `[label](https://...)` links and bare domains become clickable `https://` pieces.
 List<CreditsLine> creditsLines(String version, {String text = creditsText}) {
   final out = <CreditsLine>[];
   var lead = true;
@@ -149,13 +228,13 @@ List<CreditsLine> creditsLines(String version, {String text = creditsText}) {
     var at = 0;
     for (final m in _link.allMatches(s)) {
       if (m.start > at) {
-        pieces.add((text: s.substring(at, m.start), url: ''));
+        _appendPlainWithDomains(s.substring(at, m.start), pieces);
       }
       pieces.add((text: m[1]!, url: m[2]!));
       at = m.end;
     }
     if (at < s.length) {
-      pieces.add((text: s.substring(at), url: ''));
+      _appendPlainWithDomains(s.substring(at), pieces);
     }
     out.add(CreditsLine(head ? 1 : 0, pieces));
   }

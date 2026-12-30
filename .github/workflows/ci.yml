@@ -131,7 +131,9 @@ jobs:
 
       - name: Check web compile
         run: |
-          (cd app && flutter build web --no-pub --no-wasm-dry-run -O0 --target lib/main_web.dart)
+          BUILD_DATE="$(date -u +%Y-%m-%d)"
+          BUILD_COMMIT="$(git rev-parse --short=7 HEAD)"
+          (cd app && flutter build web --no-pub --no-wasm-dry-run -O0 --dart-define="REHLSW_BUILD_DATE=$BUILD_DATE" --dart-define="REHLSW_BUILD_COMMIT=$BUILD_COMMIT" --dart-define=REHLSW_BUILD_ARCH=web --target lib/main_web.dart)
 
   windows-build:
     needs: [guard]
@@ -168,8 +170,10 @@ jobs:
       - name: Build Windows release
         shell: pwsh
         run: |
+          $buildDate = (Get-Date).ToUniversalTime().ToString('yyyy-MM-dd')
+          $buildCommit = (git rev-parse --short=7 HEAD).Trim()
           Push-Location app
-          flutter build windows --release --no-pub --dart-define-from-file=release.json
+          flutter build windows --release --no-pub --dart-define-from-file=release.json "--dart-define=REHLSW_BUILD_DATE=$buildDate" "--dart-define=REHLSW_BUILD_COMMIT=$buildCommit" --dart-define=REHLSW_BUILD_ARCH=x64
           if ($LASTEXITCODE -ne 0) { exit 1 }
           Pop-Location
 
@@ -418,7 +422,9 @@ jobs:
 
       - name: Build Linux release
         run: |
-          (cd app && flutter build linux --release --no-pub --dart-define-from-file=release.json)
+          BUILD_DATE="$(date -u +%Y-%m-%d)"
+          BUILD_COMMIT="$(git rev-parse --short=7 HEAD)"
+          (cd app && flutter build linux --release --no-pub --dart-define-from-file=release.json --dart-define="REHLSW_BUILD_DATE=$BUILD_DATE" --dart-define="REHLSW_BUILD_COMMIT=$BUILD_COMMIT" --dart-define=REHLSW_BUILD_ARCH=x64)
 
       - name: Smoke test Linux packaging and signed repo
         run: |
@@ -550,7 +556,9 @@ jobs:
 
       - name: Build web release
         run: |
-          (cd app && flutter build web --no-web-resources-cdn --release --no-pub --target lib/main_web.dart)
+          BUILD_DATE="$(date -u +%Y-%m-%d)"
+          BUILD_COMMIT="$(git rev-parse --short=7 HEAD)"
+          (cd app && flutter build web --no-web-resources-cdn --release --no-pub --dart-define="REHLSW_BUILD_DATE=$BUILD_DATE" --dart-define="REHLSW_BUILD_COMMIT=$BUILD_COMMIT" --dart-define=REHLSW_BUILD_ARCH=web --target lib/main_web.dart)
           python3 -I tools/build_web_assets.py --prune-build app/build/web
 
       - name: Verify web build output

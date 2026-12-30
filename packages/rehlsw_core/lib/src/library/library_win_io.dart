@@ -726,14 +726,15 @@ String formatZoneIdentifier(String? hostUrl) {
 }
 
 /// Writes Windows Mark-of-the-Web (`$path:Zone.Identifier` ADS) using CreateFileW.
-/// Best-effort: silently ignores errors on FAT/exFAT/network shares and is a no-op outside Windows.
-void winMarkDownloaded(String path, {String? hostUrl}) {
-  if (!Platform.isWindows || path.isEmpty) return;
+/// Returns true when the complete Zone.Identifier payload was written, false otherwise.
+/// Best-effort: silently returns false on FAT/exFAT/network shares and outside Windows.
+bool winMarkDownloaded(String path, {String? hostUrl}) {
+  if (!Platform.isWindows || path.isEmpty) return false;
   try {
-    if (FileSystemEntity.typeSync(path, followLinks: false) != FileSystemEntityType.file) return;
+    if (FileSystemEntity.typeSync(path, followLinks: false) != FileSystemEntityType.file) return false;
     final winPath = path.replaceAll('/', r'\');
     final colonAfterDrive = winPath.length > 2 ? winPath.indexOf(':', 2) : -1;
-    if (colonAfterDrive >= 0) return;
+    if (colonAfterDrive >= 0) return false;
     final adsPath = '$winPath:Zone.Identifier';
     final k = _motwKernel ??= _MotwKernel();
     final bytes = ascii.encode(formatZoneIdentifier(hostUrl));
@@ -746,8 +747,21 @@ void winMarkDownloaded(String path, {String? hostUrl}) {
       // GENERIC_WRITE (0x40000000), FILE_SHARE_READ | FILE_SHARE_WRITE (3), CREATE_ALWAYS (2),
       // FILE_ATTRIBUTE_NORMAL (0x80) | FILE_FLAG_OPEN_REPARSE_POINT (0x00200000)
       h = k.createFile(wide, 0x40000000, 3, nullptr, 2, 0x80 | 0x00200000, 0);
-      if (h == -1 || h == 0) return;
-      k.writeFile(h, buf, bytes.length, written, nullptr);
+      if (h == -1 || h == 0) return false;
+      var offset = 0;
+      while (offset < bytes.length) {
+        written.value = 0;
+        final ok = k.writeFile(
+          h,
+          Pointer<Uint8>.fromAddress(buf.address + offset),
+          bytes.length - offset,
+          written,
+          nullptr,
+        );
+        if (ok == 0 || written.value == 0) return false;
+        offset += written.value;
+      }
+      return offset == bytes.length;
     } finally {
       if (h != -1 && h != 0) k.closeHandle(h);
       _mem.free(wide);
@@ -756,5 +770,6 @@ void winMarkDownloaded(String path, {String? hostUrl}) {
     }
   } on Object {
     // Best-effort: FAT, exFAT, and some network shares do not support NTFS alternate data streams.
+    return false;
   }
 }

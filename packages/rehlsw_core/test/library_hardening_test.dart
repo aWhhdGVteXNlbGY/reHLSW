@@ -550,8 +550,185 @@ void main() {
       expect(ascii.decode(ads2), '[ZoneTransfer]\r\nZoneId=3\r\n');
 
       // Best-effort: missing files and directories must never throw.
+      expect(winMarkDownloaded(withUrl, hostUrl: 'https://github.com/ec-/Quake3e/releases/download/2026-10-14/quake3e-windows-x86_64.zip'), isTrue);
+      expect(winMarkDownloaded('${dir.path}\\does_not_exist.exe', hostUrl: 'https://example.test/x'), isFalse);
+      expect(winMarkDownloaded(dir.path, hostUrl: 'https://example.test/x'), isFalse);
+      expect(winMarkDownloaded('$withUrl:extra', hostUrl: 'https://example.test/x'), isFalse);
       fs.markDownloaded('${dir.path}\\does_not_exist.exe', hostUrl: 'https://example.test/x');
       fs.markDownloaded(dir.path, hostUrl: 'https://example.test/x');
+    });
+  });
+
+  group('Archive extraction hardening (ZIP streaming, Unix symlinks, absolute paths, DEL, stage ownership)', () {
+    test('placeEntry rejects absolute paths before strip/flatten and safeRelative rejects 0x7F DEL', () {
+      expect(placeEntry(ClientItem(name: 'x', strip: 1), '/etc/passwd', allowPrograms: true), isNull);
+      expect(placeEntry(ClientItem(name: 'x', flatten: true), '/etc/passwd', allowPrograms: true), isNull);
+      expect(placeEntry(ClientItem(name: 'x', strip: 1), r'\Windows\evil.dll', allowPrograms: true), isNull);
+      expect(safeRelative('baseq3/bad\x7Fname.pk3'), isFalse);
+      expect(safeRelative('dir\x7F/ok.txt'), isFalse);
+      expect(safeRelative('baseq3/ok.pk3'), isTrue);
+    });
+
+    test('ZIP rejects Unix symlinks (S_IFLNK) and absolute paths in sync and async extraction', () async {
+      // Build a ZIP and patch externalFileAttributes upper 16 bits to S_IFLNK (0xA1FF0000).
+      final symZip = Uint8List.fromList(makeZip([('baseq3/link.pk3', utf8.encode('/etc/passwd'), false)]));
+      final bd = ByteData.sublistView(symZip);
+      final cdOff = bd.getUint32(symZip.length - 6, Endian.little);
+      bd.setUint16(cdOff + 4, (3 << 8) | 20, Endian.little); // Unix
+      bd.setUint32(cdOff + 38, 0xA1FF0000, Endian.little); // S_IFLNK | 0777
+      final entries = zipDirectory(symZip);
+      expect(entries, isNotNull);
+      expect(entries!.single.isUnixSymlink, isTrue);
+
+      final fs1 = MemLibFs();
+      expect(
+        () => StagedFiles(fs1, '/games/S').addZip(symZip, ClientItem(name: 'Sym'), lanInflate, allowPrograms: true),
+        throwsA(isA<DownloadRefused>().having((e) => e.message, 'm', contains('Path not safe'))),
+      );
+      await expectLater(
+        StagedFiles(MemLibFs(), '/games/S2').addZipSourceAsync(BytesSource(symZip), ClientItem(name: 'Sym'), lanInflate, allowPrograms: true),
+        throwsA(isA<DownloadRefused>().having((e) => e.message, 'm', contains('Path not safe'))),
+      );
+
+      final absZip = makeZip([('/etc/passwd', utf8.encode('root'), false)]);
+      expect(
+        () => StagedFiles(MemLibFs(), '/games/A').addZip(absZip, ClientItem(name: 'Abs', strip: 1), lanInflate, allowPrograms: true),
+        throwsA(isA<DownloadRefused>().having((e) => e.message, 'm', contains('Path not safe'))),
+      );
+      await expectLater(
+        StagedFiles(MemLibFs(), '/games/A2').addZipSourceAsync(BytesSource(absZip), ClientItem(name: 'Abs', flatten: true), lanInflate, allowPrograms: true),
+        throwsA(isA<DownloadRefused>().having((e) => e.message, 'm', contains('Path not safe'))),
+      );
+    });
+
+    test('zipReadOf enforces in-memory cap and streaming triggers on large packedSize with small uncompressed size', () async {
+      // Craft a stored-block deflate stream > 1 MB that inflates to only 4 bytes (valid deflate with empty stored blocks).
+      // Each empty non-final stored block is 5 bytes: 0x00, 0x00, 0x00, 0xFF, 0xFF.
+      const emptyBlocks = 220000; // 1,100,000 bytes > 1 MB
+      final deflateBytes = Uint8List(emptyBlocks * 5 + 9);
+      for (var i = 0; i < emptyBlocks; i++) {
+        final o = i * 5;
+        deflateBytes[o] = 0x00;
+        deflateBytes[o + 1] = 0x00;
+        deflateBytes[o + 2] = 0x00;
+        deflateBytes[o + 3] = 0xFF;
+        deflateBytes[o + 4] = 0xFF;
+      }
+      final tail = emptyBlocks * 5;
+      deflateBytes[tail] = 0x01; // BFINAL=1, BTYPE=00 (stored)
+      deflateBytes[tail + 1] = 0x04;
+      deflateBytes[tail + 2] = 0x00;
+      deflateBytes[tail + 3] = 0xFB;
+      deflateBytes[tail + 4] = 0xFF;
+      deflateBytes[tail + 5] = 0x54; // 'T'
+      deflateBytes[tail + 6] = 0x45; // 'E'
+      deflateBytes[tail + 7] = 0x53; // 'S'
+      deflateBytes[tail + 8] = 0x54; // 'T'
+
+      // Wrap raw deflate payload directly into a minimal ZIP archive.
+      final nameBytes = utf8.encode('small.txt');
+      final out = BytesBuilder();
+      void u16(int v) => out.add([v & 0xFF, (v >> 8) & 0xFF]);
+      void u32(int v) => out.add([v & 0xFF, (v >> 8) & 0xFF, (v >> 16) & 0xFF, (v >> 24) & 0xFF]);
+      // Local header
+      u32(0x04034B50);
+      u16(20);
+      u16(0);
+      u16(8); // deflate
+      u16(0);
+      u16(0);
+      u32(0);
+      u32(deflateBytes.length);
+      u32(4); // small uncompressed size
+      u16(nameBytes.length);
+      u16(0);
+      out.add(nameBytes);
+      out.add(deflateBytes);
+      final cdOffset = out.length;
+      // Central directory header
+      u32(0x02014B50);
+      u16(20);
+      u16(20);
+      u16(0);
+      u16(8);
+      u16(0);
+      u16(0);
+      u32(0);
+      u32(deflateBytes.length);
+      u32(4);
+      u16(nameBytes.length);
+      u16(0);
+      u16(0);
+      u16(0);
+      u16(0);
+      u32(0);
+      u32(0);
+      out.add(nameBytes);
+      final cdSize = out.length - cdOffset;
+      // EOCD
+      u32(0x06054B50);
+      u16(0);
+      u16(0);
+      u16(1);
+      u16(1);
+      u32(cdSize);
+      u32(cdOffset);
+      u16(0);
+      final bigPackedZip = out.takeBytes();
+
+      // In-memory zipReadOf refuses packedSize exceeding maxInMemory.
+      final entry = zipDirectory(bigPackedZip)!.single;
+      expect(zipReadOf(BytesSource(bigPackedZip), entry, lanInflate, maxInMemory: 1 << 20), isNull);
+
+      // addZipSource and addZipSourceAsync route through streaming (never invoking in-memory inflate).
+      var inMemoryCalls = 0;
+      Uint8List? failInflate(Uint8List p, int m) {
+        inMemoryCalls++;
+        return null;
+      }
+
+      final fs = MemLibFs();
+      final st = StagedFiles(fs, '/games/StreamPacked');
+      expect(
+        st.addZipSource(BytesSource(bigPackedZip), ClientItem(name: 'SP'), failInflate, stream: ioChunkInflater),
+        1,
+      );
+      expect(inMemoryCalls, 0);
+      st.commit();
+      expect(utf8.decode(fs.read('/games/StreamPacked/small.txt', max: 16)!), 'TEST');
+
+      final fsAsync = MemLibFs();
+      final stAsync = StagedFiles(fsAsync, '/games/StreamPackedAsync');
+      expect(
+        await stAsync.addZipSourceAsync(BytesSource(bigPackedZip), ClientItem(name: 'SP'), failInflate, stream: ioChunkInflater),
+        1,
+      );
+      expect(inMemoryCalls, 0);
+      await stAsync.commitAsync();
+      expect(utf8.decode(fsAsync.read('/games/StreamPackedAsync/small.txt', max: 16)!), 'TEST');
+    });
+
+    test('StagedFiles refuses to delete pre-existing unowned .part folder and cleans owned stage dirs', () {
+      final fs = MemLibFs()..put('/games/Q.part/user_data.txt', utf8.encode('keep'));
+      expect(isOwnedStageDir(fs, '/games/Q.part'), isFalse);
+      expect(
+        () => StagedFiles(fs, '/games/Q'),
+        throwsA(isA<DownloadRefused>().having((e) => e.message, 'm', contains('not created by reHLSW'))),
+      );
+      expect(fs.exists('/games/Q.part/user_data.txt'), isTrue, reason: 'must never delete unowned pre-existing folder');
+
+      // Owned leftover stage dir (has .rehlsw-stage marker) is cleaned normally.
+      fs.put('/games/Owned.part/$stageOwnerMarker', const <int>[]);
+      fs.put('/games/Owned.part/stale.txt', utf8.encode('old'));
+      expect(isOwnedStageDir(fs, '/games/Owned.part'), isTrue);
+      final st = StagedFiles(fs, '/games/Owned');
+      expect(fs.exists('/games/Owned.part/stale.txt'), isFalse);
+      st.addFile('fresh.txt', utf8.encode('ok'));
+      expect(fs.exists('/games/Owned.part/$stageOwnerMarker'), isTrue);
+      st.commit();
+      expect(fs.exists('/games/Owned/fresh.txt'), isTrue);
+      expect(fs.exists('/games/Owned/$stageOwnerMarker'), isFalse, reason: 'stage marker must never commit into target');
+      expect(fs.dirExists('/games/Owned.part'), isFalse);
     });
   });
 

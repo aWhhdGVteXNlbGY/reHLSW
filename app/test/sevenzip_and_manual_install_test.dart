@@ -131,6 +131,175 @@ Encrypted = -
         () => validateSevenZipSltListing(safe, item, allowPrograms: true, existingFiles: maxUnpackedFiles),
         throwsA(isA<DownloadRefused>().having((e) => e.message, 'm', 'Too many files.')),
       );
+
+      // Missing Size, empty Size, missing Path, duplicate security fields, Anti, and Alternate Stream are rejected.
+      final extraHostile = <String, String>{
+        'missing Size on file': 'Path = valve/a.pk3\nAttributes = A\nEncrypted = -\n',
+        'empty Size on file': 'Path = valve/a.pk3\nSize = \nAttributes = A\n',
+        'empty Size without trailing space': 'Path = valve/a.pk3\nSize =\nAttributes = A\n',
+        'stanza missing Path': 'Size = 10\nAttributes = A\nEncrypted = -\n',
+        'duplicate Size field': 'Path = valve/a.pk3\nSize = 10\nSize = 999999\nAttributes = A\n',
+        'duplicate Path field': 'Path = valve/a.pk3\nPath = ../evil.exe\nSize = 10\nAttributes = A\n',
+        'duplicate Attributes field': 'Path = valve/a.pk3\nSize = 10\nAttributes = A\nAttributes = AL\n',
+        'duplicate Encrypted field': 'Path = valve/a.pk3\nSize = 10\nEncrypted = -\nEncrypted = +\n',
+        'anti item': 'Path = valve/a.pk3\nSize = 0\nAnti = +\n',
+        'alternate stream': 'Path = valve/a.pk3\nSize = 10\nAlternate Stream = +\n',
+      };
+      for (final e in extraHostile.entries) {
+        expect(
+          () => validateSevenZipSltListing(e.value, item, allowPrograms: true),
+          throwsA(isA<DownloadRefused>()),
+          reason: e.key,
+        );
+      }
+    });
+
+    test('7z magic validation, explicit argv flags, and minimum 7-Zip version >= 26.06 parsing', () async {
+      expect(hasSevenZipMagic(const <int>[0x37, 0x7A, 0xBC, 0xAF, 0x27, 0x1C, 0x00]), isTrue);
+      expect(hasSevenZipMagic(const <int>[0x50, 0x4B, 0x03, 0x04, 0x14, 0x00]), isFalse); // ZIP
+      expect(hasSevenZipMagic(const <int>[0xFD, 0x37, 0x7A, 0x58, 0x5A, 0x00]), isFalse); // XZ
+      expect(hasSevenZipMagic(const <int>[0x37, 0x7A, 0xBC]), isFalse); // truncated
+
+      expect(sevenZipListArgs('/a/x.7z'), contains('-t7z'));
+      final winArgs = sevenZipExtractArgs('/a/x.7z', '/tmp/out', isWindows: true);
+      expect(winArgs, containsAllInOrder(<String>['x', '-t7z']));
+      expect(winArgs, containsAll(<String>['-sns-', '-snl-', '-snh-']));
+      final linArgs = sevenZipExtractArgs('/a/x.7z', '/tmp/out', isWindows: false);
+      expect(linArgs, containsAll(<String>['-t7z', '-snl-', '-snh-']));
+      expect(linArgs, isNot(contains('-sns-')));
+
+      final linTar = bsdtarExtractArgs('/a/x.7z', '/tmp/out', isWindows: false);
+      expect(linTar, containsAllInOrder(<String>['--no-same-owner', '--no-same-permissions', '-xf', '/a/x.7z']));
+      final winTar = bsdtarExtractArgs('/a/x.7z', '/tmp/out', isWindows: true);
+      expect(winTar, isNot(contains('--no-same-owner')));
+
+      expect(isSevenZipVersionSupported(26, 6), isTrue);
+      expect(isSevenZipVersionSupported(26, 7), isTrue);
+      expect(isSevenZipVersionSupported(27, 0), isTrue);
+      expect(isSevenZipVersionSupported(26, 5), isFalse);
+      expect(isSevenZipVersionSupported(24, 9), isFalse);
+
+      const okInfo = '''
+7-Zip 26.07 (x64) : Copyright (c) 1999-2026 Igor Pavlov : 2026-12-29
+
+Libs:
+ 0 : 26.07 : C:\\Program Files\\7-Zip\\7z.dll
+''';
+      expect(parseSevenZipVersionOutput(okInfo).supported, isTrue);
+
+      const oldCli = '''
+7-Zip 24.09 (x64) : Copyright (c) 1999-2024 Igor Pavlov
+
+Libs:
+ 0 : 24.09 : C:\\Program Files\\7-Zip\\7z.dll
+''';
+      final parsedOldCli = parseSevenZipVersionOutput(oldCli);
+      expect(parsedOldCli.supported, isFalse);
+      expect(parsedOldCli.foundVersion, '24.09');
+
+      const mismatchedDll = '''
+7-Zip 26.07 (x64) : Copyright (c) 1999-2026 Igor Pavlov
+
+Libs:
+ 0 : 25.01 : C:\\Program Files\\7-Zip\\7z.dll
+''';
+      final parsedOldDll = parseSevenZipVersionOutput(mismatchedDll);
+      expect(parsedOldDll.supported, isFalse);
+      expect(parsedOldDll.foundVersion, '25.01');
+
+      // extractSevenZip rejects non-7z magic BEFORE spawning any external binary.
+      final memFs = MemLibFs()..put('/dl/fake.7z', utf8.encode('PK\x03\x04not-a-7z'));
+      const fakeTool = SevenZipTool(SevenZipToolKind.sevenZip, '/nonexistent/7z');
+      await expectLater(
+        extractSevenZip(
+          tool: fakeTool,
+          archivePath: '/dl/fake.7z',
+          item: ClientItem(name: 'Fake'),
+          staged: StagedFiles(memFs, '/games/X'),
+          fs: memFs,
+          allowPrograms: true,
+        ),
+        throwsA(isA<DownloadRefused>().having((e) => e.message, 'm', contains('not a valid .7z archive'))),
+      );
+    });
+
+    test('validateBsdtarListing handles localized months, rejects count mismatch and raw trailing spaces', () {
+      final item = ClientItem(name: 'Xash3D');
+      // German localized months (Dez, Mär, Okt) and DD. Mon YYYY format.
+      expect(
+        parseBsdtarLineSize('-rw-r--r-- 0 Domain User Domain Group 4096 Dez 28 02:11 xash3d.exe'.split(RegExp(r'\s+'))),
+        4096,
+      );
+      expect(
+        parseBsdtarLineSize('-rw-r--r-- 0 root staff 2048 15. Mär 2025 libSDL2.so'.split(RegExp(r'\s+'))),
+        2048,
+      );
+      expect(
+        parseBsdtarLineSize('-rw-r--r-- 0 root staff 512 12月 28 02:11 data.pk3'.split(RegExp(r'\s+'))),
+        512,
+      );
+      const deTvf = '-rw-r--r-- 0 0 0 1024 Dez 28 02:11 xash3d.exe\n';
+      const deTf = 'xash3d.exe\n';
+      expect(validateBsdtarListing(deTvf, deTf, item, allowPrograms: true), 1);
+
+      // Mismatched -tvf and -tf entry counts must be rejected.
+      expect(
+        () => validateBsdtarListing(
+          '-rw-r--r-- 0 0 0 1024 Dec 28 02:11 a.txt\n',
+          'a.txt\nb.txt\n',
+          item,
+          allowPrograms: true,
+        ),
+        throwsA(isA<DownloadRefused>().having((e) => e.message, 'm', contains('mismatched'))),
+      );
+
+      // Trailing space in -tf path must NOT be trimmed away before validation.
+      expect(
+        () => validateBsdtarListing(
+          '-rw-r--r-- 0 0 0 1024 Dec 28 02:11 file.txt \n',
+          'file.txt \n',
+          item,
+          allowPrograms: true,
+        ),
+        throwsA(isA<DownloadRefused>().having((e) => e.message, 'm', contains('Path not safe'))),
+      );
+    });
+
+    test('extractSevenZip uses unique temp dir and preserves pre-existing unowned .part.7z folder', () async {
+      final tool = findSevenZipTool();
+      if (tool == null || tool.kind != SevenZipToolKind.sevenZip) {
+        return;
+      }
+      final tmp = Directory.systemTemp.createTempSync('rehlsw_7z_unowned_');
+      addTearDown(() {
+        if (tmp.existsSync()) {
+          tmp.deleteSync(recursive: true);
+        }
+      });
+      final srcDir = Directory(pjoin(tmp.path, 'src'))..createSync();
+      File(pjoin(srcDir.path, 'ok.pk3')).writeAsStringSync('OK');
+      final arcPath = pjoin(tmp.path, 'ok.7z');
+      final createRes = Process.runSync(tool.executable, <String>['a', '-y', arcPath, 'ok.pk3'], workingDirectory: srcDir.path);
+      expect(createRes.exitCode, 0);
+
+      const fs = IoLibFs();
+      final target = pjoin(tmp.path, 'game');
+      final unownedNeighbor = Directory('$target.part.7z')..createSync(recursive: true);
+      final userFile = File(pjoin(unownedNeighbor.path, 'important.txt'))..writeAsStringSync('do-not-delete');
+
+      final staged = StagedFiles(fs, target);
+      final count = await extractSevenZip(
+        tool: tool,
+        archivePath: arcPath,
+        item: ClientItem(name: 'Pack'),
+        staged: staged,
+        fs: fs,
+        allowPrograms: false,
+      );
+      expect(count, 1);
+      staged.commit();
+      expect(userFile.existsSync(), isTrue, reason: 'pre-existing unowned .part.7z must never be deleted');
+      expect(userFile.readAsStringSync(), 'do-not-delete');
     });
 
     test('validateBsdtarListing handles owner/group spaces, caps directories, and rejects hostile paths', () {
@@ -354,6 +523,25 @@ drwxr-xr-x  0 0      0           0 Dec 28 02:11 valve/
       await t.pumpAndSettle();
       expect(await res, isNull);
       expect(opened, <String>['https://github.com/FWGS/xash3d-fwgs/releases/tag/continuous']);
+
+      // When an outdated 7-Zip (< 26.06) was detected, UI displays clear update guidance.
+      debugOutdatedSevenZipVersion = () => '24.09';
+      addTearDown(() => debugOutdatedSevenZipVersion = null);
+      final oldPlan = InstallPlan(d, clients, hasSevenZip: () => false);
+      oldPlan.ticked.clear();
+      final oldRes = showOfficialInstall(
+        ctx,
+        oldPlan,
+        target: r'C:\Games\HalfLifeXash3D',
+        free: (_) => '50 GB free',
+        openPage: (_) {},
+      );
+      await t.pumpAndSettle();
+      expect(find.textContaining('24.09'), findsOneWidget);
+      expect(find.textContaining('26.06 or newer'), findsOneWidget);
+      await t.tap(find.byKey(const ValueKey<String>('dialog-button:Cancel')));
+      await t.pumpAndSettle();
+      expect(await oldRes, isNull);
     });
 
     testWidgets('manual-only client with Copy game files checked shows Install and runInstall copies game data cleanly', (t) async {

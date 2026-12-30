@@ -175,11 +175,27 @@ try {
     New-Item -ItemType Directory -Force $symDir | Out-Null
     if ($Build) {
         if (-not (Get-Command flutter -ErrorAction SilentlyContinue)) { throw 'flutter not on PATH (add the Flutter bin folder)' }
+        $buildDate = (Get-Date).ToUniversalTime().ToString('yyyy-MM-dd')
+        $buildCommit = if ($env:GITHUB_SHA -and $env:GITHUB_SHA.Length -ge 7) { $env:GITHUB_SHA.Substring(0, 7) } else { '' }
+        if (-not $buildCommit -and (Get-Command git -ErrorAction SilentlyContinue)) {
+            $gitOut = & git -C $root rev-parse --short=7 HEAD 2>$null
+            if ($LASTEXITCODE -eq 0 -and $gitOut) { $buildCommit = "$gitOut".Trim() }
+        }
         Push-Location (Join-Path $root 'app')
         $prevEap = $ErrorActionPreference
         $ErrorActionPreference = 'Continue'
         try {
-            & flutter build windows --release --no-pub --dart-define-from-file=release.json "--split-debug-info=$symDir"
+            $buildArgs = @(
+                'build', 'windows', '--release', '--no-pub',
+                '--dart-define-from-file=release.json',
+                "--dart-define=REHLSW_BUILD_DATE=$buildDate",
+                '--dart-define=REHLSW_BUILD_ARCH=x64',
+                "--split-debug-info=$symDir"
+            )
+            if ($buildCommit) {
+                $buildArgs += "--dart-define=REHLSW_BUILD_COMMIT=$buildCommit"
+            }
+            & flutter @buildArgs
             $buildCode = $LASTEXITCODE
         } finally {
             $ErrorActionPreference = $prevEap

@@ -798,7 +798,7 @@ void streamTests() {
     expect(() => StagedFiles(fs2, 'C:/G/B').addZipSource(fs2.openRead('C:/tmp/b.zip')!, ClientItem(name: 'B'), (b, m) => null, stream: watched),
         throwsA(isA<DownloadRefused>().having((e) => e.message, 'm', contains('unpacks to more'))));
     expect(parts.fold(0, (a, b) => a + b), lessThan(3 << 20), reason: 'not unpacked further than the bound');
-    expect(fs2.fileData.keys.where((k) => k.startsWith('C:/G/B.part/')), isEmpty);
+    expect(fs2.fileData.keys.where((k) => k.startsWith('C:/G/B.part/') && k != 'C:/G/B.part/$stageOwnerMarker'), isEmpty);
   });
 }
 

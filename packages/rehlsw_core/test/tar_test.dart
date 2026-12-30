@@ -97,12 +97,17 @@ void main() {
     expect(fs.read('/games/X/big.pak', max: 4 << 20), big);
   });
 
-  test('an absolute name loses its leading slash and stays inside (G33)', () {
-    final (fs, st) = stage();
-    unpack(st, tar([file('/etc/evil', [1])]));
-    st.commit();
-    expect(fs.fileData.keys.where((k) => !k.startsWith('/games/X/')), isEmpty);
-    expect(fs.exists('/games/X/etc/evil'), isTrue);
+  test('an absolute name is rejected and writes nothing (G33)', () {
+    for (final abs in const ['/etc/evil', r'\Windows\evil.dll']) {
+      final (fs, st) = stage();
+      expect(
+        () => unpack(st, tar([file(abs, [1])])),
+        throwsA(isA<DownloadRefused>().having((e) => e.message, 'm', contains('Path not safe'))),
+        reason: abs,
+      );
+      st.abort();
+      expect(fs.fileData.keys, isEmpty);
+    }
   });
 
   for (final bad in ['../evil.sh', 'a/../../evil', 'C:/evil.txt', 'a//b']) {

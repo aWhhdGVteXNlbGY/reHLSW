@@ -251,7 +251,11 @@ class InstallPlan extends ChangeNotifier {
     }
     if (m.client != null && isItemManual(m.client!)) {
       if (!m.client!.manual) {
-        return 'Needs 7-Zip to unpack (.7z). Install 7-Zip or download from the release page.';
+        final oldVer = outdatedSevenZipVersion();
+        if (oldVer != null) {
+          return 'Needs 7-Zip to unpack (.7z). Installed 7-Zip $oldVer is too old (requires 26.06 or newer). Update 7-Zip or download from the release page.';
+        }
+        return 'Needs 7-Zip to unpack (.7z). Install 7-Zip 26.06 or newer, or download from the release page.';
       }
       return m.info.isNotEmpty ? m.info : 'Manual client download from GitHub releases';
     }
@@ -953,9 +957,18 @@ Future<LibraryEntry?> _install(
     if (hadFiles) {
       job.say('The folder had files already: Uninstall will not delete it.');
     }
-    await deleteTreeAsync(fs, '$target.part');
-    await deleteTreeAsync(fs, '$target.part.7z');
-    staged = StagedFiles(fs, target);
+    var stageDir = '$target.part';
+    if (fs.dirExists(stageDir)) {
+      if (isOwnedStageDir(fs, stageDir)) {
+        await deleteTreeAsync(fs, stageDir);
+      } else {
+        stageDir = '$target.rehlsw-stage-${env.newId()}';
+      }
+    }
+    if (fs.dirExists('$target.part.7z') && isOwnedStageDir(fs, '$target.part.7z')) {
+      await deleteTreeAsync(fs, '$target.part.7z');
+    }
+    staged = StagedFiles(fs, target, stageDir: stageDir);
     final assets = <ClientItem, ReleaseAsset>{};
     final itemUsedFallback = <ClientItem>{};
     final motwUrlByRel = <String, String>{};
@@ -992,7 +1005,7 @@ Future<LibraryEntry?> _install(
         if (!it.copy && it.keepAs.isEmpty) {
           if (isSevenZipName(a.name)) {
             if (findSevenZipTool() == null) {
-              throw DownloadRefused('${a.name}: 7-Zip is required to unpack .7z archives. Download from the release page instead.');
+              throw DownloadRefused(_sevenZipRequiredMessage(a.name));
             }
           } else if (!unpackable(a.name)) {
             throw DownloadRefused('${a.name}: this archive format cannot be unpacked. Nothing was downloaded.');
@@ -1097,7 +1110,7 @@ Future<LibraryEntry?> _install(
             if (!it.copy && it.keepAs.isEmpty) {
               if (isSevenZipName(freshAsset.name)) {
                 if (findSevenZipTool() == null) {
-                  throw DownloadRefused('${freshAsset.name}: 7-Zip is required to unpack .7z archives. Download from the release page instead.');
+                  throw DownloadRefused(_sevenZipRequiredMessage(freshAsset.name));
                 }
               } else if (!unpackable(freshAsset.name)) {
                 throw DownloadRefused('${freshAsset.name}: this archive format cannot be unpacked. Nothing was downloaded.');
@@ -1125,7 +1138,7 @@ Future<LibraryEntry?> _install(
             if (!it.copy && it.keepAs.isEmpty) {
               if (isSevenZipName(fbAsset.name)) {
                 if (findSevenZipTool() == null) {
-                  throw DownloadRefused('${fbAsset.name}: 7-Zip is required to unpack .7z archives. Download from the release page instead.');
+                  throw DownloadRefused(_sevenZipRequiredMessage(fbAsset.name));
                 }
               } else if (!unpackable(fbAsset.name)) {
                 throw DownloadRefused('${fbAsset.name}: this archive format cannot be unpacked. Nothing was downloaded.');
@@ -1249,7 +1262,7 @@ Future<LibraryEntry?> _install(
         } else if (isSevenZipName(a.name)) {
           final tool = findSevenZipTool();
           if (tool == null) {
-            throw DownloadRefused('${a.name}: 7-Zip is required to unpack .7z archives. Download from the release page instead.');
+            throw DownloadRefused(_sevenZipRequiredMessage(a.name));
           }
           await _unpacking(env, job, it, progressFrac);
           final n = await extractSevenZip(
@@ -1500,14 +1513,19 @@ Future<LibraryEntry?> _install(
   } on Object catch (e) {
     if (staged != null) {
       try {
-        await deleteTreeAsync(fs, staged.stage);
+        if (isOwnedStageDir(fs, staged.stage)) {
+          await deleteTreeAsync(fs, staged.stage);
+        }
       } on Object {
         // best-effort staging cleanup
       }
-      try {
-        await deleteTreeAsync(fs, '${staged.stage}.7z');
-      } on Object {
-        // best-effort .7z staging cleanup
+      final legacySevenZipStage = '${staged.stage}.7z';
+      if (fs.dirExists(legacySevenZipStage) && isOwnedStageDir(fs, legacySevenZipStage)) {
+        try {
+          await deleteTreeAsync(fs, legacySevenZipStage);
+        } on Object {
+          // best-effort .7z staging cleanup
+        }
       }
     }
     if (!committed && existing == null && !hadFiles && fs.dirExists(target)) {
@@ -1714,13 +1732,135 @@ class SevenZipTool {
 @visibleForTesting
 SevenZipTool? Function()? debugFindSevenZipTool;
 
+/// Optional test hook overriding the detected outdated 7-Zip version string.
+@visibleForTesting
+String? Function()? debugOutdatedSevenZipVersion;
+
 SevenZipTool? _cachedSevenZipTool;
+bool _sevenZipProbed = false;
+String? _outdatedSevenZipVersion;
 
 /// Resets the cached result of [findSevenZipTool] (for tests).
 @visibleForTesting
 void resetSevenZipToolCache() {
   _cachedSevenZipTool = null;
+  _sevenZipProbed = false;
+  _outdatedSevenZipVersion = null;
 }
+
+/// Returns the version string of an older Windows 7-Zip binary rejected by [findSevenZipTool], or null.
+String? outdatedSevenZipVersion() {
+  final override = debugOutdatedSevenZipVersion;
+  if (override != null) {
+    return override();
+  }
+  return _outdatedSevenZipVersion;
+}
+
+String _sevenZipRequiredMessage(String archiveName) {
+  final oldVer = outdatedSevenZipVersion();
+  if (oldVer != null) {
+    return '$archiveName: 7-Zip 26.06 or newer is required to unpack .7z archives (found $oldVer). Update 7-Zip or download from the release page instead.';
+  }
+  return '$archiveName: 7-Zip 26.06 or newer is required to unpack .7z archives. Install 7-Zip or download from the release page instead.';
+}
+
+/// Standard 6-byte `.7z` signature header (`37 7A BC AF 27 1C`).
+const List<int> sevenZipMagic = <int>[0x37, 0x7A, 0xBC, 0xAF, 0x27, 0x1C];
+
+/// True when [header] begins with the 6-byte `.7z` magic signature.
+bool hasSevenZipMagic(List<int> header) {
+  if (header.length < sevenZipMagic.length) {
+    return false;
+  }
+  for (var i = 0; i < sevenZipMagic.length; i++) {
+    if (header[i] != sevenZipMagic[i]) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/// Minimum required 7-Zip version on Windows (26.06).
+const (int, int) minSevenZipVersion = (26, 6);
+
+/// True when `(major, minor)` meets or exceeds 7-Zip 26.06.
+bool isSevenZipVersionSupported(int major, int minor) =>
+    major > minSevenZipVersion.$1 || (major == minSevenZipVersion.$1 && minor >= minSevenZipVersion.$2);
+
+String _formatSevenZipVersion(int major, int minor) => '$major.${minor.toString().padLeft(2, '0')}';
+
+/// Parses `7z i` output to verify both the CLI executable version and any loaded library versions (`7z.dll` / `7z.so`).
+({(int, int)? cli, List<(int, int)> libs, bool supported, String? foundVersion}) parseSevenZipVersionOutput(String output) {
+  final cliMatch = RegExp(r'7-Zip(?:\s+\([^)]+\))?\s+(\d+)\.(\d+)', caseSensitive: false).firstMatch(output);
+  final cli = cliMatch == null
+      ? null
+      : (int.tryParse(cliMatch.group(1)!) ?? 0, int.tryParse(cliMatch.group(2)!) ?? 0);
+  final libs = <(int, int)>[];
+  var inLibs = false;
+  for (final raw in const LineSplitter().convert(output)) {
+    final trimmed = raw.trim();
+    if (trimmed == 'Libs:') {
+      inLibs = true;
+      continue;
+    }
+    if (inLibs) {
+      if (trimmed.isEmpty) {
+        if (libs.isNotEmpty) {
+          inLibs = false;
+        }
+        continue;
+      }
+      final lm = RegExp(r'^\d+\s*:\s*(\d+)\.(\d+)\s*:').firstMatch(trimmed);
+      if (lm != null) {
+        libs.add((int.tryParse(lm.group(1)!) ?? 0, int.tryParse(lm.group(2)!) ?? 0));
+      } else {
+        inLibs = false;
+      }
+    }
+  }
+  if (cli == null) {
+    return (cli: null, libs: libs, supported: false, foundVersion: null);
+  }
+  if (!isSevenZipVersionSupported(cli.$1, cli.$2)) {
+    return (cli: cli, libs: libs, supported: false, foundVersion: _formatSevenZipVersion(cli.$1, cli.$2));
+  }
+  for (final lib in libs) {
+    if (!isSevenZipVersionSupported(lib.$1, lib.$2)) {
+      return (cli: cli, libs: libs, supported: false, foundVersion: _formatSevenZipVersion(lib.$1, lib.$2));
+    }
+  }
+  return (cli: cli, libs: libs, supported: true, foundVersion: _formatSevenZipVersion(cli.$1, cli.$2));
+}
+
+/// Builds argv for `7z l` with explicit `-t7z` format pinning.
+List<String> sevenZipListArgs(String archivePath) =>
+    <String>['l', '-t7z', '-slt', '-ba', '-p', '-sccUTF-8', '--', archivePath];
+
+/// Builds argv for `7z x` with explicit `-t7z` and link/ADS extraction disabled.
+List<String> sevenZipExtractArgs(String archivePath, String extractDir, {required bool isWindows}) => <String>[
+      'x',
+      '-t7z',
+      '-y',
+      '-bd',
+      '-p',
+      '-sccUTF-8',
+      if (isWindows) '-sns-',
+      '-snl-',
+      '-snh-',
+      '-o$extractDir',
+      '--',
+      archivePath,
+    ];
+
+/// Builds argv for `bsdtar` extraction, disabling owner/permission restoration on Linux.
+List<String> bsdtarExtractArgs(String archivePath, String extractDir, {required bool isWindows}) => <String>[
+      if (!isWindows) ...const <String>['--no-same-owner', '--no-same-permissions'],
+      '-xf',
+      archivePath,
+      '-C',
+      extractDir,
+    ];
 
 /// True when [nameOrUrl] ends with `.7z` (ignoring URL query parameters).
 bool isSevenZipName(String nameOrUrl) {
@@ -1763,57 +1903,113 @@ String? parseRegQueryPathValue(String stdout) {
   return path64 ?? path32;
 }
 
-String? _findOnPath(List<String> names, {required bool windows}) {
+List<String> _findAllOnPath(List<String> names, {required bool windows}) {
   final rawPath = Platform.environment['PATH'] ?? Platform.environment['Path'] ?? '';
   if (rawPath.isEmpty) {
-    return null;
+    return const <String>[];
   }
   final sep = windows ? ';' : ':';
   final dirs = rawPath.split(sep).map((d) => d.trim().replaceAll('"', '')).where((d) => d.isNotEmpty && isRooted(d));
+  final out = <String>[];
   for (final name in names) {
     for (final dir in dirs) {
       final candidate = pjoin(dir, name);
       try {
         if (File(candidate).existsSync()) {
-          return candidate;
+          out.add(candidate);
         }
       } on Object {
         // ignore unreadable PATH entry
       }
     }
   }
-  return null;
+  return out;
 }
 
-String? _findWindowsRegistrySevenZip() {
+String? _findOnPath(List<String> names, {required bool windows}) {
+  final all = _findAllOnPath(names, windows: windows);
+  return all.isEmpty ? null : all.first;
+}
+
+String? _findWindowsRegistrySevenZipKey(String regKey) {
   final sysRoot = Platform.environment['SystemRoot'] ?? r'C:\Windows';
   final regExe = pjoin(pjoin(sysRoot, 'System32'), 'reg.exe');
   if (!File(regExe).existsSync()) {
     return null;
   }
-  for (final regKey in const <String>[r'HKLM\SOFTWARE\7-Zip', r'HKCU\SOFTWARE\7-Zip']) {
-    try {
-      final res = Process.runSync(regExe, <String>['query', regKey]);
-      if (res.exitCode != 0) {
-        continue;
-      }
-      final dir = parseRegQueryPathValue('${res.stdout}');
-      if (dir == null || dir.isEmpty) {
-        continue;
-      }
-      final exe = pjoin(dir, '7z.exe');
-      if (File(exe).existsSync()) {
-        return exe;
-      }
-    } on Object {
-      // ignore missing reg or inaccessible key
+  try {
+    final res = Process.runSync(regExe, <String>['query', regKey]);
+    if (res.exitCode != 0) {
+      return null;
     }
+    final dir = parseRegQueryPathValue('${res.stdout}');
+    if (dir == null || dir.isEmpty) {
+      return null;
+    }
+    final exe = pjoin(dir, '7z.exe');
+    if (File(exe).existsSync()) {
+      return exe;
+    }
+  } on Object {
+    // ignore missing reg or inaccessible key
   }
   return null;
 }
 
+/// Returns ordered Windows 7-Zip candidate paths: HKLM, Program Files, HKCU, then PATH.
+List<String> _windowsSevenZipCandidates() {
+  final out = <String>[];
+  final seen = <String>{};
+  void addIfExists(String? path) {
+    if (path == null || path.isEmpty) {
+      return;
+    }
+    final key = pnorm(path).toLowerCase();
+    if (!seen.add(key)) {
+      return;
+    }
+    try {
+      if (File(path).existsSync()) {
+        out.add(path);
+      }
+    } on Object {
+      // ignore inaccessible path
+    }
+  }
+
+  addIfExists(_findWindowsRegistrySevenZipKey(r'HKLM\SOFTWARE\7-Zip'));
+  final pf64 = Platform.environment['ProgramFiles'] ?? r'C:\Program Files';
+  final pf32 = Platform.environment['ProgramFiles(x86)'] ?? r'C:\Program Files (x86)';
+  addIfExists(pjoin(pjoin(pf64, '7-Zip'), '7z.exe'));
+  addIfExists(pjoin(pjoin(pf32, '7-Zip'), '7z.exe'));
+  addIfExists(_findWindowsRegistrySevenZipKey(r'HKCU\SOFTWARE\7-Zip'));
+  for (final onPath in _findAllOnPath(const <String>['7z.exe', '7zz.exe', '7za.exe'], windows: true)) {
+    addIfExists(onPath);
+  }
+  return out;
+}
+
+bool _probeWindowsSevenZipVersion(String exe) {
+  try {
+    final res = Process.runSync(exe, const <String>['i']);
+    if (res.exitCode != 0) {
+      return false;
+    }
+    final parsed = parseSevenZipVersionOutput('${res.stdout}\n${res.stderr}');
+    if (parsed.supported) {
+      return true;
+    }
+    if (parsed.foundVersion != null) {
+      _outdatedSevenZipVersion ??= parsed.foundVersion;
+    }
+  } on Object {
+    // ignore broken or unrunnable candidate
+  }
+  return false;
+}
+
 /// Finds a system `.7z` extractor:
-/// - Windows: 7-Zip (registry, Program Files, PATH), then System32 `tar.exe` with libarchive >= 3.6.
+/// - Windows: 7-Zip >= 26.06 (HKLM, Program Files, HKCU, PATH), then System32 `tar.exe` with libarchive >= 3.6.
 /// - Linux: `7zz`, `7z`, `7za`, then `bsdtar` (libarchive >= 3.6) on PATH.
 SevenZipTool? findSevenZipTool() {
   final override = debugFindSevenZipTool;
@@ -1823,23 +2019,17 @@ SevenZipTool? findSevenZipTool() {
   if (CheckRun.current.on) {
     return null;
   }
-  final cached = _cachedSevenZipTool;
-  if (cached != null) {
-    return cached;
+  if (_sevenZipProbed) {
+    return _cachedSevenZipTool;
   }
+  _sevenZipProbed = true;
+  _outdatedSevenZipVersion = null;
   if (Platform.isWindows) {
-    final regExe = _findWindowsRegistrySevenZip();
-    if (regExe != null) {
-      return _cachedSevenZipTool = SevenZipTool(SevenZipToolKind.sevenZip, regExe);
-    }
-    for (final fixed in const <String>[r'C:\Program Files\7-Zip\7z.exe', r'C:\Program Files (x86)\7-Zip\7z.exe']) {
-      if (File(fixed).existsSync()) {
-        return _cachedSevenZipTool = SevenZipTool(SevenZipToolKind.sevenZip, fixed);
+    for (final candidate in _windowsSevenZipCandidates()) {
+      if (_probeWindowsSevenZipVersion(candidate)) {
+        _outdatedSevenZipVersion = null;
+        return _cachedSevenZipTool = SevenZipTool(SevenZipToolKind.sevenZip, candidate);
       }
-    }
-    final onPath = _findOnPath(const <String>['7z.exe', '7zz.exe', '7za.exe'], windows: true);
-    if (onPath != null) {
-      return _cachedSevenZipTool = SevenZipTool(SevenZipToolKind.sevenZip, onPath);
     }
     final sysRoot = Platform.environment['SystemRoot'] ?? r'C:\Windows';
     final tarExe = pjoin(pjoin(sysRoot, 'System32'), 'tar.exe');
@@ -1847,6 +2037,7 @@ SevenZipTool? findSevenZipTool() {
       try {
         final res = Process.runSync(tarExe, const <String>['--version']);
         if (res.exitCode == 0 && parseLibarchiveSupportsSevenZip('${res.stdout}\n${res.stderr}')) {
+          _outdatedSevenZipVersion = null;
           return _cachedSevenZipTool = SevenZipTool(SevenZipToolKind.bsdtar, tarExe);
         }
       } on Object {
@@ -1893,7 +2084,23 @@ void validateRawArchiveEntryPath(String rawPath) {
   }
 }
 
-/// Validates `7z l -slt -ba` output before extraction, checking path traversal, symlinks, encryption, and safety caps.
+const Set<String> _sevenZipSecurityFields = <String>{
+  'path',
+  'size',
+  'packed size',
+  'folder',
+  'attributes',
+  'encrypted',
+  'symbolic link',
+  'hard link',
+  'anti',
+  'alternate stream',
+  'host os',
+  'method',
+};
+
+/// Validates `7z l -t7z -slt -ba` output before extraction, checking path traversal, symlinks, encryption,
+/// missing or duplicate security fields, and safety caps.
 int validateSevenZipSltListing(
   String output,
   ClientItem item, {
@@ -1906,29 +2113,32 @@ int validateSevenZipSltListing(
   var totalBytes = existingBytes;
   var fileCount = 0;
   final current = <String, String>{};
+  final seenSecurityKeys = <String>{};
 
   void flush() {
     if (current.isEmpty) {
       return;
     }
-    final rawPath = current['Path'] ?? '';
+    final rawPath = current['path'] ?? '';
     if (rawPath.isEmpty) {
-      current.clear();
-      return;
+      throw DownloadRefused('${item.name}: .7z listing stanza is missing Path.');
     }
     validateRawArchiveEntryPath(rawPath);
-    if ((current['Encrypted'] ?? '').trim() == '+') {
+    if ((current['encrypted'] ?? '').trim() == '+') {
       throw DownloadRefused('${item.name}: encrypted .7z archives are not supported.');
     }
-    final sym = (current['Symbolic Link'] ?? '').trim();
-    final hard = (current['Hard Link'] ?? '').trim();
-    final attrs = (current['Attributes'] ?? '').trim();
+    if ((current['anti'] ?? '').trim() == '+' || (current['alternate stream'] ?? '').trim() == '+') {
+      throw DownloadRefused('Path not safe: $rawPath');
+    }
+    final sym = (current['symbolic link'] ?? '').trim();
+    final hard = (current['hard link'] ?? '').trim();
+    final attrs = (current['attributes'] ?? '').trim();
     final isUnixLink = attrs.split(' ').any((tok) => tok.startsWith('l'));
     final isWinReparse = attrs.split(' ').first.contains('L');
     if (sym.isNotEmpty || hard.isNotEmpty || isUnixLink || isWinReparse) {
       throw DownloadRefused('Path not safe: $rawPath');
     }
-    final isDir = (current['Folder'] ?? '').trim() == '+' ||
+    final isDir = (current['folder'] ?? '').trim() == '+' ||
         attrs.split(' ').first.contains('D') ||
         rawPath.endsWith('/') ||
         rawPath.endsWith(r'\');
@@ -1937,8 +2147,11 @@ int validateSevenZipSltListing(
       throw const DownloadRefused('Too many files.');
     }
     if (!isDir) {
-      final sizeStr = (current['Size'] ?? '').trim();
-      final size = sizeStr.isEmpty ? 0 : int.tryParse(sizeStr);
+      final sizeStr = (current['size'] ?? '').trim();
+      if (sizeStr.isEmpty) {
+        throw DownloadRefused('${item.name}: missing .7z entry size for $rawPath.');
+      }
+      final size = int.tryParse(sizeStr);
       if (size == null || size < 0) {
         throw DownloadRefused('${item.name}: unreadable .7z entry size for $rawPath.');
       }
@@ -1956,6 +2169,7 @@ int validateSevenZipSltListing(
       fileCount++;
     }
     current.clear();
+    seenSecurityKeys.clear();
   }
 
   for (final line in const LineSplitter().convert(output)) {
@@ -1963,27 +2177,35 @@ int validateSevenZipSltListing(
       flush();
       continue;
     }
-    final eq = line.indexOf(' = ');
-    if (eq <= 0) {
+    final eqWithSpace = line.indexOf(' = ');
+    final String key;
+    final String val;
+    if (eqWithSpace > 0) {
+      key = line.substring(0, eqWithSpace).trim();
+      val = line.substring(eqWithSpace + 3);
+    } else if (line.endsWith(' =') && line.length > 2) {
+      key = line.substring(0, line.length - 2).trim();
+      val = '';
+    } else {
       continue;
     }
-    final key = line.substring(0, eq).trim();
-    final val = line.substring(eq + 3);
-    if (key == 'Path' && current.containsKey('Path')) {
-      flush();
+    final lowerKey = key.toLowerCase();
+    if (_sevenZipSecurityFields.contains(lowerKey) && !seenSecurityKeys.add(lowerKey)) {
+      throw DownloadRefused('${item.name}: duplicate .7z listing field $key.');
     }
-    current[key] = val;
+    current[lowerKey] = val;
   }
   flush();
   return fileCount;
 }
 
-final RegExp _bsdtarMonthRx = RegExp(r'^(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)$', caseSensitive: false);
+final RegExp _bsdtarMonthRx = RegExp(r'^(?:\p{L}{2,12}\.?|\d{1,2}\u6708)$', unicode: true);
 final RegExp _bsdtarIsoDateRx = RegExp(r'^\d{4}-\d{2}-\d{2}$');
-final RegExp _bsdtarDayRx = RegExp(r'^\d{1,2}$');
+final RegExp _bsdtarDayRx = RegExp(r'^\d{1,2}\.?$');
 final RegExp _bsdtarTimeOrYearRx = RegExp(r'^(?:\d{1,2}:\d{2}|\d{4})$');
 
-/// Parses the byte size token preceding the date field on a `bsdtar -tvf` listing line.
+/// Parses the byte size token preceding the date field on a `bsdtar -tvf` listing line,
+/// supporting English, ISO, and localized month names (such as German `Dez` or `Mär`).
 int? parseBsdtarLineSize(List<String> parts) {
   for (var i = 5; i < parts.length; i++) {
     if (_bsdtarIsoDateRx.hasMatch(parts[i])) {
@@ -2012,7 +2234,8 @@ int? parseBsdtarLineSize(List<String> parts) {
   return parts.length >= 5 ? int.tryParse(parts[4]) : null;
 }
 
-/// Validates `bsdtar -tvf` and `-tf` outputs before extraction, checking path traversal, symlinks, and safety caps.
+/// Validates `bsdtar -tvf` and `-tf` outputs before extraction, checking entry count parity,
+/// raw trailing-space paths, path traversal, symlinks, and safety caps.
 int validateBsdtarListing(
   String tvfOutput,
   String tfOutput,
@@ -2025,20 +2248,21 @@ int validateBsdtarListing(
   var entries = existingFiles;
   var totalBytes = existingBytes;
   var fileCount = 0;
+  var tvfEntries = 0;
 
   for (final rawLine in const LineSplitter().convert(tvfOutput)) {
-    final line = rawLine.trimRight();
-    if (line.isEmpty) {
+    if (rawLine.isEmpty) {
       continue;
     }
-    final typeChar = line[0];
+    final typeChar = rawLine[0];
     if (typeChar != '-' && typeChar != 'd') {
-      throw DownloadRefused('Path not safe: $line');
+      throw DownloadRefused('Path not safe: $rawLine');
     }
-    final parts = line.split(RegExp(r'\s+'));
+    final parts = rawLine.trimRight().split(RegExp(r'\s+'));
     if (parts.length < 5) {
       throw DownloadRefused('${item.name}: unreadable .7z listing line.');
     }
+    tvfEntries++;
     entries++;
     if (entries > maxUnpackedFiles) {
       throw const DownloadRefused('Too many files.');
@@ -2059,18 +2283,22 @@ int validateBsdtarListing(
     }
   }
 
+  var tfEntries = 0;
   for (final rawPath in const LineSplitter().convert(tfOutput)) {
-    final path = rawPath.trimRight();
-    if (path.isEmpty) {
+    if (rawPath.isEmpty) {
       continue;
     }
-    validateRawArchiveEntryPath(path);
-    if (!path.endsWith('/') && !path.endsWith(r'\')) {
-      final rel = placeEntry(item, path, allowPrograms: allowPrograms, allowLibraries: allowLibraries || item.allowLibraries);
+    tfEntries++;
+    validateRawArchiveEntryPath(rawPath);
+    if (!rawPath.endsWith('/') && !rawPath.endsWith(r'\')) {
+      final rel = placeEntry(item, rawPath, allowPrograms: allowPrograms, allowLibraries: allowLibraries || item.allowLibraries);
       if (rel != null && !safeRelative(rel)) {
-        throw DownloadRefused('Path not safe: $path');
+        throw DownloadRefused('Path not safe: $rawPath');
       }
     }
+  }
+  if (tvfEntries != tfEntries) {
+    throw DownloadRefused('${item.name}: mismatched .7z listing entry counts ($tvfEntries vs $tfEntries).');
   }
   return fileCount;
 }
@@ -2230,10 +2458,14 @@ Future<int> extractSevenZip({
   if (CheckRun.current.on) {
     throw const DownloadRefused(checkRunNote);
   }
+  final header = fs.head(archivePath, sevenZipMagic.length);
+  if (header == null || !hasSevenZipMagic(header)) {
+    throw DownloadRefused('${item.name}: not a valid .7z archive.');
+  }
   if (tool.kind == SevenZipToolKind.sevenZip) {
     final listRes = await _runExternalProcess(
       tool.executable,
-      <String>['l', '-slt', '-ba', '-p', '-sccUTF-8', '--', archivePath],
+      sevenZipListArgs(archivePath),
       timeout: _sevenZipListTimeout,
       cancel: cancel,
       isCancelled: isCancelled,
@@ -2285,25 +2517,23 @@ Future<int> extractSevenZip({
     );
   }
 
-  final extractDir = '${staged.stage}.7z';
-  final extractDirectory = Directory(extractDir);
-  final existingType = FileSystemEntity.typeSync(extractDir, followLinks: false);
-  if (existingType == FileSystemEntityType.link) {
-    throw DownloadRefused('Path leaves the install folder: $extractDir');
-  }
-  if (existingType == FileSystemEntityType.file) {
-    throw DownloadRefused('Path is not a folder: $extractDir');
-  }
-  if (existingType == FileSystemEntityType.directory) {
-    extractDirectory.deleteSync(recursive: true);
-  }
-  extractDirectory.createSync(recursive: true);
   final parent = pdir(staged.target);
+  if (parent.isNotEmpty) {
+    fs.mkdirs(parent);
+  }
+  final parentDir = parent.isNotEmpty ? Directory(parent) : Directory.systemTemp;
+  final extractDirectory = parentDir.createTempSync('.rehlsw-7z-');
+  final extractDir = extractDirectory.path;
   if (parent.isNotEmpty && fs.dirExists(parent)) {
     final parentReal = pnorm(fs.realPath(parent));
     final parentPrefix = parentReal.endsWith('/') ? parentReal : '$parentReal/';
     final dirReal = pnorm(fs.realPath(extractDir));
     if (dirReal == parentReal || !dirReal.startsWith(parentPrefix)) {
+      try {
+        extractDirectory.deleteSync(recursive: true);
+      } on Object {
+        // best-effort cleanup
+      }
       throw DownloadRefused('Path leaves the install folder: $extractDir');
     }
   }
@@ -2311,7 +2541,7 @@ Future<int> extractSevenZip({
     final extractRes = tool.kind == SevenZipToolKind.sevenZip
         ? await _runExternalProcess(
             tool.executable,
-            <String>['x', '-y', '-bd', '-p', '-sccUTF-8', '-o$extractDir', '--', archivePath],
+            sevenZipExtractArgs(archivePath, extractDir, isWindows: Platform.isWindows),
             timeout: _sevenZipExtractTimeout,
             cancel: cancel,
             isCancelled: isCancelled,
@@ -2319,7 +2549,7 @@ Future<int> extractSevenZip({
           )
         : await _runExternalProcess(
             tool.executable,
-            <String>['-xf', archivePath, '-C', extractDir],
+            bsdtarExtractArgs(archivePath, extractDir, isWindows: Platform.isWindows),
             timeout: _sevenZipExtractTimeout,
             cancel: cancel,
             isCancelled: isCancelled,
