@@ -285,5 +285,103 @@ void main() {
       expect(bans.isBanned('198.51.100.48', 27015, game: 'counterstrike2'), isFalse);
       expect(bans.takeCounts().$2, 2);
     });
+
+    test('incremental mirror and clean-host counters stay exact across renew, lift, unban, prune, and reload', () {
+      var cur = DateTime.utc(2026, 12, 1);
+      final store = MemoryTextStore();
+      final bans = BanList(store, now: () => cur);
+
+      // 2 mirror ports + 1 renewed to a non-mirror reason -> only 1 mirror port remains; 3rd port must NOT escalate.
+      bans.record(const Look('198.51.100.60', 27015, mirrorBan, 'ev', false, 3, 0, 0), cur, game: 'counterstrike16');
+      bans.record(const Look('198.51.100.60', 27016, mirrorBan, 'ev', false, 3, 0, 0), cur, game: 'counterstrike16');
+      bans.record(const Look('198.51.100.60', 27016, clockBan, 'ev2', false, 3, 0, 0), cur, game: 'counterstrike16');
+      bans.record(const Look('198.51.100.60', 27017, mirrorBan, 'ev', false, 3, 0, 0), cur, game: 'counterstrike16');
+      expect(bans.isBanned('198.51.100.60', 27099, game: 'counterstrike16'), isFalse);
+
+      // A clean port on the host blocks whole-IP escalation even when 3 mirror ports exist.
+      bans.record(const Look('198.51.100.61', 27010, null, 'clean', true, 3, 10, 4), cur, game: 'counterstrike16');
+      for (final p in const [27015, 27016, 27017]) {
+        bans.record(Look('198.51.100.61', p, mirrorBan, 'ev', false, 3, 0, 0), cur, game: 'counterstrike16');
+      }
+      expect(bans.isBanned('198.51.100.61', 27099, game: 'counterstrike16'), isFalse);
+
+      // Save + reload preserves both mirror port count and clean-host protection.
+      bans.save();
+      final reloaded = BanList(store, now: () => cur);
+      reloaded.record(const Look('198.51.100.61', 27018, mirrorBan, 'ev', false, 3, 0, 0), cur, game: 'counterstrike16');
+      expect(reloaded.isBanned('198.51.100.61', 27099, game: 'counterstrike16'), isFalse);
+
+      // Once the clean observation expires after > 30 days (while mirror bans are renewed), escalation activates.
+      final mid = cur.add(const Duration(days: 20));
+      for (final p in const [27015, 27016, 27017]) {
+        reloaded.record(Look('198.51.100.61', p, mirrorBan, 'ev', false, 3, 0, 0), mid, game: 'counterstrike16');
+      }
+      cur = cur.add(const Duration(days: 35));
+      reloaded.prune(cur);
+      reloaded.record(const Look('198.51.100.61', 27018, mirrorBan, 'ev', false, 3, 0, 0), cur, game: 'counterstrike16');
+      expect(reloaded.isBanned('198.51.100.61', 27099, game: 'counterstrike16'), isTrue);
+
+      // Unbanning a mirror port decrements counter properly on a fresh host.
+      reloaded.record(const Look('198.51.100.62', 27015, mirrorBan, 'ev', false, 3, 0, 0), cur, game: 'counterstrike16');
+      reloaded.record(const Look('198.51.100.62', 27016, mirrorBan, 'ev', false, 3, 0, 0), cur, game: 'counterstrike16');
+      expect(reloaded.unban('198.51.100.62', 27016, game: 'counterstrike16'), isTrue);
+      reloaded.record(const Look('198.51.100.62', 27017, mirrorBan, 'ev', false, 3, 0, 0), cur, game: 'counterstrike16');
+      expect(reloaded.isBanned('198.51.100.62', 27099, game: 'counterstrike16'), isFalse);
+    });
+
+    test('parseRemoteText and applyParsedRemote match loadRemoteText and check() matches isAllowed/why precedence', () {
+      final store = MemoryTextStore();
+      final bans = BanList(store, now: () => now);
+      bans.saveText(true, '8.8.4.20:27015 manual port\n8.8.4.21 manual ip\n');
+      bans.saveText(false, '8.8.4.22:27015 allowlisted\n');
+
+      const remoteTsv = '\uFEFF$banListV3Version\n'
+          '# comment\n'
+          'counterstrike16\t8.8.4.22\t27015\t$mirrorBan\t2026-12-20T00:00:00Z\t2026-12-22T12:34:56.789Z\tprobe\n'
+          'counterstrike16\t8.8.4.23\t27015\t$mirrorBan\t2026-12-20T00:00:00.123456Z\t2026-12-22T00:00:00Z\tprobe\n'
+          '*\t8.8.4.24\t0\t$mirrorBan\t2026-12-20T00:00:00Z\t2026-12-22T00:00:00Z\tskipped global whole ip\n';
+
+      final parsed = bans.parseRemoteText(remoteTsv);
+      expect(parsed, isNotNull);
+      expect(parsed!.count, 2);
+      // Parsing alone does not mutate active remote state.
+      expect(bans.remoteCount, 0);
+      expect(bans.applyParsedRemote(parsed), 2);
+      expect(bans.remoteCount, 2);
+
+      // Invalid header returns null and leaves existing remote layer intact.
+      expect(bans.parseRemoteText('# wrong header\n'), isNull);
+      expect(bans.applyParsedRemote(null), 0);
+      expect(bans.remoteCount, 2);
+
+      // check() preserves allow > auto > manual > remote precedence and halflife_steam sub-game scope.
+      expect(bans.check('8.8.4.22', 27015, game: 'counterstrike16'), (allowed: true, reason: null));
+      expect(bans.check('8.8.4.20', 27015, game: 'counterstrike16').reason, 'by hand: manual port');
+      expect(bans.check('8.8.4.21', 27099, game: 'counterstrike16').reason, 'by hand: manual ip');
+      expect(bans.check('8.8.4.23', 27015, game: 'halflife_steam', gamedir: 'cstrike').reason, 'shared: $mirrorBan');
+      expect(bans.check('8.8.4.24', 27015, game: 'counterstrike16'), (allowed: false, reason: null));
+
+      // applyParsedRemote deep-copies buckets so unban/prune never mutates the parsed snapshot.
+      expect(bans.unban('8.8.4.23', 27015, game: 'counterstrike16'), isTrue);
+      expect(bans.remoteCount, 1);
+      final bans2 = BanList(null, now: () => now);
+      expect(bans2.applyParsedRemote(parsed), 2);
+      expect(bans2.isBanned('8.8.4.23', 27015, game: 'counterstrike16'), isTrue);
+    });
+
+    test('parseRemoteText scans tabless malformed input in linear time', () {
+      final bans = BanList(null, now: () => now);
+      final sb = StringBuffer('$banListV3Version\n');
+      for (var i = 0; i < 20000; i++) {
+        sb.writeln('malformed_line_without_any_tab_separator_number_$i');
+      }
+      sb.writeln('counterstrike16\t8.8.4.25\t27015\t$mirrorBan\t2026-12-20T00:00:00Z\t2026-12-22T00:00:00Z\tprobe');
+      final sw = Stopwatch()..start();
+      final parsed = bans.parseRemoteText(sb.toString());
+      sw.stop();
+      expect(parsed, isNotNull);
+      expect(parsed!.count, 1);
+      expect(sw.elapsedMilliseconds, lessThan(1000));
+    });
   });
 }

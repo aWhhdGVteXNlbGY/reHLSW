@@ -310,9 +310,10 @@ class CoreNet implements ServerNet {
         remoteBanStore?.saveMeta(RemoteBanMeta(url: feed, etag: etag, checkedAtUtc: checkedUtc));
         return false;
       }
+      final parsed = b.parseRemoteText(text);
       final before = b.remoteCount;
       if (before > 0) {
-        final incoming = BanList(null, now: b.now).loadRemoteText(text);
+        final incoming = parsed?.count ?? 0;
         if (incoming == 0) {
           _emptyRemoteStreak++;
           if (_emptyRemoteStreak < 2) {
@@ -324,7 +325,7 @@ class CoreNet implements ServerNet {
       _lastRemoteBanCheckedUtc = checkedUtc;
       _lastRemoteBanEtag = etag;
       remoteBanStore?.saveMeta(RemoteBanMeta(url: feed, etag: etag, checkedAtUtc: checkedUtc));
-      final after = b.loadRemoteText(text);
+      final after = b.applyParsedRemote(parsed);
       _lastRemoteBanText = text;
       _remoteBanLoaded = true;
       remoteBanStore?.save(text);

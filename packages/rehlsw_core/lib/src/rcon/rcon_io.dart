@@ -2,6 +2,7 @@
 library;
 
 import 'dart:async';
+import 'dart:collection';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -60,17 +61,15 @@ class _IoLogSocket implements CloseableLogSocket, LocalIpsLogSocket {
       if (e != RawSocketEvent.read) return;
       final d = safeReceive(s);
       if (d != null && _q.length < 4096) {
-        _q.add((Uint8List.fromList(d.data), Endpoint(d.address.address, d.port)));
-        _wake?.complete();
-        _wake = null;
+        _q.addLast((Uint8List.fromList(d.data), Endpoint(d.address.address, d.port)));
+        _notifyWake();
       }
     }, onError: (Object _) {}, onDone: () { // a socket error is no line
       if (!_closed) {
         _closed = true;
         onClose?.call();
       }
-      _wake?.complete();
-      _wake = null;
+      _notifyWake();
     });
   }
   final RawDatagramSocket s;
@@ -80,22 +79,46 @@ class _IoLogSocket implements CloseableLogSocket, LocalIpsLogSocket {
   final String address;
   @override
   final List<String> localIps;
-  final List<(Uint8List, Endpoint)> _q = [];
-  Completer<void>? _wake;
+  final Queue<(Uint8List, Endpoint)> _q = Queue<(Uint8List, Endpoint)>();
+  final List<Completer<void>> _waiters = <Completer<void>>[];
   bool _closed = false;
   @override
   bool get isClosed => _closed;
   @override
   int get port => s.port;
 
+  void _notifyWake() {
+    if (_waiters.isEmpty) return;
+    final list = List<Completer<void>>.of(_waiters);
+    _waiters.clear();
+    for (final w in list) {
+      if (!w.isCompleted) {
+        w.complete();
+      }
+    }
+  }
+
   @override
   Future<(Uint8List, Endpoint)?> receive(int timeoutMs) async {
-    if (_q.isEmpty) {
-      if (_closed) return null;
-      final w = _wake ??= Completer<void>();
-      await w.future.timeout(Duration(milliseconds: timeoutMs), onTimeout: () {});
+    if (_q.isNotEmpty) return _q.removeFirst();
+    if (_closed || timeoutMs <= 0) return null;
+    final sw = Stopwatch()..start();
+    while (_q.isEmpty && !_closed) {
+      final rem = timeoutMs - sw.elapsedMilliseconds;
+      if (rem <= 0) break;
+      final w = Completer<void>();
+      _waiters.add(w);
+      final timer = Timer(Duration(milliseconds: rem), () {
+        _waiters.remove(w);
+        if (!w.isCompleted) {
+          w.complete();
+        }
+      });
+      await w.future;
+      timer.cancel();
+      _waiters.remove(w);
     }
-    return _q.isEmpty ? null : _q.removeAt(0);
+    return _q.isEmpty ? null : _q.removeFirst();
   }
 
   @override
@@ -105,8 +128,7 @@ class _IoLogSocket implements CloseableLogSocket, LocalIpsLogSocket {
     unawaited(_sub.cancel());
     s.close();
     onClose?.call();
-    _wake?.complete();
-    _wake = null;
+    _notifyWake();
   }
 }
 
@@ -213,14 +235,18 @@ Future<LogSocket?> openLogSocket(
   }
   final bindAddr =
       (mine == '127.0.0.1' && advertiseAddress.trim().isEmpty) ? InternetAddress.loopbackIPv4 : InternetAddress.anyIPv4;
+  RawDatagramSocket? boundSocket;
+  var boundPort = port;
   try {
     final localIpsFuture = _allHostLocalIpv4();
     final s = await RawDatagramSocket.bind(bindAddr, port, reuseAddress: false);
-    final boundPort = s.port;
+    boundSocket = s;
+    boundPort = s.port;
     if (port == 0) {
       _activeLogBindings.add(('udp', boundPort));
     }
     final localIps = await localIpsFuture;
+    boundSocket = null;
     return _IoLogSocket(
       s,
       mine,
@@ -228,13 +254,15 @@ Future<LogSocket?> openLogSocket(
       onClose: () => _activeLogBindings.remove(('udp', boundPort)),
     );
   } on SocketException catch (e) {
-    if (port > 0) _activeLogBindings.remove(('udp', port));
+    boundSocket?.close();
+    if (port > 0 || boundPort > 0) _activeLogBindings.remove(('udp', boundPort));
     if (port > 0 && _isAddrInUse(e)) {
       throw LogPortInUseException(port);
     }
     return null;
   } on Object {
-    if (port > 0) _activeLogBindings.remove(('udp', port));
+    boundSocket?.close();
+    if (port > 0 || boundPort > 0) _activeLogBindings.remove(('udp', boundPort));
     rethrow;
   }
 }

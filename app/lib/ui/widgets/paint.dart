@@ -200,12 +200,26 @@ abstract final class GameIconCache {
     if (dir.isEmpty) {
       return;
     }
+    if (warmedDir == dir && (atlas != null || images.value.isNotEmpty)) {
+      return;
+    }
     final sw = Stopwatch()..start();
     final (out, sheet) = await loadIcons(dir);
+    final prevImages = images.value;
     warmedDir = dir;
     atlas = sheet;
     images.value = Map<String, ui.Image>.unmodifiable(out);
     warmMicros = sw.elapsedMicroseconds;
+    if (prevImages.isNotEmpty) {
+      final keep = Set<ui.Image>.identity()..addAll(out.values);
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        for (final img in prevImages.values) {
+          if (!keep.contains(img)) {
+            img.dispose();
+          }
+        }
+      });
+    }
   }
 }
 

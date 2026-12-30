@@ -2,9 +2,11 @@
 library;
 
 import 'dart:convert';
+import 'dart:io';
 import 'dart:math' show Random;
 import 'dart:typed_data';
 
+import 'package:rehlsw_core/io.dart' show openLogSocket;
 import 'package:rehlsw_core/rehlsw_core.dart';
 import 'package:rehlsw_core/testing.dart';
 import 'package:test/test.dart';
@@ -940,6 +942,43 @@ void main() {
       expect(await clock.run(() => c.exec('cmd1')), 'one\n');
       expect(await clock.run(() => c.exec('cmd2')), 'two\n');
       c.close();
+    });
+
+    test('UDP live-log socket completes idle receive timeouts cleanly and still receives late datagrams', () async {
+      final sock = await openLogSocket('127.0.0.1');
+      expect(sock, isNotNull);
+      final sender = await RawDatagramSocket.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() {
+        sock!.close();
+        sender.close();
+      });
+
+      // Repeated short idle timeouts must complete cleanly without hanging or leaking waiters.
+      for (var i = 0; i < 12; i++) {
+        expect(await sock!.receive(5), isNull);
+      }
+
+      // Late packet after idle timeouts still wakes receive() immediately.
+      final payload = utf8.encode('L 12/30/2026 - 20:00:00: test line\n');
+      sender.send(payload, InternetAddress.loopbackIPv4, sock!.port);
+      final got = await sock.receive(500);
+      expect(got, isNotNull);
+      expect(utf8.decode(got!.$1), 'L 12/30/2026 - 20:00:00: test line\n');
+
+      // Concurrent receive() callers must not cancel each other's deadlines prematurely.
+      final f1 = sock.receive(250);
+      final f2 = sock.receive(250);
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      sender.send(utf8.encode('pkt-a'), InternetAddress.loopbackIPv4, sock.port);
+      sender.send(utf8.encode('pkt-b'), InternetAddress.loopbackIPv4, sock.port);
+      final both = await Future.wait([f1, f2]);
+      expect(both[0], isNotNull);
+      expect(both[1], isNotNull);
+      final texts = {utf8.decode(both[0]!.$1), utf8.decode(both[1]!.$1)};
+      expect(texts, {'pkt-a', 'pkt-b'});
+
+      sock.close();
+      expect(await sock.receive(50), isNull);
     });
   });
 }

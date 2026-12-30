@@ -1395,17 +1395,27 @@ class TrafficView extends StatefulWidget {
 
   final TrafficMeter meter;
 
+  static (TextStyle, int, double, bool)? _labelWKey;
+  static double _labelWVal = 0;
+
   /// Width of the words In and Out: 24, wider for a longer word of a language.
   static double _labelW(BuildContext context) {
     final m = RehlswTheme.metricsOf(context);
     final style = RehlswTheme.textOf(context).secondary;
-    var w = m.px(24);
+    final minW = m.px(24);
+    final key = (style, Lang.changes.value, minW, PixelFont.smooth);
+    if (_labelWKey == key) {
+      return _labelWVal;
+    }
+    var w = minW;
+    final pad = m.px(4);
     for (final s in const <String>['In', 'Out']) {
       final tp = TextPainter(text: TextSpan(text: tr(s), style: style), textDirection: TextDirection.ltr, maxLines: 1)..layout();
-      w = math.max(w, tp.width.ceilToDouble() + m.px(4));
+      w = math.max(w, tp.width.ceilToDouble() + pad);
       tp.dispose();
     }
-    return w;
+    _labelWKey = key;
+    return _labelWVal = w;
   }
 
   /// Width of the whole meter: words, graph, rate.

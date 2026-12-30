@@ -477,7 +477,7 @@ class AppLibrary {
   /// The library's files of the real run: tells every write into the data folder (13 S6b); null on a test's own files.
   SaveWatchFs? saveWatch;
 
-  static AppLibrary load(Catalog c, String userDir, String shipped) {
+  static AppLibrary load(Catalog c, String userDir, String shipped, {bool deferPostLoad = false}) {
     final sw = DebugLog.enabled ? (Stopwatch()..start()) : null;
     final watch = SaveWatchFs(const IoLibFs());
     final lib = Library(watch, userDir)..load();
@@ -510,9 +510,12 @@ class AppLibrary {
         redist: redist,
       )
       ..saveWatch = watch
-      ..repairEntries(repairedLog: repaired)
-      ..scheduleSyncInstalledMods()
-      ..scheduleDetectVersions();
+      ..repairEntries(repairedLog: repaired);
+    if (!deferPostLoad) {
+      appLib
+        ..scheduleSyncInstalledMods()
+        ..scheduleDetectVersions();
+    }
     if (DebugLog.enabled && sw != null) {
       DebugLog.log(
         'lib',

@@ -2128,8 +2128,23 @@ abstract class _ServersModelBase extends ChangeNotifier {
 
   bool _hidesIgnored(ListRow r) => tab != ServersTab.lists && ignored.length > 0 && ignored.contains(r.key);
 
+  (ServersTab, List<ListRow>, int, int, int, int)? _ignoredHereKey;
+  int _ignoredHereVal = 0;
+
   /// Ignored servers of this tab's rows (the "(N ignored)" link, 05 L36).
-  int get ignoredHere => tab == ServersTab.lists || ignored.length == 0 ? 0 : _source.where((r) => ignored.contains(r.key)).length;
+  int get ignoredHere {
+    if (tab == ServersTab.lists || ignored.length == 0) return 0;
+    final src = _source;
+    final key = (tab, src, src.length, ignored.length, tab == ServersTab.lan ? lan.version : 0, _entryMutRev);
+    if (_ignoredHereKey == key) return _ignoredHereVal;
+    _ignoredHereKey = key;
+    var count = 0;
+    for (var i = 0; i < src.length; i++) {
+      if (ignored.contains(src[i].key)) count++;
+    }
+    _ignoredHereVal = count;
+    return count;
+  }
   void saveHistory() => _write('history.json', netJson(history.toJson()));
 
   /// Default debounce for disk cache saves after scans finish, coalescing rapid browsing.
@@ -5067,6 +5082,7 @@ abstract class _ServersModelBase extends ChangeNotifier {
       return;
     }
     if (view) {
+      _viewStructureGen++;
       _narrowOnly = narrow;
       if (sortOnly && !_viewDirty) {
         _sortOnly = true;
@@ -5137,6 +5153,16 @@ abstract class _ServersModelBase extends ChangeNotifier {
   /// L0: scan status, source progress, and probe progress ticks (decoupled from [rowsTick] so [ServerList] does not rebuild on progress updates).
   final ValueNotifier<int> progressTick = ValueNotifier<int>(0);
 
+  int _viewStructureGen = 0;
+
+  /// Monotonic counter bumped whenever view membership, ordering, or counts may have changed (not on pure in-place [rowTouched]).
+  int get viewStructureGen => _viewStructureGen;
+
+  int _touchGen = 0;
+
+  /// Monotonic counter stamped onto [ListRow.touchGen] by [rowTouched].
+  int get touchGen => _touchGen;
+
   void rowsTouched() => _rowsChanged(null);
 
   /// A single row changed in place (details tracker tick): when the active view already holds [r], updates it in place
@@ -5171,6 +5197,7 @@ abstract class _ServersModelBase extends ChangeNotifier {
       if (r.statsEpoch == _viewEpoch) {
         _touchedRows.add(r);
         _syncRowVisibleStats(r);
+        r.touchGen = ++_touchGen;
         rowsTick.value++;
         if (modeChanged) {
           notifyListeners();
@@ -5207,6 +5234,7 @@ abstract class _ServersModelBase extends ChangeNotifier {
       _patch?.addAll(changed);
     }
     _viewDirty = true;
+    _viewStructureGen++;
     _counts = null;
     // the choices are made when a filter box asks (not per flush: rowsTick redraws no filter box)
     _versions = null;

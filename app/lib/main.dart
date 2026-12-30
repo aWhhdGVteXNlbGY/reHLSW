@@ -536,7 +536,7 @@ Future<void> _start(List<String> args, ErrorLog log) async {
   // Windows "Show animations" off: no pop in (13 S56b)
   UiSettings.reduceMotion = DesktopPlatform.current.reduceMotion();
   PerfProbe.mark('links');
-  final library = AppLibrary.load(env.catalog, paths.user, paths.shipped);
+  final library = AppLibrary.load(env.catalog, paths.user, paths.shipped, deferPostLoad: true);
   library.saveWatch?.onSaved = model.saved;
   model
     ..retryWith('library.json', library.lib.save)
@@ -660,7 +660,7 @@ Future<void> _start(List<String> args, ErrorLog log) async {
             final row = kind == null ? null : WindowViews.instance.rowOf(kind);
             if (row != null) {
               return RepaintBoundary(
-                key: _infoShotKeys.putIfAbsent(kind!, GlobalKey.new),
+                key: shot != null ? _infoShotKeys.putIfAbsent(kind!, GlobalKey.new) : null,
                 child: guard(app('info', infoRow: row)),
               );
             }
@@ -670,13 +670,14 @@ Future<void> _start(List<String> args, ErrorLog log) async {
       ),
     );
   }
-  if (DebugLog.enabled) {
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (DebugLog.enabled) {
-        DebugLog.log('app', 'ready startupMs=${appClock.elapsedMilliseconds}');
-      }
-    });
-  }
+  WidgetsBinding.instance.addPostFrameCallback((_) {
+    if (DebugLog.enabled) {
+      DebugLog.log('app', 'ready startupMs=${appClock.elapsedMilliseconds}');
+    }
+    library
+      ..scheduleSyncInstalledMods()
+      ..scheduleDetectVersions();
+  });
   // 01 rule 47: the readable copy of the shipped game files and the usergames templates, off the UI thread.
   if (shot == null) {
     final shippedPath = paths.shipped;
@@ -816,14 +817,26 @@ Future<void> _start(List<String> args, ErrorLog log) async {
   // while the window's size is dragged the costly parts keep their last layout (ResizeWatch)
   ResizeWatch.instance.start();
   PerfProbe.resizeStep = (i) => unawaited(NativeWindow.instance.setSize(Size(1000 + 4.0 * i, 620 + 3.0 * i)));
+  Future<void> saveBoundaryShot(RenderRepaintBoundary? boundary, String outPath) async {
+    if (boundary == null) {
+      return;
+    }
+    final img = await boundary.toImage();
+    try {
+      final png = await img.toByteData(format: dui.ImageByteFormat.png);
+      if (png != null) {
+        File(outPath).writeAsBytesSync(png.buffer.asUint8List());
+      }
+    } finally {
+      img.dispose();
+    }
+  }
+
   final perfShot = arg('perf-shot');
   if (perfShot != null) {
     PerfProbe.resizeShot = (tag) async {
       final b = _shotKey.currentContext?.findRenderObject() as RenderRepaintBoundary?;
-      final png = b == null ? null : await (await b.toImage()).toByteData(format: dui.ImageByteFormat.png);
-      if (png != null) {
-        File(perfShot.replaceFirst(RegExp(r'\.png$'), '-$tag.png')).writeAsBytesSync(png.buffer.asUint8List());
-      }
+      await saveBoundaryShot(b, perfShot.replaceFirst(RegExp(r'\.png$'), '-$tag.png'));
     };
   }
   PerfProbe.start(
@@ -889,65 +902,29 @@ Future<void> _start(List<String> args, ErrorLog log) async {
       await SchedulerBinding.instance.endOfFrame.timeout(const Duration(seconds: 2), onTimeout: () {});
       File('$shot.frames.txt').writeAsStringSync('frames drawn $frames\n');
       final b = _shotKey.currentContext?.findRenderObject() as RenderRepaintBoundary?;
-      if (b != null) {
-        final img = await b.toImage();
-        final png = await img.toByteData(format: dui.ImageByteFormat.png);
-        if (png != null) {
-          File(shot).writeAsBytesSync(png.buffer.asUint8List());
-        }
-      }
+      await saveBoundaryShot(b, shot);
       // the Games window when it is open (--show=games-window): OUT-games.png
       final g = _gamesShotKey.currentContext?.findRenderObject() as RenderRepaintBoundary?;
-      if (g != null) {
-        final png = await (await g.toImage()).toByteData(format: dui.ImageByteFormat.png);
-        if (png != null) {
-          File(shot.replaceFirst(RegExp(r'\.png$'), '-games.png')).writeAsBytesSync(png.buffer.asUint8List());
-        }
-      }
+      await saveBoundaryShot(g, shot.replaceFirst(RegExp(r'\.png$'), '-games.png'));
       // the Game Options window when open (--show=game-options*): OUT-options.png
       final opt = optionsShotKey.currentContext?.findRenderObject() as RenderRepaintBoundary?;
-      if (opt != null) {
-        final png = await (await opt.toImage()).toByteData(format: dui.ImageByteFormat.png);
-        if (png != null) {
-          File(shot.replaceFirst(RegExp(r'\.png$'), '-options.png')).writeAsBytesSync(png.buffer.asUint8List());
-        }
-      }
+      await saveBoundaryShot(opt, shot.replaceFirst(RegExp(r'\.png$'), '-options.png'));
       // a Games dialog when open (--show=dialog-*): OUT-dialog.png
       final dlg = dialogShotKey.currentContext?.findRenderObject() as RenderRepaintBoundary?;
-      if (dlg != null) {
-        final png = await (await dlg.toImage()).toByteData(format: dui.ImageByteFormat.png);
-        if (png != null) {
-          File(shot.replaceFirst(RegExp(r'\.png$'), '-dialog.png')).writeAsBytesSync(png.buffer.asUint8List());
-        }
-      }
+      await saveBoundaryShot(dlg, shot.replaceFirst(RegExp(r'\.png$'), '-dialog.png'));
       // a dialog window with its frame (--show=dialog-*, password, choose): OUT-dialogwin.png
       final dw = _dialogWinShotKeys.values.lastOrNull?.currentContext?.findRenderObject() as RenderRepaintBoundary?;
-      if (dw != null) {
-        final png = await (await dw.toImage()).toByteData(format: dui.ImageByteFormat.png);
-        if (png != null) {
-          File(shot.replaceFirst(RegExp(r'\.png$'), '-dialogwin.png')).writeAsBytesSync(png.buffer.asUint8List());
-        }
-      }
+      await saveBoundaryShot(dw, shot.replaceFirst(RegExp(r'\.png$'), '-dialogwin.png'));
       // every menu shown: view, window and panel rects, entries (MenuShots)
       if (MenuShots.text.isNotEmpty) {
         File('$shot.menus.txt').writeAsStringSync(MenuShots.text);
       }
       // the Settings window when open (--show=settings): OUT-settings.png
       final stg = _settingsShotKey.currentContext?.findRenderObject() as RenderRepaintBoundary?;
-      if (stg != null) {
-        final png = await (await stg.toImage()).toByteData(format: dui.ImageByteFormat.png);
-        if (png != null) {
-          File(shot.replaceFirst(RegExp(r'\.png$'), '-settings.png')).writeAsBytesSync(png.buffer.asUint8List());
-        }
-      }
+      await saveBoundaryShot(stg, shot.replaceFirst(RegExp(r'\.png$'), '-settings.png'));
       // the first Server info window when one is open (--show=info-window): OUT-info.png
       final info = _infoShotKeys.values.where((k) => k.currentContext != null).firstOrNull?.currentContext?.findRenderObject() as RenderRepaintBoundary?;
-      if (info != null) {
-        final png = await (await info.toImage()).toByteData(format: dui.ImageByteFormat.png);
-        if (png != null) {
-          File(shot.replaceFirst(RegExp(r'\.png$'), '-info.png')).writeAsBytesSync(png.buffer.asUint8List());
-        }
-      }
+      await saveBoundaryShot(info, shot.replaceFirst(RegExp(r'\.png$'), '-info.png'));
       if (UxSweep.on) {
         UxSweep.line(<Object>['rss', ProcessInfo.currentRss, ProcessInfo.maxRss]);
         UxSweep.line(<Object>['rows', model.view.length]);

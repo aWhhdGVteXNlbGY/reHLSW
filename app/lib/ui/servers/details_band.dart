@@ -1290,6 +1290,13 @@ class _BodyState extends State<DetailsBody> {
   // Raw widths while a grip is dragged.
   double? _dragInfo, _dragPlayers, _dragCvars;
   String _lastRulesSig = '';
+  Object? _detailLinesKey;
+  List<(String, String)> _detailLinesCache = const <(String, String)>[];
+  Object? _cvarsCacheKey;
+  List<(String, String)>? _cvarsCacheRawRules;
+  List<List<String>> _cvarsCache = const <List<String>>[];
+  Set<String> _metaNamesCache = const <String>{};
+  List<List<(String, bool, bool)>> _cvarTableRowsCache = const <List<(String, bool, bool)>>[];
   int _compactTab = 0;
   ui.Image? _previewImage;
   String _previewKey = '';
@@ -1622,17 +1629,40 @@ class _BodyState extends State<DetailsBody> {
     final wardogs = controller.model.isWardogsRow(r);
     final hasLiveRules = controller.queries || wardogs;
     final clusterCount = controller.model.l4d2ValveClusterCount(f.host);
-    final details = d != null && hasLiveRules && live != null && live.info != null
-        ? detailLines(controller.model.catalog, d, live, valveIpClusterCount: clusterCount)
-        : (live?.info != null || r.asked || f.version.isNotEmpty || f.rehldsWon != null
-            ? baselineDetailLines(
-                controller.model.catalog,
-                d,
-                live?.info ?? f,
-                answered: r.asked,
-                valveIpClusterCount: clusterCount,
-              )
-            : const <(String, String)>[]);
+    final detailKey = (
+      r.key,
+      hasLiveRules,
+      d?.key ?? '',
+      controller.model.catalog.generation,
+      live,
+      live?.info,
+      live?.rules.length ?? 0,
+      live?.os ?? '',
+      live?.type ?? '',
+      live?.protocol ?? 0,
+      live?.wonProto ?? 0,
+      live?.arma3,
+      f,
+      r.asked,
+      clusterCount,
+    );
+    final List<(String, String)> details;
+    if (_detailLinesKey == detailKey) {
+      details = _detailLinesCache;
+    } else {
+      _detailLinesKey = detailKey;
+      details = _detailLinesCache = d != null && hasLiveRules && live != null && live.info != null
+          ? detailLines(controller.model.catalog, d, live, valveIpClusterCount: clusterCount)
+          : (live?.info != null || r.asked || f.version.isNotEmpty || f.rehldsWon != null
+              ? baselineDetailLines(
+                  controller.model.catalog,
+                  d,
+                  live?.info ?? f,
+                  answered: r.asked,
+                  valveIpClusterCount: clusterCount,
+                )
+              : const <(String, String)>[]);
+    }
     String? detail(String k) => details.where((x) => x.$1 == k).map((x) => x.$2).firstOrNull;
     final rwBaseGame = (live?.rehldsWon ?? f.rehldsWon)?.baseVersionNormalized ?? '';
     final game = rwBaseGame.isNotEmpty
@@ -1740,16 +1770,64 @@ class _BodyState extends State<DetailsBody> {
         });
       }
     }
-    final cvars = cvarRows(family, rawRules);
-    final metaRows = _metaCvarRows(r, live, cvars);
-    final showMeta = cvars.isNotEmpty && metaRows.isNotEmpty;
-    final metaNames = <String>{for (final mr in metaRows) mr.$1};
+    final caretCodes = usesCaretColorCodes(d);
+    final cvarColorCodes = family == 'q3' || family == 'd3' || family == 'qw';
+    final infoForMeta = live?.info;
+    final metaGamedir = (infoForMeta?.folder ?? '').isNotEmpty
+        ? infoForMeta!.folder
+        : (f.folder.isNotEmpty ? f.folder : (f.raw?['gamedir'] ?? ''));
+    final metaSteamId = infoForMeta?.raw?['steamid'] ?? f.raw?['steamid'] ?? '';
+    final metaAppId = f.appId > 0 ? f.appId : (infoForMeta?.appId ?? 0);
+    final metaGameId = metaAppId > 0 ? '$metaAppId' : (infoForMeta?.raw?['game_id'] ?? f.raw?['game_id'] ?? '');
+    final cvarKey = (r.key, family, metaGamedir, metaSteamId, metaGameId, caretCodes, cvarColorCodes);
+    final bool sameRulesContent;
+    final prevRules = _cvarsCacheRawRules;
+    if (identical(prevRules, rawRules)) {
+      sameRulesContent = true;
+    } else if (prevRules != null && prevRules.length == rawRules.length) {
+      var eq = true;
+      for (var i = 0; i < rawRules.length; i++) {
+        if (prevRules[i].$1 != rawRules[i].$1 || prevRules[i].$2 != rawRules[i].$2) {
+          eq = false;
+          break;
+        }
+      }
+      sameRulesContent = eq;
+    } else {
+      sameRulesContent = false;
+    }
+    final List<List<String>> cvars;
+    final Set<String> metaNames;
+    final List<List<(String, bool, bool)>> cvarTableRows;
+    if (sameRulesContent && _cvarsCacheKey == cvarKey) {
+      cvars = _cvarsCache;
+      metaNames = _metaNamesCache;
+      cvarTableRows = _cvarTableRowsCache;
+    } else {
+      cvars = cvarRows(family, rawRules);
+      final metaRows = _metaCvarRows(r, live, cvars);
+      final showMeta = cvars.isNotEmpty && metaRows.isNotEmpty;
+      metaNames = <String>{for (final mr in metaRows) mr.$1};
+      cvarTableRows = <List<(String, bool, bool)>>[
+        // Q3/D3/QW cvar values and caret-coded hostnames keep their colours (design: Q3 red)
+        for (final cv in cvars)
+          <(String, bool, bool)>[
+            (cv[1], false, false),
+            (cv[2], false, cvarColorCodes || (caretCodes && cv[1].toLowerCase().endsWith('hostname'))),
+          ],
+        if (showMeta)
+          for (final mr in metaRows) <(String, bool, bool)>[(mr.$1, true, false), (mr.$2, true, false)],
+      ];
+      _cvarsCacheKey = cvarKey;
+      _cvarsCacheRawRules = List<(String, String)>.of(rawRules);
+      _cvarsCache = cvars;
+      _metaNamesCache = metaNames;
+      _cvarTableRowsCache = cvarTableRows;
+    }
     // a page asked no server for its cvars: no count of them there
     final cvarsSub = cvars.isNotEmpty
         ? '${cvars.length}'
         : (controller.tried && controller.answered && (controller.queries || wardogs) ? '0' : '');
-    final caretCodes = usesCaretColorCodes(d);
-    final cvarColorCodes = family == 'q3' || family == 'd3' || family == 'qw';
     final withScore = !rosterOnlyPlayers(d);
     final withPingLine = !controller.unpinged(r);
     final noPlayerProto = !useRconPlayers && players.isEmpty && (family.isEmpty || !hasDirectEndpoint(r));
@@ -1930,15 +2008,7 @@ class _BodyState extends State<DetailsBody> {
               BandColumn('Name', math.max(lx(110), (compactCvarsW * 0.60).floorToDouble())),
               BandColumn('Value', lx(60), fitMax: lx(360), fill: true),
             ],
-            rows: <List<(String, bool, bool)>>[
-              for (final cv in cvars)
-                <(String, bool, bool)>[
-                  (cv[1], false, false),
-                  (cv[2], false, cvarColorCodes || (caretCodes && cv[1].toLowerCase().endsWith('hostname'))),
-                ],
-              if (showMeta)
-                for (final mr in metaRows) <(String, bool, bool)>[(mr.$1, true, false), (mr.$2, true, false)],
-            ],
+            rows: cvarTableRows,
             hint: cvars.isEmpty ? controller.cvarsHint() : null,
             copyRow: cvarRowText,
             extraRowMenu: activeRcon == null
@@ -2459,16 +2529,7 @@ class _BodyState extends State<DetailsBody> {
                     ),
                     BandColumn('Value', lx(60), fitMax: lx(420), fill: true),
                   ],
-                  rows: <List<(String, bool, bool)>>[
-                    // Q3/D3/QW cvar values and caret-coded hostnames keep their colours (design: Q3 red)
-                    for (final cv in cvars)
-                      <(String, bool, bool)>[
-                        (cv[1], false, false),
-                        (cv[2], false, cvarColorCodes || (caretCodes && cv[1].toLowerCase().endsWith('hostname'))),
-                      ],
-                    if (showMeta)
-                      for (final mr in metaRows) <(String, bool, bool)>[(mr.$1, true, false), (mr.$2, true, false)],
-                  ],
+                  rows: cvarTableRows,
                   // S9: one centred dim line in the band
                   hint: cvars.isEmpty ? controller.cvarsHint() : null,
                   copyRow: cvarRowText,
@@ -2941,12 +3002,7 @@ class BandTableState extends State<BandTable> {
       final pr = sorted ? sortPad : (idx == shown.length - 1 ? lastPad : pad);
       final headMin = (_textWidth(tr(col.title), hStyle) + pl + pr + 1).ceilToDouble();
       if (col.fitMax != null) {
-        var longest = 0.0;
-        for (final r in _rows.take(300)) {
-          if (i < r.length) {
-            longest = math.max(longest, _textWidth(Q3Text.plain(r[i].$1), body));
-          }
-        }
+        final longest = _longestWidth(i, body);
         final minW = math.max(col.width, headMin);
         widths.add((longest + 2 * pad).ceilToDouble().clamp(minW, math.max(minW, col.fitMax!)));
       } else {
@@ -2970,27 +3026,47 @@ class BandTableState extends State<BandTable> {
     return [for (var i = 0; i < shown.length; i++) (shown[i].$1, shown[i].$2, widths[i])];
   }
 
-  final Map<String, double> _measured = <String, double>{};
-  TextStyle? _measuredStyle;
-  bool _measuredSmooth = false;
+  final Map<(String, TextStyle, bool), double> _measured = <(String, TextStyle, bool), double>{};
+  final Map<int, ({Object rowsRef, TextStyle style, bool smooth, double width})> _fitLongestCache =
+      <int, ({Object rowsRef, TextStyle style, bool smooth, double width})>{};
+
+  double _longestWidth(int colIndex, TextStyle body) {
+    final rows = _rows;
+    final smooth = PixelFont.smooth;
+    final hit = _fitLongestCache[colIndex];
+    if (hit != null && identical(hit.rowsRef, rows) && hit.style == body && hit.smooth == smooth) {
+      return hit.width;
+    }
+    var longest = 0.0;
+    final limit = math.min(rows.length, 300);
+    for (var ri = 0; ri < limit; ri++) {
+      final r = rows[ri];
+      if (colIndex < r.length) {
+        longest = math.max(longest, _textWidth(Q3Text.plain(r[colIndex].$1), body));
+      }
+    }
+    _fitLongestCache[colIndex] = (rowsRef: rows, style: body, smooth: smooth, width: longest);
+    return longest;
+  }
 
   double _textWidth(String s, TextStyle style) {
-    // the face too: a zoomed page draws another one in the same style
-    if (!identical(style, _measuredStyle) || _measuredSmooth != PixelFont.smooth || _measured.length > 4000) {
-      _measuredStyle = style;
-      _measuredSmooth = PixelFont.smooth;
+    final smooth = PixelFont.smooth;
+    final key = (s, style, smooth);
+    final hit = _measured[key];
+    if (hit != null) {
+      return hit;
+    }
+    if (_measured.length >= 4096) {
       _measured.clear();
     }
-    return _measured.putIfAbsent(s, () {
-      final tp = TextPainter(
-        text: TextSpan(text: s, style: PixelFont.resolve(style)),
-        textDirection: TextDirection.ltr,
-        maxLines: 1,
-      )..layout();
-      final x = tp.width;
-      tp.dispose();
-      return x;
-    });
+    final tp = TextPainter(
+      text: TextSpan(text: s, style: PixelFont.resolve(style)),
+      textDirection: TextDirection.ltr,
+      maxLines: 1,
+    )..layout();
+    final x = tp.width;
+    tp.dispose();
+    return _measured[key] = x;
   }
 
   /// Check runs: the column menu at [at] (global).

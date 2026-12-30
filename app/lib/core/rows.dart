@@ -84,6 +84,9 @@ class ListRow {
   int countedPlayers = 0;
   bool countedQueued = false;
 
+  /// Monotonic stamp updated when [ServersModel.rowTouched] patches this row in place.
+  int touchGen = 0;
+
   ServerRow? _row;
   FakeItem? _fakeItem;
   String? _fakeItemFamily;
@@ -400,11 +403,15 @@ void judgeRows(List<ListRow> rows, String game, MirrorNotes? mirrors, {BanList? 
   final why = judgeFakes(items, mirrors: mirrors, farm: !isDoomList(game), persistFarms: persistFarms, gameKey: gameKey);
   for (var i = 0; i < rows.length; i++) {
     final rec = rows[i].rec;
-    if (bans != null && bans.isAllowed(rec.host, rec.port)) {
-      rows[i].fake = null;
-      continue;
+    String? reason;
+    if (bans != null) {
+      final chk = bans.check(rec.host, rec.port, game: gameKey, gamedir: rec.folder, appId: rec.appId);
+      if (chk.allowed) {
+        rows[i].fake = null;
+        continue;
+      }
+      reason = chk.reason;
     }
-    String? reason = bans?.why(rec.host, rec.port, game: gameKey, gamedir: rec.folder, appId: rec.appId);
     if (reason == null) {
       var judged = why[i];
       if (judged != null && judged.startsWith('farm') && mirrors != null) {

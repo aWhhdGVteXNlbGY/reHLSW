@@ -12,8 +12,12 @@ import 'package:rehlsw/core/library.dart';
 import 'package:rehlsw/core/rcon.dart';
 import 'package:rehlsw/core/rows.dart';
 import 'package:rehlsw/core/servers_model.dart';
+import 'package:rehlsw/core/ui_settings.dart';
 import 'package:rehlsw/theme/theme.dart';
+import 'package:rehlsw/ui/servers/bottom_parts.dart';
 import 'package:rehlsw/ui/servers/details_band.dart';
+import 'package:rehlsw/ui/servers/server_list.dart';
+import 'package:rehlsw/ui/widgets/paint.dart';
 import 'package:rehlsw/ui/window/dialog_window.dart';
 import 'package:rehlsw/ui/window/native_window.dart';
 import 'package:rehlsw_core/rehlsw_core.dart';
@@ -871,6 +875,184 @@ void main() {
       m.setViewport(30, 10);
       await Future<void>.delayed(const Duration(milliseconds: 580));
       expect(net.viewportRequeries, vpAfterOpen + 1);
+    });
+
+    testWidgets('off-screen rowTouched skips list, ButtonRow, and NavBar rebuilds while visible rowTouched updates only that row', (t) async {
+      const q3 = 'Quake 3 Arena';
+      final rows = <ServerRecord>[
+        for (var i = 0; i < 400; i++)
+          rec('Srv $i', '198.51.100.${(i % 200) + 1}', 27960 + i, game: q3, ping: 20 + (i % 100), players: i % 16),
+      ];
+      final m = model(net: FakeNet(internet: <String, List<ServerRecord>>{q3: rows}), now: () => t.binding.clock.now());
+      addTearDown(m.dispose);
+      final ui = UiSettings(m.settings)..setInfo(false);
+      m.chooseGame(q3);
+      await t.pump(const Duration(milliseconds: 50));
+      await pumpApp(t, m, ui: ui, size: const Size(1280, 800));
+      await t.pump(const Duration(milliseconds: 50));
+
+      final rebuilds = <String, int>{};
+      final prevHook = debugOnRebuildDirtyWidget;
+      debugOnRebuildDirtyWidget = (Element e, bool _) {
+        final name = e.widget.runtimeType.toString();
+        rebuilds[name] = (rebuilds[name] ?? 0) + 1;
+      };
+      addTearDown(() => debugOnRebuildDirtyWidget = prevHook);
+
+      // Patch 50 off-screen rows (indices 250..299): zero ButtonRow, NavBar, ServerList, or _ServerRow rebuilds.
+      ServerListController.rowBuilds = 0;
+      for (var i = 250; i < 300; i++) {
+        final r = m.view[i];
+        r.answer(r.rec.copyWith(pingMs: 11 + (i % 20), players: 12), at: m.now(), mono: m.mono());
+        m.rowTouched(r);
+      }
+      await t.pump();
+      expect(rebuilds['ButtonRow'] ?? 0, 0);
+      expect(rebuilds['NavBar'] ?? 0, 0);
+      expect(rebuilds['ServerList'] ?? 0, 0);
+      expect(ServerListController.rowBuilds, 0);
+
+      // Patch 1 visible row (index 0): rebuilds only that 1 _ServerRow, still zero ButtonRow / NavBar rebuilds.
+      rebuilds.clear();
+      ServerListController.rowBuilds = 0;
+      final first = m.view.first;
+      first.answer(first.rec.copyWith(pingMs: 7, players: 15), at: m.now(), mono: m.mono());
+      m.rowTouched(first);
+      await t.pump();
+      expect(ServerListController.rowBuilds, 1);
+      expect(rebuilds['ButtonRow'] ?? 0, 0);
+      expect(rebuilds['NavBar'] ?? 0, 0);
+
+      await t.pumpWidget(const SizedBox());
+      await t.pump(const Duration(seconds: 2));
+    });
+
+    testWidgets('DetailsBody reuses Cvars BandTable row list when live ticks keep rules unchanged', (t) async {
+      const q3 = 'Quake 3 Arena';
+      final srv = rec('Tracked Q3', '198.51.100.1', 27960, game: q3, ping: 30, players: 6);
+      final net = FakeNet(
+        internet: <String, List<ServerRecord>>{q3: <ServerRecord>[srv]},
+        answers: <String, ServerRecord>{'198.51.100.1:27960': srv},
+      );
+      final m = model(net: net, now: () => t.binding.clock.now());
+      addTearDown(m.dispose);
+      final ui = UiSettings(m.settings)..setInfo(true);
+      m.chooseGame(q3);
+      await t.pump(const Duration(milliseconds: 50));
+      await pumpApp(t, m, ui: ui, size: const Size(1280, 800));
+      await t.pump(const Duration(milliseconds: 50));
+      m.select(m.view.first);
+      await t.pump(const Duration(milliseconds: 50));
+
+      final cvarsFinder = find.byKey(const ValueKey<String>('table:cvars'));
+      expect(cvarsFinder, findsOneWidget);
+      final firstRowsRef = t.widget<BandTable>(cvarsFinder).rows;
+      expect(firstRowsRef, isNotEmpty);
+
+      // Update server ping/players via live refresh without changing rules -> BandTable receives identical rows reference.
+      net.answers['198.51.100.1:27960'] = srv.copyWith(pingMs: 19, players: 9);
+      await t.pump(const Duration(seconds: 5));
+      await t.pump(const Duration(milliseconds: 50));
+      final secondRowsRef = t.widget<BandTable>(cvarsFinder).rows;
+      expect(identical(secondRowsRef, firstRowsRef), isTrue);
+
+      await t.pumpWidget(const SizedBox());
+      await t.pump(const Duration(seconds: 2));
+    });
+
+    testWidgets('soak of 50 game switches, 20 skin/theme switches, and 30 viewport cycles disposes cleanly with zero leaked timers', (t) async {
+      final games = catalog.games.where((g) => g.onlineSource.isNotEmpty).take(10).map((g) => g.name).toList();
+      final answers = <String, ServerRecord>{};
+      final internet = <String, List<ServerRecord>>{
+        for (final g in games)
+          g: <ServerRecord>[
+            for (var i = 0; i < 60; i++)
+              () {
+                final r = rec('$g #$i', '198.51.100.${(i % 200) + 1}', 27015 + i, game: g, ping: 20 + i, players: i % 16);
+                answers['${r.host}:${r.port}'] = r.copyWith(pingMs: 18);
+                return r;
+              }(),
+          ],
+      };
+      final net = FakeNet(internet: internet, answers: answers);
+      final m = model(net: net, now: () => t.binding.clock.now());
+      final ui = UiSettings(m.settings)..setInfo(true);
+      await pumpApp(t, m, ui: ui, size: const Size(1280, 800));
+      await t.pump(const Duration(milliseconds: 50));
+
+      for (var i = 0; i < 50; i++) {
+        m.chooseGame(games[i % games.length]);
+        await t.pump(const Duration(milliseconds: 16));
+        if (m.view.isNotEmpty) {
+          m.select(m.view[i % m.view.length]);
+        }
+        await t.pump(const Duration(milliseconds: 16));
+      }
+
+      const skins = <String>['reHLSW', 'reHLSW Retro', 'Original 2003'];
+      for (var i = 0; i < 20; i++) {
+        ui.setSkin(skins[i % skins.length]);
+        ui.setBright(i.isEven);
+        await t.pump(const Duration(milliseconds: 16));
+      }
+      ui.setSkin('reHLSW');
+      await t.pump(const Duration(milliseconds: 16));
+
+      for (var i = 0; i < 30; i++) {
+        await t.pump(const Duration(seconds: 65));
+        m.setViewport((i * 3) % 40, 20, userScroll: true);
+        await t.pump(const Duration(milliseconds: 550));
+      }
+
+      expect(net.viewportRequeries, greaterThan(0));
+      expect(GameIcon.cachedExistCount, lessThanOrEqualTo(2048));
+      final navCtx = t.element(find.byType(NavBar));
+      final w1 = TrafficView.widthOf(navCtx);
+      expect(w1, greaterThan(0));
+      expect(TrafficView.widthOf(navCtx), w1);
+
+      await t.pumpWidget(const SizedBox());
+      m.dispose();
+      await t.pump(const Duration(seconds: 2));
+    });
+
+    testWidgets('viewport refresh changing only ping repaints visible row without structure change', (t) async {
+      final r0 = rec('Ping Watch #0', '198.51.100.70', 27015, game: 'Counter-Strike 1.6', ping: 80, players: 12);
+      final r1 = rec('Ping Watch #1', '198.51.100.71', 27015, game: 'Counter-Strike 1.6', ping: 90, players: 8);
+      final net = FakeNet(
+        internet: {'Counter-Strike 1.6': [r0, r1]},
+        answers: {
+          '${r0.host}:${r0.port}': r0.copyWith(pingMs: 15),
+          '${r1.host}:${r1.port}': r1.copyWith(pingMs: 19),
+        },
+      );
+      final m = model(net: net, now: () => t.binding.clock.now());
+      final ui = UiSettings(m.settings)..setInfo(false);
+      await pumpApp(t, m, ui: ui, size: const Size(1280, 720));
+      m.chooseGame('Counter-Strike 1.6');
+      await t.pump(const Duration(milliseconds: 80));
+      m.sortBy('servers');
+      await t.pump(const Duration(milliseconds: 20));
+
+      expect(find.text('80 ms'), findsOneWidget);
+      final structBefore = m.viewStructureGen;
+      final touchBefore = m.touchGen;
+
+      // Advance past viewport requery cooldown and trigger viewport refresh; sort is by server name so order does not change.
+      await t.pump(const Duration(seconds: 70));
+      m.setViewport(0, 10);
+      unawaited(m.refreshViewportIfStale(trigger: 'open'));
+      await t.pump(const Duration(milliseconds: 600));
+
+      expect(net.viewportRequeries, greaterThan(0));
+      expect(m.viewStructureGen, structBefore);
+      expect(m.touchGen, touchBefore);
+      expect(find.text('15 ms'), findsOneWidget);
+      expect(find.text('19 ms'), findsOneWidget);
+
+      await t.pumpWidget(const SizedBox());
+      m.dispose();
+      await t.pump(const Duration(seconds: 1));
     });
   });
 }

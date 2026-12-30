@@ -2932,10 +2932,11 @@ class _ServersWindowState extends State<ServersWindow> with WidgetsBindingObserv
                                 children: <Widget>[
                                   if (tab == ServersTab.lists) PasteBar(model: _m),
                                   Expanded(child: LayoutBuilder(builder: (context, area) => _listAndBands(area, actions, empty))),
-                                  // rows/progress changing redraw the count/progress line only, not the whole window
-                                  ListenableBuilder(
-                                    listenable: Listenable.merge(<Listenable>[_m.rowsTick, _m.progressTick]),
-                                    builder: (context, _) => ButtonRow(
+                                  // rows/progress changing redraw the count/progress line only when footer state actually changes
+                                  _ButtonRowHost(
+                                    model: _m,
+                                    retryingOf: () => _join.retrying?.address ?? '',
+                                    builder: (context) => ButtonRow(
                                       model: _m,
                                       filtersOn: _ui.filters,
                                       onFilters: () => _setFilters(!_ui.filters),
@@ -3025,9 +3026,10 @@ class _ServersWindowState extends State<ServersWindow> with WidgetsBindingObserv
                 },
               ),
             ),
-            ListenableBuilder(
-              listenable: _m.rowsTick,
-              builder: (context, _) => NavBar(
+            _NavBarHost(
+              model: _m,
+              gamesSubOf: () => widget.hasGames ? (widget.designSample ? '1 update' : _updatesLine()) : 'Desktop',
+              builder: (context) => NavBar(
                 selected: 1,
                 onSelect: (i) {
                   if (i == 0) {
@@ -3304,6 +3306,162 @@ class _SidebarHostState extends State<_SidebarHost> {
     if (m.scanning) {
       _lastScanTick = m.mono();
     }
+    if (next != _sig) {
+      _sig = next;
+      setState(() {});
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.builder(context);
+}
+
+/// Hosts [NavBar] and listens to [ServersModel.rowsTick], rebuilding only when the displayed listed count,
+/// playing text, or Games update indicator actually changed.
+class _NavBarHost extends StatefulWidget {
+  const _NavBarHost({
+    required this.model,
+    required this.gamesSubOf,
+    required this.builder,
+  });
+
+  final ServersModel model;
+  final String? Function() gamesSubOf;
+  final WidgetBuilder builder;
+
+  @override
+  State<_NavBarHost> createState() => _NavBarHostState();
+}
+
+class _NavBarHostState extends State<_NavBarHost> {
+  Object? _sig;
+
+  Object _computeSig() => (
+    widget.model.view.length,
+    widget.model.playing,
+    widget.gamesSubOf(),
+  );
+
+  @override
+  void initState() {
+    super.initState();
+    _sig = _computeSig();
+    widget.model.rowsTick.addListener(_onTick);
+  }
+
+  @override
+  void didUpdateWidget(_NavBarHost oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.model != widget.model) {
+      oldWidget.model.rowsTick.removeListener(_onTick);
+      widget.model.rowsTick.addListener(_onTick);
+    }
+    _sig = _computeSig();
+  }
+
+  @override
+  void dispose() {
+    widget.model.rowsTick.removeListener(_onTick);
+    super.dispose();
+  }
+
+  void _onTick() {
+    if (!mounted) return;
+    final next = _computeSig();
+    if (next != _sig) {
+      _sig = next;
+      setState(() {});
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.builder(context);
+}
+
+/// Hosts [ButtonRow] and filters [ServersModel.rowsTick] / [ServersModel.progressTick] so in-place ping/player
+/// updates that do not change footer counts, status, note, or selection skip rebuilding the footer bar.
+class _ButtonRowHost extends StatefulWidget {
+  const _ButtonRowHost({
+    required this.model,
+    required this.retryingOf,
+    required this.builder,
+  });
+
+  final ServersModel model;
+  final String Function() retryingOf;
+  final WidgetBuilder builder;
+
+  @override
+  State<_ButtonRowHost> createState() => _ButtonRowHostState();
+}
+
+class _ButtonRowHostState extends State<_ButtonRowHost> {
+  Object? _sig;
+
+  Object _computeSig() {
+    final m = widget.model;
+    final g = m.tab == ServersTab.internet ? m.internetList : null;
+    final (shown, fakes) = m.tab == ServersTab.lists ? (m.view.length, 0) : m.counts;
+    final status = !m.scanning
+        ? ''
+        : switch (m.tab) {
+            ServersTab.internet => g?.statusLine ?? '',
+            ServersTab.lan => m.lan.statusLine,
+            _ => 'Updating servers ...',
+          };
+    final atMs = switch (m.tab) {
+      ServersTab.internet => g?.at?.millisecondsSinceEpoch ?? -1,
+      ServersTab.lan => m.lan.at?.millisecondsSinceEpoch ?? -1,
+      _ => m.viewStructureGen,
+    };
+    return (
+      m.tab,
+      m.game,
+      m.scanning,
+      status,
+      g?.listed ?? 0,
+      shown,
+      fakes,
+      m.ignoredHere,
+      atMs,
+      footerNote(m),
+      m.noteLeft != null,
+      widget.retryingOf(),
+      m.selection.isEmpty,
+      m.activeFilterSuffix,
+    );
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _sig = _computeSig();
+    widget.model.rowsTick.addListener(_onTick);
+    widget.model.progressTick.addListener(_onTick);
+  }
+
+  @override
+  void didUpdateWidget(_ButtonRowHost oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.model != widget.model) {
+      oldWidget.model.rowsTick.removeListener(_onTick);
+      oldWidget.model.progressTick.removeListener(_onTick);
+      widget.model.rowsTick.addListener(_onTick);
+      widget.model.progressTick.addListener(_onTick);
+    }
+    _sig = _computeSig();
+  }
+
+  @override
+  void dispose() {
+    widget.model.rowsTick.removeListener(_onTick);
+    widget.model.progressTick.removeListener(_onTick);
+    super.dispose();
+  }
+
+  void _onTick() {
+    if (!mounted) return;
+    final next = _computeSig();
     if (next != _sig) {
       _sig = next;
       setState(() {});
