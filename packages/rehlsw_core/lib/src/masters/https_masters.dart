@@ -1736,6 +1736,7 @@ Future<WardogsDetail?> wardogsServerDetail(
   bool forceRefresh = false,
   void Function(int status)? onStatus,
   void Function(int seconds)? onRetryAfter,
+  DateTime Function()? wallNow,
 }) async {
   final resolved = _resolveWardogsDetailIds(serverKey);
   final primary = resolved.primary;
@@ -1795,7 +1796,7 @@ Future<WardogsDetail?> wardogsServerDetail(
         return const (detail: null, status: null, retryAfterSec: null);
       }
       final retryAfter = (answer.status == 429 || answer.status == 503)
-          ? _parseRetryAfterSeconds(answer.headers['retry-after'], null)
+          ? _parseRetryAfterSeconds(answer.headers['retry-after'], wallNow?.call().toUtc())
           : null;
       if (answer.status < 200 || answer.status > 299) {
         return (detail: null, status: answer.status, retryAfterSec: retryAfter);

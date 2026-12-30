@@ -1416,6 +1416,62 @@ void main() {
       expect(retries, [95, 95]);
     });
 
+    test('wardogsServerDetail parses HTTP-date Retry-After deterministically via wallNow', () async {
+      final clock = FakeClock();
+      final net = _AsyncWardogsNet(clock);
+      final env = QueryEnv(catalog: cat, net: net, clock: clock);
+      clearWardogsDetailCache(env, clearIdMap: true);
+      final nowUtc = DateTime.utc(2026, 12, 27, 17, 0, 0);
+
+      // Future HTTP-date 120 seconds ahead of injected wallNow.
+      net.asyncHandler = (_) async => HttpAnswer(
+            429,
+            Uint8List(0),
+            headers: const {'retry-after': 'Sun, 27 Dec 2026 17:02:00 GMT'},
+          );
+      final retriesFuture = <int>[];
+      await wardogsServerDetail(
+        env,
+        'https://wardogserverlist.com/join?key=id%7Csrv-date-1',
+        onRetryAfter: retriesFuture.add,
+        wallNow: () => nowUtc,
+      );
+      expect(retriesFuture, [120]);
+
+      // Far-future HTTP-date (> 600 s) clamps to 600 s.
+      net.asyncHandler = (_) async => HttpAnswer(
+            503,
+            Uint8List(0),
+            headers: const {'retry-after': 'Sun, 27 Dec 2026 17:30:00 GMT'},
+          );
+      final retriesClamped = <int>[];
+      await wardogsServerDetail(
+        env,
+        'https://wardogserverlist.com/join?key=id%7Csrv-date-2',
+        onRetryAfter: retriesClamped.add,
+        wallNow: () => nowUtc,
+      );
+      expect(retriesClamped, [600]);
+
+      // Past HTTP-date relative to wallNow emits no retry delay.
+      net.asyncHandler = (_) async => HttpAnswer(
+            429,
+            Uint8List(0),
+            headers: const {'retry-after': 'Sun, 27 Dec 2026 16:59:00 GMT'},
+          );
+      final statusesPast = <int>[];
+      final retriesPast = <int>[];
+      await wardogsServerDetail(
+        env,
+        'https://wardogserverlist.com/join?key=id%7Csrv-date-3',
+        onStatus: statusesPast.add,
+        onRetryAfter: retriesPast.add,
+        wallNow: () => nowUtc,
+      );
+      expect(statusesPast, [429]);
+      expect(retriesPast, isEmpty);
+    });
+
     test('SS14 and OpenTTD invites persist in lists/history, txt/csv WARDOGS export round-trips, JoinFlow records joinCode, and spoofed JoinCodes are sanitized', () async {
       const wdComm = 'https://wardogserverlist.com/join?key=id%7C7faa22df-98b9-41b0-a6af-f712644386a5';
       const wdOff = 'https://wardogserverlist.com/join?key=inst%7C03c85cd1-70d6-4fa2-b1f6-fe393048a3f0';
