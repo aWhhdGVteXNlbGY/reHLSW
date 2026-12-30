@@ -450,4 +450,94 @@ void main() {
     expect(row.rec.folder, 'valve');
     expect(row.rec.appId, 0);
   });
+
+  test('P48 crossplay halflife_won row keeps 1.1.2.x (WON/Steam) and metadata across two consecutive proto=0 viewport updates', () {
+    const rw = RehldsWonInfo(
+      engineVersion: '1.0',
+      protocols: <int>[48, 46, 45, 43, 42, 41],
+      clients: <String>['cs16', 'cs15', 'cs13'],
+      baseVersion: 'Counter-Strike 1.5',
+    );
+    final row = ListRow(
+      const ServerRecord(
+        name: 'Berlin CS 1.5 | WON/Steam Crossplay',
+        game: 'Half-Life (WON)',
+        gameKey: 'halflife_won',
+        players: 2,
+        max: 20,
+        map: 'de_dust2',
+        pingMs: 21,
+        host: '128.140.39.234',
+        port: 27020,
+        folder: 'cstrike',
+        desc: 'Counter-Strike 1.5',
+        appId: 10,
+        proto: 48,
+        version: '1.1.2.x (reHLDSWON) (P48)',
+        rehldsWon: rw,
+      ),
+      query: const Endpoint('128.140.39.234', 27020),
+    );
+    expect(listVersionFor(row.rec), '1.1.2.x (WON/Steam)');
+
+    // First consecutive 0x6D details (proto=0) viewport update.
+    row.answer(
+      const ServerRecord(
+        name: 'Berlin CS 1.5 | WON/Steam Crossplay',
+        game: 'Half-Life (WON)',
+        gameKey: 'halflife_won',
+        players: 6,
+        max: 20,
+        map: 'de_inferno',
+        pingMs: 22,
+        host: '128.140.39.234',
+        port: 27020,
+        folder: 'cstrike',
+        desc: '',
+        appId: 0,
+        proto: 0,
+        version: 'P0',
+      ),
+    );
+    expect(row.online, isTrue);
+    expect(row.consecutiveSilent, 0);
+    expect(row.rec.map, 'de_inferno');
+    expect(row.rec.players, 6);
+    expect(row.rec.proto, 48);
+    expect(row.rec.version, '1.1.2.x (reHLDSWON) (P48)');
+    expect(listVersionFor(row.rec), '1.1.2.x (WON/Steam)');
+    expect(row.rec.rehldsWon, rw);
+    expect(row.rec.desc, 'Counter-Strike 1.5');
+    expect(row.rec.appId, 10);
+
+    // Second consecutive 0x6D details (proto=0) viewport update.
+    row.answer(
+      const ServerRecord(
+        name: 'Berlin CS 1.5 | WON/Steam Crossplay',
+        game: 'Half-Life (WON)',
+        gameKey: 'halflife_won',
+        players: 9,
+        max: 20,
+        map: 'de_nuke',
+        pingMs: 20,
+        host: '128.140.39.234',
+        port: 27020,
+        folder: 'cstrike',
+        desc: '',
+        appId: 0,
+        proto: 0,
+        version: 'P0 (reHLDSWON)',
+      ),
+    );
+    expect(row.online, isTrue);
+    expect(row.consecutiveSilent, 0);
+    expect(row.rec.map, 'de_nuke');
+    expect(row.rec.players, 9);
+    expect(row.rec.proto, 48);
+    expect(row.rec.version, '1.1.2.x (reHLDSWON) (P48)');
+    expect(listVersionFor(row.rec), '1.1.2.x (WON/Steam)');
+    expect(row.rec.rehldsWon, rw);
+    expect(row.rec.desc, 'Counter-Strike 1.5');
+    expect(row.rec.appId, 10);
+  });
 }

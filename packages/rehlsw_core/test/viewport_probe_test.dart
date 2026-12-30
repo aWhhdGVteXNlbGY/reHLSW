@@ -399,6 +399,50 @@ void main() {
       expect(elapsedMs, lessThan(3000), reason: 'all single-probe fallbacks finish early without 900 ms tail wait');
     });
 
+    test('halflife_won crossplay server completes two consecutive proto=0 viewport passes with updated map and players', () async {
+      final clock = FakeClock();
+      final ep = const Endpoint('198.51.100.31', 27020);
+      var pass = 0;
+
+      final net = _SimNet(clock, (target, payload, atMs) {
+        if (_bytesEqual(payload, a2sDetailsRequest)) {
+          return [
+            _detailsReply(
+              address: '${target.host}:${target.port}',
+              name: 'Berlin CS 1.5 | WON/Steam Crossplay',
+              map: pass == 0 ? 'de_inferno' : 'de_nuke',
+              folder: 'cstrike',
+              desc: 'Counter-Strike 1.5',
+              proto: 0,
+              players: pass == 0 ? 6 : 9,
+              maxPlayers: 20,
+            ),
+          ];
+        }
+        return const [];
+      });
+      final env = QueryEnv(catalog: Rig.catalog, net: net, clock: clock);
+      final won = Rig.catalog.byKey('halflife_won')!;
+
+      pass = 0;
+      final first = await clock.run(() => viewportProbe(Queries(env), won, [ep]));
+      expect(first.length, 1);
+      expect(first.single.proto, 0);
+      expect(first.single.map, 'de_inferno');
+      expect(first.single.players, 6);
+
+      pass = 1;
+      final second = await clock.run(() => viewportProbe(Queries(env), won, [ep]));
+      expect(second.length, 1);
+      expect(second.single.proto, 0);
+      expect(second.single.map, 'de_nuke');
+      expect(second.single.players, 9);
+
+      expect(net.openedBulk.length, 2);
+      expect(net.openedBulk[0].sends.length, 1);
+      expect(net.openedBulk[1].sends.length, 1);
+    });
+
     test('dual-probe viewport holds proto=0 fallback, upgrades on A2S_INFO, and promotes fallback when A2S is silent', () async {
       final clock = FakeClock();
       final epUpgrade = const Endpoint('198.51.100.41', 27015);
@@ -476,7 +520,7 @@ void main() {
       );
     });
 
-    test('dual-probe held proto=0 fallbacks release per-IP in-flight slots without 900 ms stalls', () async {
+    test('dual-probe held proto=0 fallbacks keep per-IP in-flight slots until A2S_INFO or timeout', () async {
       final clock = FakeClock();
       final ip = '198.51.100.44';
       final eps = <Endpoint>[
@@ -510,12 +554,51 @@ void main() {
 
       expect(rows.length, 4);
       expect(streamed.length, 4);
+      expect(rows.every((r) => r.proto == 0), isTrue);
       final detailSends = net.openedBulk.single.sends.where((s) => _bytesEqual(s.bytes, a2sDetailsRequest)).toList();
       expect(detailSends.length, 4);
-      for (var i = 1; i < detailSends.length; i++) {
-        final gap = detailSends[i].atMs - detailSends[i - 1].atMs;
+      expect(detailSends[1].atMs - detailSends[0].atMs, greaterThanOrEqualTo(250));
+      expect(detailSends[1].atMs - detailSends[0].atMs, lessThan(450));
+      // With maxInFlightPerIp=2 and silent A2S_INFO, endpoints 3 and 4 wait for tailWaitMs (900 ms) timeout pruning.
+      expect(detailSends[2].atMs - detailSends[0].atMs, greaterThanOrEqualTo(900));
+      expect(detailSends[3].atMs - detailSends[1].atMs, greaterThanOrEqualTo(900));
+
+      // When A2S_INFO upgrades a held fallback, the slot releases immediately without waiting 900 ms.
+      final upClock = FakeClock();
+      final upNet = _SimNet(upClock, (ep, payload, atMs) {
+        if (_bytesEqual(payload, a2sDetailsRequest)) {
+          return [
+            _detailsReply(
+              address: '${ep.host}:${ep.port}',
+              name: 'Steam Upgraded ${ep.port}',
+              map: 'de_dust2',
+              folder: 'cstrike',
+              desc: 'Counter-Strike 1.5',
+              proto: 0,
+            ),
+          ];
+        }
+        return [
+          _goldSrcInfoReply(
+            name: 'Steam Upgraded ${ep.port}',
+            map: 'de_dust2',
+            folder: 'cstrike',
+            desc: 'Counter-Strike',
+            proto: 48,
+            appId: 10,
+          ),
+        ];
+      });
+      final upEnv = QueryEnv(catalog: Rig.catalog, net: upNet, clock: upClock);
+      final upRows = await upClock.run(() => viewportProbe(Queries(upEnv), hlSteam, eps));
+      expect(upRows.length, 4);
+      expect(upRows.every((r) => r.proto == 48), isTrue);
+      final upSends = upNet.openedBulk.single.sends.where((s) => _bytesEqual(s.bytes, a2sDetailsRequest)).toList();
+      expect(upSends.length, 4);
+      for (var i = 1; i < upSends.length; i++) {
+        final gap = upSends[i].atMs - upSends[i - 1].atMs;
         expect(gap, greaterThanOrEqualTo(250));
-        expect(gap, lessThan(450), reason: 'held fallbacks must free in-flight slots before 900 ms timeout');
+        expect(gap, lessThan(450), reason: 'A2S_INFO upgrade must release per-IP in-flight slot immediately');
       }
     });
 

@@ -1484,10 +1484,10 @@ Future<List<ServerRecord>> viewportProbe(
         if (f == null) continue;
         f = family.quickFinish(env, d, f.copyWith(queryPort: ep.port));
         if (!foundMap.containsKey(ep) && listKeeps(env.catalog, d, f)) {
-          releaseSlot(ep);
           if (multiProbeEps.contains(ep) && family.isFallbackAnswer(d, f)) {
             fallbackMap[ep] ??= f;
           } else {
+            releaseSlot(ep);
             fallbackMap.remove(ep);
             foundMap[ep] = f;
             found?.call(f);
@@ -1572,7 +1572,7 @@ Future<List<ServerRecord>> viewportProbe(
         tokens = (tokens - 1.0).clamp(0.0, burst.toDouble());
       }
       if (isAborted()) break;
-      if (!foundMap.containsKey(picked) && !fallbackMap.containsKey(picked)) {
+      if (!foundMap.containsKey(picked)) {
         (inFlightByIp[picked.host] ??= <Endpoint, int>{})[picked] = sentAt[picked] ?? clock.nowMs();
       }
       env.gate.note(picked.host, picked.port, clock.nowMs() - env.gate.gapMs + bulkGapAfterMs);
