@@ -370,4 +370,84 @@ void main() {
     );
     expect(validRow.rec.mode, 'Capture the Flag');
   });
+
+  test('ListRow.answer preserves proto, version, rehldsWon, appId, and desc across proto=0 viewport fallback updates', () {
+    const rw = RehldsWonInfo(
+      engineVersion: '1.0',
+      protocols: <int>[48, 46, 45, 43, 42, 41],
+      clients: <String>['cs16', 'cs15', 'cs13'],
+      baseVersion: 'Counter-Strike 1.5',
+    );
+    final row = ListRow(
+      const ServerRecord(
+        name: 'Berlin CS 1.5 | WON/Steam Crossplay',
+        game: 'Half-Life (WON)',
+        players: 2,
+        max: 20,
+        map: 'de_dust2',
+        pingMs: 22,
+        host: '128.140.39.234',
+        port: 27020,
+        folder: 'cstrike',
+        desc: 'Counter-Strike 1.5',
+        appId: 10,
+        proto: 46,
+        version: '1.1.1.0 (reHLDSWON) (P46)',
+        rehldsWon: rw,
+      ),
+      query: const Endpoint('128.140.39.234', 27020),
+    );
+    row.viewportMiss();
+    expect(row.consecutiveSilent, 1);
+
+    row.answer(
+      const ServerRecord(
+        name: 'Berlin CS 1.5 | WON/Steam Crossplay',
+        game: 'Half-Life (WON)',
+        players: 5,
+        max: 20,
+        map: 'fy_snow4',
+        pingMs: 23,
+        host: '128.140.39.234',
+        port: 27020,
+        folder: 'cstrike',
+        desc: '',
+        appId: 0,
+        proto: 0,
+        version: 'P0 (reHLDSWON)',
+      ),
+    );
+
+    expect(row.online, isTrue);
+    expect(row.consecutiveSilent, 0);
+    expect(row.rec.players, 5);
+    expect(row.rec.map, 'fy_snow4');
+    expect(row.rec.proto, 46);
+    expect(row.rec.version, '1.1.1.0 (reHLDSWON) (P46)');
+    expect(row.rec.rehldsWon, rw);
+    expect(row.rec.appId, 10);
+    expect(row.rec.desc, 'Counter-Strike 1.5');
+    expect(listVersionFor(row.rec), '1.1.1.0 (WON/Steam)');
+
+    // Switching to a different mod folder on the same address drops stale appId when the new reply has appId 0.
+    row.answer(
+      const ServerRecord(
+        name: 'Berlin HLDM',
+        game: 'Half-Life (WON)',
+        players: 3,
+        max: 20,
+        map: 'crossfire',
+        pingMs: 22,
+        host: '128.140.39.234',
+        port: 27020,
+        folder: 'valve',
+        desc: 'Half-Life',
+        appId: 0,
+        proto: 0,
+        version: 'P0',
+      ),
+    );
+    expect(row.rec.folder, 'valve');
+    expect(row.rec.appId, 0);
+  });
 }

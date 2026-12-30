@@ -1355,6 +1355,8 @@ Future<List<ServerRecord>> viewportProbe(
   }
 
   final foundMap = <Endpoint, ServerRecord>{};
+  final fallbackMap = <Endpoint, ServerRecord>{};
+  final multiProbeEps = <Endpoint>{};
   final sentAt = <Endpoint, int>{};
   final challenged = <Endpoint, int>{};
   final inFlightByIp = <String, Map<Endpoint, int>>{};
@@ -1362,6 +1364,14 @@ Future<List<ServerRecord>> viewportProbe(
   final queue = ListQueue<Endpoint>.from(targets);
   var lastSend = clock.nowMs();
   var stop = false;
+
+  void releaseSlot(Endpoint ep) {
+    final ipMap = inFlightByIp[ep.host];
+    if (ipMap != null) {
+      ipMap.remove(ep);
+      if (ipMap.isEmpty) inFlightByIp.remove(ep.host);
+    }
+  }
 
   final pps = globalPps > 0 ? globalPps : 40;
   final burst = globalBurst > 0 ? globalBurst : 8;
@@ -1473,14 +1483,15 @@ Future<List<ServerRecord>> viewportProbe(
         var f = parseSafe(family, d, b, ep, ping < 1 ? 1 : ping);
         if (f == null) continue;
         f = family.quickFinish(env, d, f.copyWith(queryPort: ep.port));
-        if (!foundMap.containsKey(ep) && listKeeps(env.catalog, d, f) && !family.isFallbackAnswer(d, f)) {
-          foundMap[ep] = f;
-          final ipMap = inFlightByIp[ep.host];
-          if (ipMap != null) {
-            ipMap.remove(ep);
-            if (ipMap.isEmpty) inFlightByIp.remove(ep.host);
+        if (!foundMap.containsKey(ep) && listKeeps(env.catalog, d, f)) {
+          releaseSlot(ep);
+          if (multiProbeEps.contains(ep) && family.isFallbackAnswer(d, f)) {
+            fallbackMap[ep] ??= f;
+          } else {
+            fallbackMap.remove(ep);
+            foundMap[ep] = f;
+            found?.call(f);
           }
-          found?.call(f);
         }
       } on Object catch (e) {
         if (stop || isAborted()) break;
@@ -1537,6 +1548,9 @@ Future<List<ServerRecord>> viewportProbe(
       queue.remove(picked);
       final probes = family.probesForAt(d, picked, now);
       if (probes.isEmpty) continue;
+      if (probes.length > 1) {
+        multiProbeEps.add(picked);
+      }
       if (DebugLog.enabled) {
         env.wire.noteGame(picked.host, picked.port, d.key);
       }
@@ -1558,7 +1572,9 @@ Future<List<ServerRecord>> viewportProbe(
         tokens = (tokens - 1.0).clamp(0.0, burst.toDouble());
       }
       if (isAborted()) break;
-      (inFlightByIp[picked.host] ??= <Endpoint, int>{})[picked] = sentAt[picked] ?? clock.nowMs();
+      if (!foundMap.containsKey(picked) && !fallbackMap.containsKey(picked)) {
+        (inFlightByIp[picked.host] ??= <Endpoint, int>{})[picked] = sentAt[picked] ?? clock.nowMs();
+      }
       env.gate.note(picked.host, picked.port, clock.nowMs() - env.gate.gapMs + bulkGapAfterMs);
       sentTotal++;
       if (sentTotal % 4 == 0) {
@@ -1582,9 +1598,18 @@ Future<List<ServerRecord>> viewportProbe(
       udp.close();
     }
   }
-  for (final ep in targets) {
-    if (!foundMap.containsKey(ep)) {
-      family.onEndpointSilent(ep);
+  for (final entry in fallbackMap.entries) {
+    if (isCancelled()) break;
+    if (!foundMap.containsKey(entry.key)) {
+      foundMap[entry.key] = entry.value;
+      found?.call(entry.value);
+    }
+  }
+  if (!isCancelled() && !closedExternally) {
+    for (final ep in targets) {
+      if (!foundMap.containsKey(ep) && !fallbackMap.containsKey(ep)) {
+        family.onEndpointSilent(ep);
+      }
     }
   }
   if (DebugLog.enabled) {

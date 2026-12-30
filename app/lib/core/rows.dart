@@ -287,6 +287,7 @@ class ListRow {
         f.players == _rec.players &&
         (f.map.isEmpty || _rec.map.isEmpty || f.map == _rec.map);
     final nextMode = _resolveAnswerMode(f, _rec);
+    final sameFolder = f.folder.isEmpty || _rec.folder.isEmpty || f.folder.toLowerCase() == _rec.folder.toLowerCase();
     rec = f.copyWith(
       host: _rec.host,
       port: byQuery ? f.port : _rec.port,
@@ -298,6 +299,8 @@ class ListRow {
       queue: f.queue,
       version: nextVer,
       folder: f.folder.isEmpty ? _rec.folder : f.folder,
+      desc: f.desc.isEmpty ? _rec.desc : f.desc,
+      appId: f.appId > 0 ? f.appId : (sameFolder ? _rec.appId : 0),
       proto: f.proto > 0 ? f.proto : _rec.proto,
       pingMs: f.pingMs > 0 ? f.pingMs : _rec.pingMs,
       game: f.game.isEmpty ? _rec.game : f.game,

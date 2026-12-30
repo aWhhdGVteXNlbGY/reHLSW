@@ -2,7 +2,7 @@ import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:rehlsw_core/rehlsw_core.dart';
-import 'package:rehlsw_core/src/query/goldsrc.dart' show a2sInfoRequest;
+import 'package:rehlsw_core/src/query/goldsrc.dart' show a2sDetailsRequest, a2sInfoRequest;
 import 'package:rehlsw_core/testing.dart';
 import 'package:test/test.dart';
 
@@ -54,6 +54,81 @@ Uint8List _a2sInfoReply({
 Uint8List _a2sChallengeReply(List<int> token) =>
     Uint8List.fromList([0xFF, 0xFF, 0xFF, 0xFF, 0x41, ...token]);
 
+Uint8List _goldSrcInfoReply({
+  required String name,
+  required String map,
+  required String folder,
+  required String desc,
+  required int proto,
+  required int appId,
+  int players = 2,
+  int maxPlayers = 20,
+  String version = '1.1.2.7/Stdio',
+}) {
+  final out = BytesBuilder()
+    ..add([0xFF, 0xFF, 0xFF, 0xFF, 0x49, proto])
+    ..add(name.codeUnits)
+    ..addByte(0)
+    ..add(map.codeUnits)
+    ..addByte(0)
+    ..add(folder.codeUnits)
+    ..addByte(0)
+    ..add(desc.codeUnits)
+    ..addByte(0)
+    ..addByte(appId & 0xFF)
+    ..addByte((appId >> 8) & 0xFF)
+    ..addByte(players)
+    ..addByte(maxPlayers)
+    ..addByte(0)
+    ..addByte(0x64)
+    ..addByte(0x6C)
+    ..addByte(0)
+    ..addByte(0)
+    ..add(version.codeUnits)
+    ..addByte(0);
+  return out.takeBytes();
+}
+
+Uint8List _detailsReply({
+  required String address,
+  required String name,
+  required String map,
+  required String folder,
+  required String desc,
+  required int proto,
+  int players = 2,
+  int maxPlayers = 20,
+}) {
+  final out = BytesBuilder()
+    ..add(const [0xFF, 0xFF, 0xFF, 0xFF, 0x6D])
+    ..add(address.codeUnits)
+    ..addByte(0)
+    ..add(name.codeUnits)
+    ..addByte(0)
+    ..add(map.codeUnits)
+    ..addByte(0)
+    ..add(folder.codeUnits)
+    ..addByte(0)
+    ..add(desc.codeUnits)
+    ..addByte(0)
+    ..addByte(players)
+    ..addByte(maxPlayers)
+    ..addByte(proto)
+    ..addByte(0x64)
+    ..addByte(0x6C)
+    ..addByte(0)
+    ..addByte(0);
+  return out.takeBytes();
+}
+
+bool _bytesEqual(Uint8List a, Uint8List b) {
+  if (a.length != b.length) return false;
+  for (var i = 0; i < a.length; i++) {
+    if (a[i] != b[i]) return false;
+  }
+  return true;
+}
+
 class _TimedSend {
   _TimedSend(this.atMs, this.ep, this.bytes);
   final int atMs;
@@ -61,13 +136,16 @@ class _TimedSend {
   final Uint8List bytes;
 }
 
-class _SimBulkUdp implements BulkUdp {
+class _SimBulkUdp implements BulkUdp, ClosableBulkUdp {
   _SimBulkUdp(this.clock, this.onSend);
   final FakeClock clock;
   final List<Uint8List> Function(Endpoint ep, Uint8List payload, int atMs) onSend;
   final List<_TimedSend> sends = <_TimedSend>[];
   final List<(Uint8List, Endpoint)> _rx = <(Uint8List, Endpoint)>[];
   bool _closed = false;
+
+  @override
+  bool get isClosed => _closed;
 
   @override
   Future<void> send(List<int> b, Endpoint to) async {
@@ -273,6 +351,241 @@ void main() {
       final third = await clock.run(() => viewportProbe(Queries(env, challengeCache: cache), l4d2, [ep]));
       expect(third, isEmpty);
       expect(cache.get(ep.host, ep.port, clock.nowMs()), isNull);
+    });
+
+    test('accepts halflife_won proto=0 details immediately without extra A2S probes or tail stalls', () async {
+      final clock = FakeClock();
+      final ip = '198.51.100.30';
+      final eps = <Endpoint>[for (var i = 0; i < 10; i++) Endpoint(ip, 27015 + i)];
+
+      final net = _SimNet(clock, (ep, payload, atMs) {
+        if (_bytesEqual(payload, a2sDetailsRequest)) {
+          return [
+            _detailsReply(
+              address: '${ep.host}:${ep.port}',
+              name: 'Berlin Crossplay ${ep.port}',
+              map: 'de_dust2',
+              folder: 'cstrike',
+              desc: 'Counter-Strike 1.5',
+              proto: 0,
+              players: 4,
+              maxPlayers: 20,
+            ),
+          ];
+        }
+        return const [];
+      });
+      final env = QueryEnv(catalog: Rig.catalog, net: net, clock: clock);
+      final won = Rig.catalog.byKey('halflife_won')!;
+      final streamed = <ServerRecord>[];
+      final startMs = clock.nowMs();
+
+      final rows = await clock.run(
+        () => viewportProbe(Queries(env), won, eps, found: streamed.add),
+      );
+      final elapsedMs = clock.nowMs() - startMs;
+
+      expect(rows.length, 10);
+      expect(streamed.length, 10);
+      expect(rows.every((r) => r.proto == 0 && r.players == 4), isTrue);
+      final sends = net.openedBulk.single.sends;
+      expect(sends.length, 10, reason: 'must send exactly one details packet per endpoint');
+      expect(sends.every((s) => _bytesEqual(s.bytes, a2sDetailsRequest)), isTrue);
+      for (var i = 1; i < sends.length; i++) {
+        final gap = sends[i].atMs - sends[i - 1].atMs;
+        expect(gap, greaterThanOrEqualTo(250));
+        expect(gap, lessThan(400), reason: 'fallback answers must release in-flight slots without 900 ms stalls');
+      }
+      expect(elapsedMs, lessThan(3000), reason: 'all single-probe fallbacks finish early without 900 ms tail wait');
+    });
+
+    test('dual-probe viewport holds proto=0 fallback, upgrades on A2S_INFO, and promotes fallback when A2S is silent', () async {
+      final clock = FakeClock();
+      final epUpgrade = const Endpoint('198.51.100.41', 27015);
+      final epFallbackOnly = const Endpoint('198.51.100.42', 27015);
+      final token = const [0xAA, 0xBB, 0xCC, 0xDD];
+
+      final net = _SimNet(clock, (ep, payload, atMs) {
+        if (_bytesEqual(payload, a2sDetailsRequest)) {
+          return [
+            _detailsReply(
+              address: '${ep.host}:${ep.port}',
+              name: ep == epUpgrade ? 'Upgrade Server' : 'Fallback Server',
+              map: 'de_nuke',
+              folder: 'cstrike',
+              desc: 'Counter-Strike 1.5',
+              proto: 0,
+              players: 3,
+              maxPlayers: 20,
+            ),
+          ];
+        }
+        if (ep == epUpgrade) {
+          final hasTok = payload.length == a2sInfoRequest.length + 4 &&
+              payload[payload.length - 4] == token[0] &&
+              payload[payload.length - 3] == token[1] &&
+              payload[payload.length - 2] == token[2] &&
+              payload[payload.length - 1] == token[3];
+          if (!hasTok) {
+            return [_a2sChallengeReply(token)];
+          }
+          return [
+            _goldSrcInfoReply(
+              name: 'Upgrade Server',
+              map: 'de_nuke',
+              folder: 'cstrike',
+              desc: 'Counter-Strike',
+              proto: 48,
+              appId: 10,
+              players: 3,
+              maxPlayers: 20,
+            ),
+          ];
+        }
+        return const [];
+      });
+      final env = QueryEnv(catalog: Rig.catalog, net: net, clock: clock);
+      final cache = A2sChallengeCache();
+      cache.put(epFallbackOnly.host, epFallbackOnly.port, token, clock.nowMs(), forInfo: true);
+      final hlSteam = Rig.catalog.byKey('halflife_steam')!;
+      final streamed = <ServerRecord>[];
+
+      final rows = await clock.run(
+        () => viewportProbe(
+          Queries(env, challengeCache: cache),
+          hlSteam,
+          [epUpgrade, epFallbackOnly],
+          found: streamed.add,
+        ),
+      );
+
+      expect(rows.length, 2);
+      expect(streamed.length, 2, reason: 'each endpoint must emit exactly once');
+      expect(streamed.map((r) => r.host).toSet(), <String>{epUpgrade.host, epFallbackOnly.host});
+      final streamedByHost = {for (final r in streamed) r.host: r};
+      expect(streamedByHost[epUpgrade.host]!.proto, 48, reason: 'upgraded reply must be the one streamed');
+      expect(streamedByHost[epFallbackOnly.host]!.proto, 0, reason: 'promoted fallback must be streamed once');
+      final byHost = {for (final r in rows) r.host: r};
+      expect(byHost[epUpgrade.host]!.proto, 48, reason: 'A2S_INFO reply must replace held proto=0 fallback');
+      expect(byHost[epUpgrade.host]!.appId, 10);
+      expect(byHost[epFallbackOnly.host]!.proto, 0, reason: 'held proto=0 fallback must be promoted at end');
+      expect(
+        cache.get(epFallbackOnly.host, epFallbackOnly.port, clock.nowMs()),
+        isNotNull,
+        reason: 'promoted fallback endpoint must not be treated as silent',
+      );
+    });
+
+    test('dual-probe held proto=0 fallbacks release per-IP in-flight slots without 900 ms stalls', () async {
+      final clock = FakeClock();
+      final ip = '198.51.100.44';
+      final eps = <Endpoint>[
+        Endpoint(ip, 27015),
+        Endpoint(ip, 27016),
+        Endpoint(ip, 27017),
+        Endpoint(ip, 27018),
+      ];
+      final net = _SimNet(clock, (ep, payload, atMs) {
+        if (_bytesEqual(payload, a2sDetailsRequest)) {
+          return [
+            _detailsReply(
+              address: '${ep.host}:${ep.port}',
+              name: 'Steam Fallback ${ep.port}',
+              map: 'de_dust2',
+              folder: 'cstrike',
+              desc: 'Counter-Strike 1.5',
+              proto: 0,
+            ),
+          ];
+        }
+        return const [];
+      });
+      final env = QueryEnv(catalog: Rig.catalog, net: net, clock: clock);
+      final hlSteam = Rig.catalog.byKey('halflife_steam')!;
+      final streamed = <ServerRecord>[];
+
+      final rows = await clock.run(
+        () => viewportProbe(Queries(env), hlSteam, eps, found: streamed.add),
+      );
+
+      expect(rows.length, 4);
+      expect(streamed.length, 4);
+      final detailSends = net.openedBulk.single.sends.where((s) => _bytesEqual(s.bytes, a2sDetailsRequest)).toList();
+      expect(detailSends.length, 4);
+      for (var i = 1; i < detailSends.length; i++) {
+        final gap = detailSends[i].atMs - detailSends[i - 1].atMs;
+        expect(gap, greaterThanOrEqualTo(250));
+        expect(gap, lessThan(450), reason: 'held fallbacks must free in-flight slots before 900 ms timeout');
+      }
+    });
+
+    test('dual-probe viewport skips fallback promotion on cancel but promotes on external socket close', () async {
+      final hlSteam = Rig.catalog.byKey('halflife_steam')!;
+      final ep = const Endpoint('198.51.100.43', 27015);
+      final token = const [0x01, 0x02, 0x03, 0x04];
+
+      // 1) Cancelled after fallback received: must not promote and must not mark silent.
+      final cancelClock = FakeClock();
+      var cancelNow = false;
+      final cancelNet = _SimNet(cancelClock, (target, payload, atMs) {
+        if (_bytesEqual(payload, a2sDetailsRequest)) {
+          return [
+            _detailsReply(
+              address: '${target.host}:${target.port}',
+              name: 'Cancel Fallback',
+              map: 'crossfire',
+              folder: 'valve',
+              desc: 'Half-Life',
+              proto: 0,
+            ),
+          ];
+        }
+        return const [];
+      });
+      final cancelEnv = QueryEnv(catalog: Rig.catalog, net: cancelNet, clock: cancelClock);
+      final cancelCache = A2sChallengeCache()..put(ep.host, ep.port, token, cancelClock.nowMs(), forInfo: true);
+      final cancelStreamed = <ServerRecord>[];
+      final cancelRows = await cancelClock.run(() {
+        unawaited(cancelClock.delay(100).then((_) => cancelNow = true));
+        return viewportProbe(
+          Queries(cancelEnv, challengeCache: cancelCache),
+          hlSteam,
+          [ep],
+          found: cancelStreamed.add,
+          cancelled: () => cancelNow,
+        );
+      });
+      expect(cancelRows, isEmpty);
+      expect(cancelStreamed, isEmpty);
+      expect(cancelCache.get(ep.host, ep.port, cancelClock.nowMs()), isNotNull);
+
+      // 2) External socket close without cancel: already-received fallback must still be promoted.
+      final closeClock = FakeClock();
+      late _SimNet closeNet;
+      closeNet = _SimNet(closeClock, (target, payload, atMs) {
+        if (_bytesEqual(payload, a2sDetailsRequest)) {
+          return [
+            _detailsReply(
+              address: '${target.host}:${target.port}',
+              name: 'Close Fallback',
+              map: 'crossfire',
+              folder: 'valve',
+              desc: 'Half-Life',
+              proto: 0,
+            ),
+          ];
+        }
+        return const [];
+      });
+      final closeEnv = QueryEnv(catalog: Rig.catalog, net: closeNet, clock: closeClock);
+      final closeStreamed = <ServerRecord>[];
+      final closeRows = await closeClock.run(() {
+        unawaited(closeClock.delay(100).then((_) => closeNet.openedBulk.single.close()));
+        return viewportProbe(Queries(closeEnv), hlSteam, [ep], found: closeStreamed.add);
+      });
+      expect(closeRows.length, 1);
+      expect(closeStreamed.length, 1);
+      expect(closeRows.single.proto, 0);
     });
   });
 
