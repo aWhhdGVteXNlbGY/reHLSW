@@ -2,11 +2,16 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:rehlsw/core/games.dart' show duplicateEntry;
+import 'package:rehlsw/core/install.dart';
 import 'package:rehlsw/core/library.dart';
+import 'package:rehlsw/ui/games/game_options.dart';
 import 'package:rehlsw/ui/games/games_flows.dart';
-import 'package:rehlsw_core/io.dart' show DirCatalogFiles;
+import 'package:rehlsw_core/io.dart' show DirCatalogFiles, lanInflate;
 import 'package:rehlsw_core/rehlsw_core.dart';
 import 'package:rehlsw_platform/rehlsw_platform.dart' as plat;
+
+import 'install_test.dart' show FakeDl, makeZip, sha;
 
 class _NeverDl implements DownloadTransport {
   @override
@@ -158,5 +163,308 @@ void main() {
     expect(lib2.entries.where((e) => e.steamAppId == 440), hasLength(1));
     expect(lib2.entries.where((e) => e.gameKey == 'quake3'), hasLength(1));
     expect(lib2.entries.where((e) => e.gameKey == 'halflife_steam' && lib2.modOf(e) == 'cstrike'), hasLength(1));
+  });
+
+  test('CS 1.6 Xash3D avoids duplicates across addExe, syncInstalledMods, repairEntries, exe recovery, and runInstall', () async {
+    const dir = r'C:\Games\CounterStrike16';
+    const exe = r'C:\Games\CounterStrike16\xash3d.exe';
+    final fs = MemLibFs()
+      ..put(exe, const <int>[0x4D, 0x5A, 0x90, 0x00])
+      ..put('$dir\\valve\\liblist.gam', utf8.encode('game "Half-Life"\n'))
+      ..put('$dir\\cstrike\\liblist.gam', utf8.encode('game "Counter-Strike"\n'))
+      ..put('$dir\\cstrike\\cl_dlls\\client_amd64.dll', const <int>[0x4D, 0x5A, 0x00, 0x00]);
+
+    // 1. Manually adding xash3d.exe with preset counterstrike16 produces one clean entry with Xash3D options.
+    final libAdd = Library(fs, '/user-add');
+    final appAdd = AppLibrary(catalog, libAdd, clients: manifests, fs: fs, transport: _NeverDl());
+    appAdd.addExe(catalog.byKey('counterstrike16')!, exe);
+    expect(libAdd.entries, hasLength(1));
+    final added = libAdd.entries.single;
+    expect(added.title, 'Counter-Strike 1.6');
+    expect(added.gameKey, 'counterstrike16');
+    expect(added.clientName, 'Xash3D FWGS');
+    expect(added.launchOptions, '-game cstrike -nointro -console +http_useragent Half-Life');
+    expect(appAdd.syncInstalledMods(), 0);
+    expect(libAdd.entries, hasLength(1));
+
+    // GameOptions window sizing includes all 14 Xash3D checkboxes for CS 1.6 Xash3D.
+    final csNoExe = LibraryEntry(id: '11111111-1111-4111-8111-000000000099')
+      ..title = 'Counter-Strike 1.6'
+      ..gameKey = 'counterstrike16'
+      ..path = dir;
+    expect(gameOptionsWindowSize(appAdd, added).height, greaterThan(gameOptionsWindowSize(appAdd, csNoExe).height));
+    expect(oldOptionsHeight('2003', appAdd, added), greaterThan(oldOptionsHeight('2003', appAdd, csNoExe)));
+
+    // 2. syncInstalledMods treats cstrike as covered even when a counterstrike16 Xash3D entry has empty launchOptions.
+    final libEmptyOpts = Library(fs, '/user-empty');
+    libEmptyOpts.entries.add(
+      LibraryEntry(id: '11111111-1111-4111-8111-000000000001')
+        ..title = 'Counter-Strike 1.6'
+        ..gameKey = 'counterstrike16'
+        ..path = dir
+        ..exePath = exe
+        ..clientName = 'Xash3D FWGS',
+    );
+    final appEmptyOpts = AppLibrary(catalog, libEmptyOpts, clients: manifests, fs: fs, transport: _NeverDl());
+    expect(appEmptyOpts.syncInstalledMods(), 0);
+    expect(libEmptyOpts.entries, hasLength(1));
+
+    // 3. repairEntries normalizes CS16Client (Xash3D), clears stale Xash3D buildVersion, and deduplicates legacy pairs.
+    final libRepair = Library(fs, '/user-repair');
+    final legacyCs = LibraryEntry(id: '11111111-1111-4111-8111-000000000002')
+      ..title = 'Counter-Strike 1.6'
+      ..gameKey = 'counterstrike16'
+      ..path = dir
+      ..exePath = exe
+      ..clientName = 'CS16Client (Xash3D)'
+      ..buildVersion = '1.00';
+    final dupMod = LibraryEntry(id: '11111111-1111-4111-8111-000000000003')
+      ..title = 'Counter-Strike 1.6 (Xash3D)'
+      ..gameKey = 'halflife_xash3d'
+      ..path = dir
+      ..exePath = exe
+      ..launchOptions = '-game cstrike -nointro -console'
+      ..clientName = 'CS16Client (Xash3D)'
+      ..buildVersion = '1.00';
+    libRepair.entries.addAll([legacyCs, dupMod]);
+    final appRepair = AppLibrary(catalog, libRepair, clients: manifests, fs: fs, transport: _NeverDl());
+    appRepair.repairEntries();
+    expect(libRepair.entries, hasLength(1));
+    final kept = libRepair.entries.single;
+    expect(kept.id, legacyCs.id);
+    expect(kept.gameKey, 'counterstrike16');
+    expect(kept.clientName, 'Xash3D FWGS');
+    expect(kept.buildVersion, '');
+    expect(kept.launchOptions, '-game cstrike -nointro -console');
+
+    // 4. addLost, repairEntries exe recovery, and recoverInstalledExe backfill launchOptions from manifest options.
+    final fsLost = MemLibFs()
+      ..put('$dir\\$gameMarker', utf8.encode('counterstrike16'))
+      ..put(exe, const <int>[0x4D, 0x5A]);
+    final libLost = Library(fsLost, '/user-lost');
+    final appLost = AppLibrary(catalog, libLost, clients: manifests, fs: fsLost, transport: _NeverDl());
+    expect(appLost.addLost(r'C:\Games'), 1);
+    expect(libLost.entries.single.launchOptions, '-game cstrike -nointro -console +http_useragent Half-Life');
+
+    final libRec = Library(fsLost, '/user-rec');
+    final recEntry = LibraryEntry(id: '11111111-1111-4111-8111-000000000004')
+      ..title = 'Counter-Strike 1.6'
+      ..gameKey = 'counterstrike16'
+      ..path = dir;
+    libRec.entries.add(recEntry);
+    final appRec = AppLibrary(catalog, libRec, clients: manifests, fs: fsLost, transport: _NeverDl());
+    final flows = GamesFlows(appRec, plat.Settings(), sys: GamesSys());
+    expect(flows.recoverInstalledExe(recEntry), isTrue);
+    expect(recEntry.exePath, exe);
+    expect(recEntry.launchOptions, '-game cstrike -nointro -console +http_useragent Half-Life');
+
+    // 5. runInstall reuses an existing counterstrike16 Xash3D entry with -game cstrike instead of duplicating it.
+    final xashZip = makeZip([
+      ('xash3d.exe', const <int>[0x4D, 0x5A, 0x90, 0x00], false),
+    ]);
+    final ymlText = '''
+game: counterstrike16
+title: Counter-Strike 1.6
+open-folder: yes
+clients:
+  - name: Xash3D FWGS
+    game: counterstrike16
+    exe: xash3d.exe
+    options: -game cstrike -nointro -console +http_useragent Half-Life
+    items:
+      - name: Xash3D FWGS
+        url: https://github.com/FWGS/xash3d-fwgs/releases/download/v1.0/xash3d.zip
+        sha256: ${sha(xashZip)}
+        required: yes
+''';
+    final installClients = parseManifests(ymlText, 'counterstrike16.yml', 'windows');
+    final dl = FakeDl()..file('https://dl.example.test/xash3d.zip', xashZip);
+    final fsInst = MemLibFs()..put('/games/cs16/xash3d.exe', const <int>[0x4D, 0x5A]);
+    final libInst = Library(fsInst, '/user-inst');
+    final existingCs = LibraryEntry(id: '11111111-1111-4111-8111-000000000005')
+      ..title = 'Counter-Strike 1.6'
+      ..gameKey = 'counterstrike16'
+      ..path = '/games/cs16'
+      ..exePath = '/games/cs16/xash3d.exe'
+      ..clientName = 'Xash3D FWGS'
+      ..launchOptions = '-game cstrike -nointro -console';
+    libInst.entries.add(existingCs);
+    var nextId = 10;
+    final env = InstallEnv(
+      fs: fsInst,
+      library: libInst,
+      downloader: Downloader(dl),
+      resolve: (_) async => ReleaseAsset(
+        url: 'https://dl.example.test/xash3d.zip',
+        size: xashZip.length,
+        sha256: sha(xashZip),
+        release: 'v1.0',
+        name: 'xash3d.zip',
+      ),
+      downloadDir: '/user-inst/downloads',
+      inflate: lanInflate,
+      newId: () => '11111111-1111-4111-8111-${(nextId++).toString().padLeft(12, '0')}',
+    );
+    final job = JobState();
+    final res = await runInstall(InstallPlan(catalog.byKey('counterstrike16')!, installClients), '/games/cs16', env, job);
+    expect(job.problem, isNull, reason: job.text);
+    expect(res?.id, existingCs.id);
+    expect(libInst.entries, hasLength(1));
+    expect(existingCs.launchOptions, '-game cstrike -nointro -console +http_useragent Half-Life');
+  });
+
+  test('repairEntries preserves duplicated CS 1.6 Xash3D copies and manual entries, and backfills manifest defaults', () {
+    const dir = r'C:\Games\CounterStrike16';
+    const exe = r'C:\Games\CounterStrike16\xash3d.exe';
+    final fs = MemLibFs()..put(exe, const <int>[0x4D, 0x5A, 0x90, 0x00]);
+    final lib = Library(fs, '/user-dup');
+    final orig = LibraryEntry(id: '11111111-1111-4111-8111-000000000020')
+      ..title = 'Counter-Strike 1.6'
+      ..gameKey = 'counterstrike16'
+      ..path = dir
+      ..exePath = exe
+      ..clientName = 'Xash3D FWGS'
+      ..launchOptions = '-game cstrike -nointro -console +http_useragent Half-Life';
+    lib.entries.add(orig);
+    final copy = duplicateEntry(lib, orig, '11111111-1111-4111-8111-000000000021');
+    expect(copy.title, 'Counter-Strike 1.6 (copy)');
+
+    final manualMod = LibraryEntry(id: '11111111-1111-4111-8111-000000000022')
+      ..title = 'Counter-Strike 1.6 (Xash3D)'
+      ..gameKey = 'halflife_xash3d'
+      ..path = dir
+      ..exePath = exe
+      ..launchOptions = '-game cstrike'
+      ..manual = true;
+    final iconMod = LibraryEntry(id: '11111111-1111-4111-8111-000000000023')
+      ..title = 'Counter-Strike 1.6 (Xash3D)'
+      ..gameKey = 'halflife_xash3d'
+      ..path = dir
+      ..exePath = exe
+      ..launchOptions = '-game cstrike'
+      ..iconFile = 'custom.png';
+    final autoDupMod = LibraryEntry(id: '11111111-1111-4111-8111-000000000024')
+      ..title = 'Counter-Strike 1.6 (Xash3D)'
+      ..gameKey = 'halflife_xash3d'
+      ..path = dir
+      ..exePath = exe
+      ..launchOptions = '-game cstrike -nointro -console';
+    lib.entries.addAll([manualMod, iconMod, autoDupMod]);
+
+    final app = AppLibrary(catalog, lib, clients: manifests, fs: fs, transport: _NeverDl());
+    app.repairEntries();
+
+    // Only the broken auto-generated halflife_xash3d -game cstrike duplicate is removed.
+    expect(lib.byId(orig.id), isNotNull);
+    expect(lib.byId(copy.id), isNotNull);
+    expect(lib.byId(copy.id)!.title, 'Counter-Strike 1.6 (copy)');
+    expect(lib.byId(manualMod.id), isNotNull);
+    expect(lib.byId(iconMod.id), isNotNull);
+    expect(lib.byId(autoDupMod.id), isNull);
+
+    // When a legacy auto-generated duplicate is dropped and keep has empty launchOptions,
+    // custom flags from the dropped entry are preserved.
+    final libPreserve = Library(fs, '/user-preserve');
+    final keepEmpty = LibraryEntry(id: '11111111-1111-4111-8111-000000000025')
+      ..title = 'Counter-Strike 1.6'
+      ..gameKey = 'counterstrike16'
+      ..path = dir
+      ..exePath = exe;
+    final droppedWithFlags = LibraryEntry(id: '11111111-1111-4111-8111-000000000026')
+      ..title = 'Counter-Strike 1.6 (Xash3D)'
+      ..gameKey = 'halflife_xash3d'
+      ..path = dir
+      ..exePath = exe
+      ..launchOptions = '-game cstrike -nointro -freq 144';
+    libPreserve.entries.addAll([keepEmpty, droppedWithFlags]);
+    AppLibrary(catalog, libPreserve, clients: manifests, fs: fs, transport: _NeverDl()).repairEntries();
+    expect(libPreserve.entries, hasLength(1));
+    expect(keepEmpty.launchOptions, '-game cstrike -nointro -freq 144');
+  });
+
+  test('syncInstalledMods does not mask cstrike when counterstrike16 explicitly runs another -game mod', () {
+    const dir = r'C:\Games\CounterStrike16';
+    const exe = r'C:\Games\CounterStrike16\xash3d.exe';
+    final fs = MemLibFs()
+      ..put(exe, const <int>[0x4D, 0x5A, 0x90, 0x00])
+      ..put('$dir\\valve\\liblist.gam', utf8.encode('game "Half-Life"\n'))
+      ..put('$dir\\cstrike\\liblist.gam', utf8.encode('game "Counter-Strike"\n'))
+      ..put('$dir\\czero\\liblist.gam', utf8.encode('game "Condition Zero"\n'));
+    final lib = Library(fs, '/user-mod');
+    lib.entries.add(
+      LibraryEntry(id: '11111111-1111-4111-8111-000000000030')
+        ..title = 'Counter-Strike 1.6'
+        ..gameKey = 'counterstrike16'
+        ..path = dir
+        ..exePath = exe
+        ..launchOptions = '-game czero'
+        ..clientName = 'Xash3D FWGS',
+    );
+    final app = AppLibrary(catalog, lib, clients: manifests, fs: fs, transport: _NeverDl());
+    expect(app.syncInstalledMods(), 1);
+    expect(lib.entries.any((e) => lib.modOf(e).toLowerCase() == 'cstrike'), isTrue);
+  });
+
+  test('runInstall prefers exact exe match over clientName-only reuse when another live exe exists', () async {
+    final xashZip = makeZip([
+      ('xash3d.exe', const <int>[0x4D, 0x5A, 0x90, 0x00], false),
+    ]);
+    final ymlText = '''
+game: counterstrike16
+title: Counter-Strike 1.6
+open-folder: yes
+clients:
+  - name: Xash3D FWGS
+    game: counterstrike16
+    exe: xash3d.exe
+    options: -game cstrike -nointro -console +http_useragent Half-Life
+    items:
+      - name: Xash3D FWGS
+        url: https://github.com/FWGS/xash3d-fwgs/releases/download/v1.0/xash3d.zip
+        sha256: ${sha(xashZip)}
+        required: yes
+''';
+    final installClients = parseManifests(ymlText, 'counterstrike16.yml', 'windows');
+    final dl = FakeDl()..file('https://dl.example.test/xash3d.zip', xashZip);
+    final fsInst = MemLibFs()..put('/games/cs16/custom_wrapper.exe', const <int>[0x4D, 0x5A]);
+    final libInst = Library(fsInst, '/user-inst2');
+    final customLive = LibraryEntry(id: '11111111-1111-4111-8111-000000000040')
+      ..title = 'Counter-Strike 1.6'
+      ..gameKey = 'counterstrike16'
+      ..path = '/games/cs16'
+      ..exePath = '/games/cs16/custom_wrapper.exe'
+      ..clientName = 'Xash3D FWGS'
+      ..launchOptions = '-game cstrike';
+    final emptyExe = LibraryEntry(id: '11111111-1111-4111-8111-000000000041')
+      ..title = 'Counter-Strike 1.6'
+      ..gameKey = 'counterstrike16'
+      ..path = '/games/cs16'
+      ..exePath = ''
+      ..clientName = 'Xash3D FWGS'
+      ..launchOptions = '-game cstrike';
+    libInst.entries.addAll([customLive, emptyExe]);
+    var nextId = 50;
+    final env = InstallEnv(
+      fs: fsInst,
+      library: libInst,
+      downloader: Downloader(dl),
+      resolve: (_) async => ReleaseAsset(
+        url: 'https://dl.example.test/xash3d.zip',
+        size: xashZip.length,
+        sha256: sha(xashZip),
+        release: 'v1.0',
+        name: 'xash3d.zip',
+      ),
+      downloadDir: '/user-inst2/downloads',
+      inflate: lanInflate,
+      newId: () => '11111111-1111-4111-8111-${(nextId++).toString().padLeft(12, '0')}',
+    );
+    final job = JobState();
+    final res = await runInstall(InstallPlan(catalog.byKey('counterstrike16')!, installClients), '/games/cs16', env, job);
+    expect(job.problem, isNull, reason: job.text);
+    // Must reuse emptyExe rather than overwriting customLive which has a different live exe on disk.
+    expect(res?.id, emptyExe.id);
+    expect(customLive.exePath, '/games/cs16/custom_wrapper.exe');
+    expect(emptyExe.exePath, '/games/cs16/xash3d.exe');
   });
 }

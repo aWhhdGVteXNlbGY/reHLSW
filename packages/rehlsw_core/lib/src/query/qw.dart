@@ -101,9 +101,8 @@ class QuakeWorldFamily extends QueryFamily {
     if (t == null) return;
     final ls = latin1Of(t, 5).split('\n');
     final kq = _qwKeyVals(ls[0]);
-    final parts = ls[0].split(r'\');
-    for (var i = 1; i + 1 < parts.length; i += 2) {
-      res.rules.add((parts[i], _qwText(parts[i + 1])));
+    for (final (k, v) in keyValPairs(ls[0])) {
+      res.rules.add((k, _qwText(v)));
     }
     final parsed = _parseQwPlayers(ls.skip(1), pingMs: fa[0], host: c.ip);
     res.players.addAll(parsed.players);

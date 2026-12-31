@@ -11,16 +11,17 @@ import 'servers_model.dart';
 void Function(LibraryEntry e, StartPlan plan)? onGameStarted;
 
 /// The planned start of a library entry without a server (07 J10b): the program, the Steam link, or the reason.
-StartPlan launchPlanOf(AppLibrary lib, LibraryEntry e, {bool? windows}) => planStart(
+StartPlan launchPlanOf(AppLibrary lib, LibraryEntry e, {bool? windows, String? steamClientExe}) => planStart(
   joinEntryOf(e, clients: lib.clients),
   def: lib.catalog.byKey(e.gameKey),
   windows: windows ?? Platform.isWindows,
+  steamClientExe: steamClientExe,
 );
 
 /// Launch: the one way a game starts without a server, from every menu and window. null = started, else the reason.
 Future<String?> launchEntry(AppLibrary lib, ProcessLauncher launcher, LibraryEntry e, {bool? windows}) async {
   final win = windows ?? Platform.isWindows;
-  final plan = launchPlanOf(lib, e, windows: win);
+  final plan = launchPlanOf(lib, e, windows: win, steamClientExe: lib.steam.steamExecutable());
   final err = await runPlan(launcher, plan, windows: win);
   if (err == null) {
     onGameStarted?.call(e, plan);

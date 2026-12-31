@@ -935,12 +935,24 @@ class ChallengeReusingServerNet implements ServerNet {
   bool get lanNetworkDown => inner.lanNetworkDown;
 
   @override
+  int get lanNetworkEpoch => inner.lanNetworkEpoch;
+
+  @override
   Future<List<ServerRecord>> lanSearch(
     List<GameDef> games, {
     void Function(String)? status,
     void Function(ServerRecord row)? found,
     bool Function()? cancelled,
-  }) => inner.lanSearch(games, status: status, found: found, cancelled: cancelled);
+    bool includePingSweep = true,
+    bool forcePingSweep = false,
+  }) => inner.lanSearch(
+    games,
+    status: status,
+    found: found,
+    cancelled: cancelled,
+    includePingSweep: includePingSweep,
+    forcePingSweep: forcePingSweep,
+  );
 
   @override
   Future<LiveResult> live(GameDef d, String host, int port, int qport) {
@@ -1100,5 +1112,15 @@ class ChallengeReusingServerNet implements ServerNet {
     String serverKey, {
     bool forceRefresh = false,
     void Function(int status)? onStatus,
-  }) => inner.wardogsDetail(d, serverKey, forceRefresh: forceRefresh, onStatus: onStatus);
+    void Function(int seconds)? onRetryAfter,
+  }) => inner.wardogsDetail(
+    d,
+    serverKey,
+    forceRefresh: forceRefresh,
+    onStatus: onStatus,
+    onRetryAfter: onRetryAfter,
+  );
+
+  @override
+  void evictWardogsDetail(String serverKey) => inner.evictWardogsDetail(serverKey);
 }

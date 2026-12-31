@@ -34,6 +34,10 @@ const List<(String, int)> rconBanPresets = <(String, int)>[
 /// Supported auto-status polling intervals in seconds (5..600 s, default 30 s).
 const List<int> rconAutoStatusIntervals = <int>[5, 15, 30, 60, 120, 300, 600];
 
+/// Returns true iff [controller] is still connected to [expectedRowKey].
+bool rconTargetStillValid(RconController controller, String? expectedRowKey) =>
+    !controller.isDisposed && controller.connected && controller.row?.key == expectedRowKey;
+
 /// Builds the full right-click context menu for one or multiple selected players.
 List<MenuEntry> buildRconPlayerContextMenu({
   required BuildContext context,
@@ -41,6 +45,7 @@ List<MenuEntry> buildRconPlayerContextMenu({
   required List<RconPlayer> selected,
   required Future<bool> Function(String title, String text, String yes) ask,
   required VoidCallback? onConnectServer,
+  bool Function()? validateTarget,
 }) {
   if (selected.isEmpty) {
     return const <MenuEntry>[];
@@ -48,7 +53,20 @@ List<MenuEntry> buildRconPlayerContextMenu({
   final multi = selected.length > 1;
   final single = selected.first;
   final on = controller.connected && !controller.busy;
+  final expectedRowKey = controller.row?.key;
   final server = Q3Text.plain(controller.row?.row.name ?? '').trim();
+
+  bool stillValid() => (validateTarget?.call() ?? true) && rconTargetStillValid(controller, expectedRowKey);
+
+  List<RconPlayer> remainingTargets() {
+    if (!stillValid()) {
+      return const <RconPlayer>[];
+    }
+    return <RconPlayer>[
+      for (final p in selected)
+        if (controller.players.any((cur) => rconSamePlayer(cur, p))) p,
+    ];
+  }
 
   void runBan(int minutes, {required bool byIp, required bool kick}) {
     final who = multi ? tr('${selected.length} players') : Q3Text.plain(single.name);
@@ -56,7 +74,10 @@ List<MenuEntry> buildRconPlayerContextMenu({
     final kind = byIp ? 'IP' : 'ID';
     unawaited(() async {
       if (await ask('Ban player', 'Ban $who by $kind $how${kick ? ' and kick' : ''}?', 'Ban')) {
-        await controller.banPlayers(selected, minutes, byIp: byIp, kick: kick);
+        final targets = remainingTargets();
+        if (targets.isNotEmpty) {
+          await controller.banPlayers(targets, minutes, byIp: byIp, kick: kick);
+        }
       }
     }());
   }
@@ -75,6 +96,9 @@ List<MenuEntry> buildRconPlayerContextMenu({
       }
       final mins = banMinutes(ctl.text)!;
       close();
+      if (remainingTargets().isEmpty) {
+        return;
+      }
       runBan(mins, byIp: byIp, kick: kick);
     }
 
@@ -139,7 +163,10 @@ List<MenuEntry> buildRconPlayerContextMenu({
       onTap: () => unawaited(() async {
         final who = multi ? '${selected.length} players' : Q3Text.plain(single.name);
         if (await ask('Kick player', 'Kick $who from $server?', 'Kick')) {
-          await controller.kickPlayers(selected);
+          final targets = remainingTargets();
+          if (targets.isNotEmpty) {
+            await controller.kickPlayers(targets);
+          }
         }
       }()),
     ),
@@ -152,7 +179,13 @@ List<MenuEntry> buildRconPlayerContextMenu({
         title: 'Kick player',
         label: multi ? 'Reason for kicking ${selected.length} players:' : 'Reason for kicking ${Q3Text.plain(single.name)}:',
         ok: 'Kick',
-        onOk: (reason) => unawaited(controller.kickPlayers(selected, reason: reason.trim())),
+        onOk: (reason) {
+          final targets = remainingTargets();
+          if (targets.isEmpty) {
+            return;
+          }
+          unawaited(controller.kickPlayers(targets, reason: reason.trim()));
+        },
       ),
     ),
     MenuEntry(
@@ -163,7 +196,10 @@ List<MenuEntry> buildRconPlayerContextMenu({
           ? null
           : () => unawaited(() async {
               if (await ask('Kick & Connect', 'Kick ${Q3Text.plain(single.name)} and connect to $server?', 'Kick & Connect')) {
-                await controller.kickAndConnect(single, onConnectServer);
+                final targets = remainingTargets();
+                if (targets.isNotEmpty) {
+                  await controller.kickAndConnect(targets.first, onConnectServer);
+                }
               }
             }()),
     ),

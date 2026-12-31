@@ -637,8 +637,13 @@ void main() {
     expect(ricWon.title, 'Ricochet (WON 1.1.1.0)');
     expect(ricSteam.title, 'Ricochet (Steam)');
     expect(ricManual.title, 'Ricochet 1 (WON 1.1.1.0)');
-    expect(tfc15.title, 'Team Fortress Classic 1.5 (WON 1.1.1.0)');
-    expect(tfc10.title, 'Team Fortress Classic 1.0 (WON 1.0.1.6)');
+    expect(tfc15.title, 'Team Fortress Classic (WON 1.1.1.0)');
+    expect(tfc15.modVersion, '1.5');
+    expect(tfc10.title, 'Team Fortress Classic (WON 1.0.1.6)');
+    expect(tfc10.modVersion, '1.0');
     expect(tfcRenamed.title, 'Team Fortress Classic (WON 1.1.1.0)');
+    final tfcRows = {for (final r in app.lib.listRows()) r.entry.id: r.note};
+    expect(tfcRows[tfc15.id], '1.5 (WON 1.1.1.0)');
+    expect(tfcRows[tfc10.id], '1.0 (WON 1.0.1.6)');
   });
 }

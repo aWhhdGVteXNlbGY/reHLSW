@@ -146,11 +146,32 @@ Object? _keyValues(String t) {
       return ch;
     }
     if (ch == '"') {
-      final e = t.indexOf('"', i + 1);
-      if (e < 0) return null;
-      final s = t.substring(i + 1, e);
-      i = e + 1;
-      return '"$s';
+      i++;
+      final sb = StringBuffer('"');
+      while (i < t.length) {
+        final c = t.codeUnitAt(i++);
+        if (c == 0x22) return sb.toString();
+        if (c == 0x5C) {
+          if (i >= t.length) return null;
+          final esc = t.codeUnitAt(i++);
+          switch (esc) {
+            case 0x22:
+              sb.writeCharCode(0x22);
+            case 0x5C:
+              sb.writeCharCode(0x5C);
+            case 0x6E:
+              sb.writeCharCode(0x0A);
+            case 0x74:
+              sb.writeCharCode(0x09);
+            default:
+              sb.writeCharCode(0x5C);
+              sb.writeCharCode(esc);
+          }
+        } else {
+          sb.writeCharCode(c);
+        }
+      }
+      return null;
     }
     final st = i;
     while (i < t.length && t.codeUnitAt(i) > 32 && t[i] != '{' && t[i] != '}' && t[i] != '"') {
@@ -164,7 +185,8 @@ Object? _keyValues(String t) {
     final out = <(String, Object)>[];
     while (true) {
       final k = token();
-      if (k == null || k == '}') return out;
+      if (k == null) return depth > 0 ? null : out;
+      if (k == '}') return out;
       if (k == '{') return null;
       final v = token();
       if (v == null) return null;
@@ -218,21 +240,15 @@ String _text(List<(String, Object)> b, String key) {
   return servers == 0 ? null : (out, servers - out.length);
 }
 
-/// Steam `serverbrowser_hist.vdf`: the `favorites` entries; the game by `appid` when one catalog game has it.
-List<ListEntry>? readSteamFavorites(String text, Catalog c) {
-  final kv = _keyValues(text);
-  if (kv is! List<(String, Object)>) return null;
-  List<(String, Object)>? sub(List<(String, Object)> b, String key) {
-    for (final (k, v) in b) {
-      if (k.toLowerCase() == key && v is List<(String, Object)>) return v;
-    }
-    return null;
-  }
+/// One read-only entry parsed from Steam's `serverbrowser_hist.vdf` (`favorites` or `history`).
+class SteamBrowserEntry {
+  const SteamBrowserEntry({required this.entry, this.lastPlayed});
 
-  final filters = sub(kv, 'filters');
-  final fav = filters == null ? null : sub(filters, 'favorites');
-  if (fav == null) return null;
-  // the catalog games by Steam app id (`valve:appid=N` in their sources), once
+  final ListEntry entry;
+  final DateTime? lastPlayed;
+}
+
+Map<int, List<String>> _gamesBySteamApp(Catalog c) {
   final byApp = <int, List<String>>{};
   final appRx = RegExp(r'appid=(\d+)');
   for (final g in c.games) {
@@ -242,14 +258,94 @@ List<ListEntry>? readSteamFavorites(String text, Catalog c) {
       (byApp[appId] ??= <String>[]).add(g.name);
     }
   }
-  final out = <ListEntry>[];
-  for (final (_, v) in fav) {
+  return byApp;
+}
+
+List<(String, Object)>? _subBlock(List<(String, Object)> b, String key) {
+  for (final (k, v) in b) {
+    if (k.toLowerCase() == key && v is List<(String, Object)>) return v;
+  }
+  return null;
+}
+
+DateTime? _parseSteamLastPlayed(String raw, {DateTime? now}) {
+  final ts = int.tryParse(raw.trim());
+  if (ts == null || ts <= 0 || ts >= 4102444800) return null;
+  final dt = DateTime.fromMillisecondsSinceEpoch(ts * 1000, isUtc: true);
+  final cap = (now ?? DateTime.now().toUtc()).toUtc();
+  return dt.isAfter(cap) ? cap : dt;
+}
+
+List<SteamBrowserEntry> _readSteamEntries(
+  List<(String, Object)> section,
+  Map<int, List<String>> byApp, {
+  DateTime? now,
+}) {
+  final out = <SteamBrowserEntry>[];
+  for (final (_, v) in section) {
     if (v is! List<(String, Object)> || out.length >= maxListEntries) continue;
     final a = parseAddress(_text(v, 'address').trim());
     if (a == null) continue;
     final games = byApp[int.tryParse(_text(v, 'appid')) ?? 0] ?? const <String>[];
     final name = _text(v, 'name').trim();
-    out.add(ListEntry(host: a.$1, port: a.$2, title: name == '${a.$1}:${a.$2}' ? '' : name, game: games.length == 1 ? games.first : ''));
+    out.add(SteamBrowserEntry(
+      entry: ListEntry(
+        host: a.$1,
+        port: a.$2,
+        title: name == '${a.$1}:${a.$2}' ? '' : name,
+        game: games.length == 1 ? games.first : '',
+      ),
+      lastPlayed: _parseSteamLastPlayed(_text(v, 'lastplayed'), now: now),
+    ));
   }
   return out;
+}
+
+/// Read-only parser for Steam `serverbrowser_hist.vdf`: returns `favorites` and `history` sections
+/// when present under `Filters`, or null when [text] is not a Steam `Filters` VDF.
+({List<SteamBrowserEntry>? favorites, List<SteamBrowserEntry>? history})? readSteamBrowserLists(
+  String text,
+  Catalog c, {
+  DateTime? now,
+}) {
+  final kv = _keyValues(text);
+  if (kv is! List<(String, Object)>) return null;
+  final filters = _subBlock(kv, 'filters');
+  if (filters == null) return null;
+  final fav = _subBlock(filters, 'favorites');
+  final hist = _subBlock(filters, 'history');
+  if (fav == null && hist == null) return null;
+  final byApp = _gamesBySteamApp(c);
+  return (
+    favorites: fav == null ? null : _readSteamEntries(fav, byApp, now: now),
+    history: hist == null ? null : _readSteamEntries(hist, byApp, now: now),
+  );
+}
+
+/// Steam `serverbrowser_hist.vdf`: the `favorites` entries (read-only); the game by `appid` when one catalog game has it.
+List<ListEntry>? readSteamFavorites(String text, Catalog c) {
+  final fav = readSteamBrowserLists(text, c)?.favorites;
+  if (fav == null) return null;
+  return [for (final e in fav) e.entry];
+}
+
+/// Steam `serverbrowser_hist.vdf`: the `history` entries (read-only), newest `LastPlayed` first when present.
+List<ListEntry>? readSteamHistory(String text, Catalog c) {
+  final hist = readSteamBrowserLists(text, c)?.history;
+  if (hist == null) return null;
+  final indexed = <(int, SteamBrowserEntry)>[
+    for (var i = 0; i < hist.length; i++) (i, hist[i]),
+  ];
+  indexed.sort((a, b) {
+    final la = a.$2.lastPlayed;
+    final lb = b.$2.lastPlayed;
+    if (la != null && lb != null) {
+      final cmp = lb.compareTo(la);
+      if (cmp != 0) return cmp;
+    } else if (la != null || lb != null) {
+      return la != null ? -1 : 1;
+    }
+    return a.$1.compareTo(b.$1);
+  });
+  return [for (final (_, e) in indexed) e.entry];
 }

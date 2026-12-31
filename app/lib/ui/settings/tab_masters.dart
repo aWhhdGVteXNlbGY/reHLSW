@@ -341,7 +341,9 @@ class _SettingsMastersTabState extends State<SettingsMastersTab> {
               ],
             )
           else
-            ClipRow(
+            Wrap(
+              spacing: m.px(6).roundToDouble(),
+              runSpacing: m.px(4).roundToDouble(),
               children: <Widget>[
                 SkinButton(
                   key: const ValueKey<String>('settings:masters-apply'),
@@ -349,7 +351,6 @@ class _SettingsMastersTabState extends State<SettingsMastersTab> {
                   kind: ButtonKind.primary,
                   onTap: editable ? () => ctl.applyMasters(_edit.text) : null,
                 ),
-                SizedBox(width: m.px(6)),
                 SkinButton(
                   key: const ValueKey<String>('settings:masters-default'),
                   label: 'Default',
@@ -360,7 +361,6 @@ class _SettingsMastersTabState extends State<SettingsMastersTab> {
                         }
                       : null,
                 ),
-                SizedBox(width: m.px(6)),
                 SkinButton(
                   key: const ValueKey<String>('settings:masters-test'),
                   // the old app's name of this button
@@ -413,7 +413,7 @@ class _SettingsMastersTabState extends State<SettingsMastersTab> {
           SizedBox(height: m.px(4)),
           if (scroll) SizedBox(height: m.px(80), child: logBox) else Expanded(child: logBox),
         ];
-        final scrollRight = outer.maxHeight < m.px(sel.isSteamAll ? 560 : 250);
+        final scrollRight = outer.maxHeight < m.px(sel.isSteamAll ? 560 : 290);
         final memoH = math.min(m.px(76), math.max(36.0, outer.maxHeight * (scrollRight ? 0.16 : 0.22)));
         // Right: selected game details, editor, buttons, test result log
         final right = scrollRight

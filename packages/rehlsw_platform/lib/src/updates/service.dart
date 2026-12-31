@@ -194,6 +194,7 @@ class UpdateService {
       await _inFlight;
       if (_stopped) return const LookResult(null, '');
     }
+    if (updater.isMsStoreManaged) return LookResult(null, manual ? updater.packageManagedMessage : '');
     if (updater.source.list.isEmpty) return LookResult(null, manual ? UpdateFlow.noSource : '');
     final done = Completer<void>();
     _inFlight = done.future;

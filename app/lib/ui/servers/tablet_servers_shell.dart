@@ -4,12 +4,13 @@ import 'package:flutter/widgets.dart';
 
 import '../../core/bands.dart';
 import '../../core/host_caps.dart' show hostHasDesktop;
+import '../../core/lang.dart';
 import '../../core/rows.dart';
 import '../../core/servers_model.dart';
 import '../../core/ui_settings.dart';
 import '../../theme/theme.dart';
 import '../widgets/controls.dart';
-import '../widgets/desktop_app.dart' show WebLiteStrip, desktopAppDownloadUrl, openDesktopApp;
+import '../widgets/desktop_app.dart' show WebLiteStrip, desktopAppDownloadUrl, desktopAppUrl, openDesktopApp;
 import '../widgets/menus.dart';
 import '../widgets/paint.dart';
 import '../window/window_frame.dart' show ModalScrim;
@@ -109,6 +110,17 @@ class _TabletServersShellState extends State<TabletServersShell> {
   }
 
   @override
+  void didUpdateWidget(TabletServersShell oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.model, widget.model)) {
+      oldWidget.model.removeListener(_watchDrawerSelection);
+      _lastDrawerGame = widget.model.game;
+      _lastDrawerList = widget.model.lists.current;
+      widget.model.addListener(_watchDrawerSelection);
+    }
+  }
+
+  @override
   void dispose() {
     widget.model.removeListener(_watchDrawerSelection);
     super.dispose();
@@ -154,6 +166,7 @@ class _TabletServersShellState extends State<TabletServersShell> {
         const MenuEntry.separator(),
         MenuEntry('Games', key: const ValueKey<String>('tablet-menu:games'), dim: !widget.hasGames, onTap: widget.onGames),
         MenuEntry('Download', key: const ValueKey<String>('tablet-menu:download'), onTap: () => openDesktopApp(desktopAppDownloadUrl)),
+        MenuEntry('${tr('Source')} (GitHub)', key: const ValueKey<String>('tablet-menu:source'), raw: true, onTap: () => openDesktopApp(desktopAppUrl)),
         MenuEntry('About reHLSW', key: const ValueKey<String>('tablet-menu:about'), onTap: widget.onAbout),
       ],
       minWidth: 190,

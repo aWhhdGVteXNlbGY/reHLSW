@@ -495,6 +495,7 @@ class _GameOptionsBodyState extends State<GameOptionsBody> {
         c.text = p;
         if (identical(c, _exe)) {
           _d.exe = p;
+          _hoverParam = null;
         } else if (identical(c, _config)) {
           _d.config = p;
         }
@@ -616,7 +617,10 @@ class _GameOptionsBodyState extends State<GameOptionsBody> {
                             key: const ValueKey<String>('options:exe'),
                             controller: _exe,
                             maxLength: 400,
-                            onChanged: (v) => setState(() => _d.exe = v),
+                            onChanged: (v) => setState(() {
+                              _d.exe = v;
+                              _hoverParam = null;
+                            }),
                           ),
                         ),
                         SizedBox(width: m.px(10)),
@@ -696,16 +700,21 @@ class _GameOptionsBodyState extends State<GameOptionsBody> {
                       combo('join', nameOf(_d.joinLauncher), GameOptions.launchers, _d.joinLauncher, (v) => _d.joinLauncher = v),
                     ),
                     if (_d.launcherGame)
-                      labelled(
-                        'When joining a server:',
-                        combo(
-                          'join-mode',
-                          joinModeNames[joinModes.indexOf(_d.joinMode).clamp(0, joinModeNames.length - 1)],
-                          [for (var i = 0; i < joinModes.length; i++) (joinModes[i], joinModeNames[i])],
-                          _d.joinMode,
-                          (v) => _d.joinMode = v,
-                        ),
-                      ),
+                      (() {
+                        final modes = joinModesFor(_d.gameKey);
+                        final names = joinModeNamesFor(_d.gameKey);
+                        final currentMode = modes.contains(_d.joinMode) ? _d.joinMode : '';
+                        return labelled(
+                          'When joining a server:',
+                          combo(
+                            'join-mode',
+                            names[modes.indexOf(currentMode).clamp(0, names.length - 1)],
+                            [for (var i = 0; i < modes.length; i++) (modes[i], names[i])],
+                            currentMode,
+                            (v) => _d.joinMode = v,
+                          ),
+                        );
+                      })(),
                     labelled('Steam app ID:', SkinField(key: const ValueKey<String>('options:id'), controller: _id, maxLength: 60, onChanged: (_) => setState(() {}))),
                     if (gold)
                       labelled(
@@ -921,7 +930,16 @@ class _GameOptionsBodyState extends State<GameOptionsBody> {
             child: Row(
               children: <Widget>[
                 Expanded(
-                  child: SkinField(key: const ValueKey<String>('options:exe'), controller: _exe, maxLength: 400, heightPx: 22, onChanged: (v) => setState(() => _d.exe = v)),
+                  child: SkinField(
+                    key: const ValueKey<String>('options:exe'),
+                    controller: _exe,
+                    maxLength: 400,
+                    heightPx: 22,
+                    onChanged: (v) => setState(() {
+                      _d.exe = v;
+                      _hoverParam = null;
+                    }),
+                  ),
                 ),
                 const SizedBox(width: 10),
                 OldButton(
@@ -997,17 +1015,22 @@ class _GameOptionsBodyState extends State<GameOptionsBody> {
           row('Join servers with:', combo('join', nameOf(_d.joinLauncher), GameOptions.launchers, _d.joinLauncher, (v) => _d.joinLauncher = v), 22),
           if (_d.launcherGame) ...<Widget>[
             gap(8),
-            row(
-              'When joining a server:',
-              combo(
-                'join-mode',
-                joinModeNames[joinModes.indexOf(_d.joinMode).clamp(0, joinModeNames.length - 1)],
-                [for (var i = 0; i < joinModes.length; i++) (joinModes[i], joinModeNames[i])],
-                _d.joinMode,
-                (v) => _d.joinMode = v,
-              ),
-              22,
-            ),
+            (() {
+              final modes = joinModesFor(_d.gameKey);
+              final names = joinModeNamesFor(_d.gameKey);
+              final currentMode = modes.contains(_d.joinMode) ? _d.joinMode : '';
+              return row(
+                'When joining a server:',
+                combo(
+                  'join-mode',
+                  names[modes.indexOf(currentMode).clamp(0, names.length - 1)],
+                  [for (var i = 0; i < modes.length; i++) (modes[i], names[i])],
+                  currentMode,
+                  (v) => _d.joinMode = v,
+                ),
+                22,
+              );
+            })(),
           ],
           gap(8),
           row('Steam app ID:', SkinField(key: const ValueKey<String>('options:id'), controller: _id, maxLength: 60, heightPx: 22, onChanged: (_) => setState(() {})), 22),

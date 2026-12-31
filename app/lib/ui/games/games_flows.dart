@@ -537,6 +537,9 @@ class GamesFlows {
           if (e.connectArgs.isEmpty && m.connect.isNotEmpty) {
             e.connectArgs = m.connect;
           }
+          if (e.launchOptions.trim().isEmpty && m.options.isNotEmpty) {
+            e.launchOptions = m.options;
+          }
           lib.lib.undismissEntry(e);
           if (lib.lib.modOf(e).isEmpty) {
             lib.clearDismissedModsForExe(found);
@@ -623,6 +626,18 @@ class GamesFlows {
       openFolder: openFolder,
       openPage: sys.openPage,
     );
+  }
+
+  /// Shows a launch error dialog in [context] when the opener window is no longer mounted to show a status note.
+  Future<void> showLaunchError(BuildContext context, LibraryEntry e, String err) async {
+    if (!context.mounted || err.isEmpty) {
+      return;
+    }
+    final title = 'Could not start ${entryName(lib.lib, e)}';
+    const buttons = <String>['OK'];
+    await (sys.askDialog != null
+        ? sys.askDialog!(context, title, err, buttons)
+        : AppJoinUi(() => context, iconOf: (_) => '').ask(title, err, buttons));
   }
 
   LinuxRunner get _linuxRunner => sys.linuxRunner ?? LinuxRunner(runnersDir: pjoin(lib.lib.folder, 'runners'));

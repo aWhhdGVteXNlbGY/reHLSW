@@ -547,7 +547,7 @@ void main() {
       ),
     );
     var jsonCalls1 = 0;
-    net1.web['https://master.333networks.com/json/postal2'] = (_, _) {
+    net1.web['https://master.333networks.com/json/postal2?r=1000'] = (_, _) {
       jsonCalls1++;
       return HttpAnswer(200, Uint8List.fromList(utf8.encode('[]')));
     };
@@ -564,7 +564,7 @@ void main() {
       final clock2 = FakeClock();
       final net2 = FakeNetwork(clock2)..names['master.333networks.com'] = '198.51.100.240';
       var jsonCalls2 = 0;
-      net2.web['https://master.333networks.com/json/postal2'] = (_, _) {
+      net2.web['https://master.333networks.com/json/postal2?r=1000'] = (_, _) {
         jsonCalls2++;
         return HttpAnswer(
           200,
@@ -777,5 +777,160 @@ void main() {
         reason: 'dropFakes false keeps all rows in memory so unticking Hide fake servers displays them');
     expect(res.unprobedKeys.where((k) => k.startsWith('9.9.20.2:')).length, 1,
         reason: 'skipped non-allowlisted proven-farm port stays in unprobedKeys');
+  });
+
+  test('json333Query requests r=1000, unescapes angle-bracket entities, and adapts pagination to server page size', () async {
+    final ut = Rig.catalog.byKey('ut99')!;
+
+    // 1) Single-page fetch when total <= 1000 plus HTML entity unescaping before truncation.
+    final clock1 = FakeClock();
+    final net1 = FakeNetwork(clock1);
+    final longEntityName = '&lt;Clan&gt; ${'A' * 107}&lt;X&gt;';
+    net1.web['https://master.333networks.com/json/ut?r=1000'] = (_, _) => HttpAnswer(
+          200,
+          Uint8List.fromList(utf8.encode(jsonEncode([
+            [
+              {
+                'ip': '93.184.216.10',
+                'hostport': 7777,
+                'queryport': 7778,
+                'hostname': longEntityName,
+                'mapname': 'DM-&lt;Face&gt;&amp;2',
+                'gametype': '&lt;DM&gt;Plus',
+                'numplayers': 5,
+                'maxplayers': 16,
+              },
+            ],
+            {'total': 1},
+          ]))),
+        );
+    final r1 = await clock1.run(() => json333Query(QueryEnv(catalog: Rig.catalog, net: net1, clock: clock1), ut, 'ut', const MasterRun(collect: true)));
+    expect(r1.answered, isTrue);
+    expect(net1.asked, ['https://master.333networks.com/json/ut?r=1000']);
+    expect(r1.rows.single.name, '<Clan> ${'A' * 107}<X>');
+    expect(r1.rows.single.map, 'DM-<Face>&amp;2');
+    expect(r1.rows.single.mode, '<DM>Plus');
+
+    // 2) Server honors r=1000 with total > 1000: fetches page 1 and ?r=1000&p=2 only.
+    final clock2 = FakeClock();
+    final net2 = FakeNetwork(clock2);
+    List<Map<String, Object>> pageEntries(int start, int count) => [
+          for (var i = 0; i < count; i++)
+            {
+              'ip': '93.184.${(start + i) ~/ 250}.${(start + i) % 250 + 1}',
+              'hostport': 7777,
+              'queryport': 7778,
+              'hostname': 'Srv ${start + i}',
+              'mapname': 'DM-Deck16',
+              'numplayers': 1,
+              'maxplayers': 16,
+            },
+        ];
+    net2.web['https://master.333networks.com/json/ut?r=1000'] = (_, _) => HttpAnswer(
+          200,
+          Uint8List.fromList(utf8.encode(jsonEncode([pageEntries(0, 1000), {'total': 1005}]))),
+        );
+    net2.web['https://master.333networks.com/json/ut?r=1000&p=2'] = (_, _) => HttpAnswer(
+          200,
+          Uint8List.fromList(utf8.encode(jsonEncode([pageEntries(1000, 5), {'total': 1005}]))),
+        );
+    final r2 = await clock2.run(() => json333Query(QueryEnv(catalog: Rig.catalog, net: net2, clock: clock2), ut, 'ut', const MasterRun(collect: true)));
+    expect(net2.asked, [
+      'https://master.333networks.com/json/ut?r=1000',
+      'https://master.333networks.com/json/ut?r=1000&p=2',
+    ]);
+    expect(r2.rows.length, 1005);
+
+    // 3) Server caps r at 50 even though r=1000 was requested: paginates across 3 pages for total=120.
+    final clock3 = FakeClock();
+    final net3 = FakeNetwork(clock3);
+    net3.web['https://master.333networks.com/json/ut?r=1000'] = (_, _) => HttpAnswer(
+          200,
+          Uint8List.fromList(utf8.encode(jsonEncode([pageEntries(0, 50), {'total': 120}]))),
+        );
+    net3.web['https://master.333networks.com/json/ut?r=1000&p=2'] = (_, _) => HttpAnswer(
+          200,
+          Uint8List.fromList(utf8.encode(jsonEncode([pageEntries(50, 50), {'total': 120}]))),
+        );
+    net3.web['https://master.333networks.com/json/ut?r=1000&p=3'] = (_, _) => HttpAnswer(
+          200,
+          Uint8List.fromList(utf8.encode(jsonEncode([pageEntries(100, 20), {'total': 120}]))),
+        );
+    final r3 = await clock3.run(() => json333Query(QueryEnv(catalog: Rig.catalog, net: net3, clock: clock3), ut, 'ut', const MasterRun(collect: true)));
+    expect(net3.asked, unorderedEquals([
+      'https://master.333networks.com/json/ut?r=1000',
+      'https://master.333networks.com/json/ut?r=1000&p=2',
+      'https://master.333networks.com/json/ut?r=1000&p=3',
+    ]));
+    expect(r3.rows.length, 120);
+
+    // 4) Invalid rows filtered out on page 1 still use raw page count (50) for pagination, not valid count.
+    final clock4 = FakeClock();
+    final net4 = FakeNetwork(clock4);
+    final mixedPage1 = <Map<String, Object>>[
+      ...pageEntries(0, 45),
+      for (var i = 0; i < 5; i++) {'ip': 'not-an-ip', 'hostport': 0, 'queryport': 0, 'hostname': 'Bad $i'},
+    ];
+    net4.web['https://master.333networks.com/json/ut?r=1000'] = (_, _) => HttpAnswer(
+          200,
+          Uint8List.fromList(utf8.encode(jsonEncode([mixedPage1, {'total': 60}]))),
+        );
+    net4.web['https://master.333networks.com/json/ut?r=1000&p=2'] = (_, _) => HttpAnswer(
+          200,
+          Uint8List.fromList(utf8.encode(jsonEncode([pageEntries(50, 10), {'total': 60}]))),
+        );
+    final r4 = await clock4.run(() => json333Query(QueryEnv(catalog: Rig.catalog, net: net4, clock: clock4), ut, 'ut', const MasterRun(collect: true)));
+    expect(net4.asked, [
+      'https://master.333networks.com/json/ut?r=1000',
+      'https://master.333networks.com/json/ut?r=1000&p=2',
+    ]);
+    expect(r4.rows.length, 55);
+  });
+
+  test('InternetLists enforces json333FallbackCooldownMs per gamename and honors allowJson333Fallback false', () async {
+    final gsCat = Catalog.build(MapCatalogFiles({
+      'games/index.yml': 'files:\n  - _masters.yml\n  - ut99.yml\n  - postal2.yml\n',
+      'games/_masters.yml': 'master-lists:\n  gamespy:\n    - master.333networks.com\n',
+      'games/ut99.yml': 'games:\n  ut99:\n    title: UT\n    query:\n      family: gs1\n    masters: gs1:ut:Z5Nfb0\n',
+      'games/postal2.yml': 'games:\n  postal2:\n    title: Postal 2\n    query:\n      family: gs1\n    masters: gs1:postal2:bNNs3A\n',
+    }));
+    final ut = gsCat.byKey('ut99')!;
+    final p2 = gsCat.byKey('postal2')!;
+
+    final clock = FakeClock();
+    final net = FakeNetwork(clock)..names['master.333networks.com'] = '198.51.100.245';
+    var utJsonCalls = 0;
+    var p2JsonCalls = 0;
+    net.web['https://master.333networks.com/json/ut?r=1000'] = (_, _) {
+      utJsonCalls++;
+      return HttpAnswer(200, Uint8List.fromList(utf8.encode('[[],{"total":0}]')));
+    };
+    net.web['https://master.333networks.com/json/postal2?r=1000'] = (_, _) {
+      p2JsonCalls++;
+      return HttpAnswer(200, Uint8List.fromList(utf8.encode('[[],{"total":0}]')));
+    };
+    final env = QueryEnv(catalog: gsCat, net: net, clock: clock);
+
+    // Opt-out disables JSON fallback completely when TCP 28900 is down.
+    await clock.run(() => internetList(env, ut, allowJson333Fallback: false));
+    expect(utJsonCalls, 0);
+
+    // With 10-minute cooldown: first scan fires, 5-minute scan skips, other gamename still fires, 10-minute scan fires.
+    const cooldownMs = 10 * 60 * 1000;
+    final res1 = await clock.run(() => internetList(env, ut, json333FallbackCooldownMs: cooldownMs), limitMs: 3600000);
+    expect(utJsonCalls, 1);
+    expect(res1.sources.firstWhere((s) => s.name == 'master.333networks.com').provider, 'direct');
+
+    await clock.run(() => clock.delay(5 * 60 * 1000), limitMs: 3600000);
+    await clock.run(() => internetList(env, ut, json333FallbackCooldownMs: cooldownMs), limitMs: 3600000);
+    expect(utJsonCalls, 1, reason: 'within 10m cooldown, second ut scan must not hit JSON');
+
+    // Different gamename has its own independent cooldown slot.
+    await clock.run(() => internetList(env, p2, json333FallbackCooldownMs: cooldownMs), limitMs: 3600000);
+    expect(p2JsonCalls, 1);
+
+    await clock.run(() => clock.delay(5 * 60 * 1000 + 1000), limitMs: 3600000);
+    await clock.run(() => internetList(env, ut, json333FallbackCooldownMs: cooldownMs), limitMs: 3600000);
+    expect(utJsonCalls, 2, reason: 'after 10m cooldown expires, ut JSON fallback is allowed again');
   });
 }

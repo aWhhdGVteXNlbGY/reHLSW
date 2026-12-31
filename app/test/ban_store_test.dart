@@ -279,4 +279,47 @@ void main() {
       tmp.deleteSync(recursive: true);
     }
   });
+
+  test('CoreNet does not persist remote banlist ETag metadata when TSV write fails', () async {
+    const feedBase = 'https://lists.example.org/v1';
+    const tsv = '$banListV3Version\n'
+        'counterstrike16\t8.8.4.111\t27015\t$mirrorBan\t2026-12-20T00:00:00Z\t2026-12-22T00:00:00Z\n';
+    final gz = Uint8List.fromList(GZipCodec(level: 6).encode(utf8.encode(tsv)));
+    final cat = Catalog.build(DirCatalogFiles('${Directory.current.path}/../data'));
+    final wall = DateTime.utc(2026, 12, 22, 12, 0, 0);
+    final clock = FakeClock();
+    final net = FakeNetwork(clock);
+    net.webAll = (url, _) => url == '$feedBase/banlist.tsv.gz'
+        ? HttpAnswer(200, gz, headers: const {'etag': '"new-etag"', 'content-encoding': 'gzip'})
+        : HttpAnswer(404, Uint8List(0));
+    final fs = _FailTsvFs();
+    final remoteStore = RemoteBanStore(fs, '/user');
+    final bans = BanList(FsTextStore(fs, '/user'), now: () => wall);
+    final core = CoreNet(
+      QueryEnv(catalog: cat, net: net, clock: clock),
+      bans: bans,
+      remoteBanStore: remoteStore,
+      feedUrl: () => feedBase,
+      wallNow: () => wall,
+    );
+
+    expect(await core.refreshRemoteBanlist(force: true), isTrue);
+    expect(remoteStore.load(), isNull);
+    expect(remoteStore.loadMeta(), isNull);
+
+    // Second forced refresh with unchanged text must still not persist ETag while TSV write keeps failing.
+    expect(await core.refreshRemoteBanlist(force: true), isFalse);
+    expect(remoteStore.load(), isNull);
+    expect(remoteStore.loadMeta(), isNull);
+  });
+}
+
+class _FailTsvFs extends plat.MemFs {
+  @override
+  void writeAtomic(String path, List<int> bytes, {int? mode}) {
+    if (path.endsWith(RemoteBanStore.fileName)) {
+      throw const FileSystemException('disk full');
+    }
+    super.writeAtomic(path, bytes, mode: mode);
+  }
 }

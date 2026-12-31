@@ -131,14 +131,16 @@ class RemoteBanStore {
     }
   }
 
-  void save(String text) {
+  bool save(String text) {
     final bytes = utf8.encode(text);
-    if (bytes.length > maxBytes) return;
+    if (bytes.length > maxBytes) return false;
     try {
       fs.mkdirs(userDir);
       fs.writeAtomic(path, bytes);
+      return true;
     } on Object {
       // Read-only or locked data folder: keep in memory only.
+      return false;
     }
   }
 

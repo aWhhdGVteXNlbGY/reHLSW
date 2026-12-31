@@ -57,6 +57,7 @@ class RconHttpLogServer implements HttpLogReceiver {
     this.headerTimeout = defaultHeaderTimeout,
     this.maxChunks = defaultMaxChunks,
     this.flushTimeout = defaultFlushTimeout,
+    this.onClose,
   }) {
     _acceptSub = _server.listen(_onSocket, onError: (Object _) {});
   }
@@ -72,6 +73,7 @@ class RconHttpLogServer implements HttpLogReceiver {
   static const Duration defaultFlushTimeout = Duration(seconds: 5);
 
   final ServerSocket _server;
+  final void Function()? onClose;
   late final StreamSubscription<Socket> _acceptSub;
   final Set<Socket> _activeSockets = {};
   final Map<String, int> _connsByIp = {};
@@ -121,6 +123,7 @@ class RconHttpLogServer implements HttpLogReceiver {
     Duration requestTimeout = defaultRequestTimeout,
     Duration headerTimeout = defaultHeaderTimeout,
     Duration flushTimeout = defaultFlushTimeout,
+    void Function()? onClose,
   }) async {
     final srv = await ServerSocket.bind(bindAddress ?? InternetAddress.anyIPv4, port);
     return RconHttpLogServer._(
@@ -138,6 +141,7 @@ class RconHttpLogServer implements HttpLogReceiver {
       requestTimeout: requestTimeout,
       headerTimeout: headerTimeout,
       flushTimeout: flushTimeout,
+      onClose: onClose,
     );
   }
 
@@ -363,13 +367,17 @@ class RconHttpLogServer implements HttpLogReceiver {
   Future<void> close() async {
     if (_closed) return;
     _closed = true;
-    await _acceptSub.cancel();
-    for (final s in _activeSockets.toList()) {
-      s.destroy();
+    try {
+      await _acceptSub.cancel();
+      for (final s in _activeSockets.toList()) {
+        s.destroy();
+      }
+      _activeSockets.clear();
+      await _server.close();
+      if (!_lines.isClosed) await _lines.close();
+    } finally {
+      onClose?.call();
     }
-    _activeSockets.clear();
-    await _server.close();
-    if (!_lines.isClosed) await _lines.close();
   }
 }
 

@@ -210,8 +210,8 @@ void main() {
       final joinsQueryPort = d.connectPort == 'query' || d.joinArgs.any((a) => a.contains('<QADDRPORT>') || a.contains('<QPORT>'));
       if (!joinsQueryPort && q.startsWith('started') && q.contains('$host:$qport')) bad.add('${d.key} qport: joins the query port: $q');
       final p = j['password']!;
-      // Games without CLI password switches (manual-join Minecraft, OpenRA, or explicit password-mode: none) never inject bogus +password
-      const noCliPassword = {'minecraft', 'minecraft_be', 'openra_ra', 'openra_cnc', 'openra_d2k'};
+      // Games whose default CLI join has no password switch (manual-join Minecraft, OpenRA, GZDoom -join, or password-mode: none) never inject bogus +password
+      const noCliPassword = {'minecraft', 'minecraft_be', 'openra_ra', 'openra_cnc', 'openra_d2k', 'doom', 'doom2'};
       if (noCliPassword.contains(d.key) || d.passwordMode == 'none') {
         if (p.contains('+password') || p.contains(pw)) bad.add('${d.key} password: unexpected CLI password: $p');
       } else {

@@ -5,34 +5,35 @@ import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
 import '../../core/rcon.dart';
+import '../../core/rows.dart';
 import '../../theme/shadows.dart';
 import '../../theme/theme.dart';
 import '../widgets/controls.dart';
-import '../widgets/field.dart';
 import '../window/dialog_window.dart';
 import '../window/native_window.dart';
 import '../window/window_frame.dart' show FloatingPanel, TitleBar;
 import '../window/window_views.dart';
-import 'rcon_chat_tab.dart';
-import 'rcon_console_tab.dart';
+import 'rcon_band_header.dart';
+import 'rcon_workspace.dart';
 
-/// Current split ratio (20%..90%) for the undocked Console + Chat window (persisted per controller store).
-double rconUndockedSplitRatio = 0.65;
-
-/// Active single-window/overlay undocked console entries keyed by controller identity to prevent duplicates.
+/// Active single-window/overlay undocked popouts keyed by server identity (`rcon-undocked:<serverKey>`).
 final Map<String, ({OverlayEntry entry, VoidCallback close})> _openUndockedOverlays =
     <String, ({OverlayEntry entry, VoidCallback close})>{};
 
-String _undockedKey(RconController controller) => 'rcon-undocked:${identityHashCode(controller)}';
+/// Tracks every popout key spawned from a parent [RconController] so closing the parent window cleans up all popouts.
+final Map<RconController, Set<String>> _popoutKeysByParent = <RconController, Set<String>>{};
+
+String _undockedKey(RconController controller) {
+  final row = controller.row;
+  return row != null ? 'rcon-undocked:${row.key}' : 'rcon-undocked:${identityHashCode(controller)}';
+}
 
 String _undockedTitle(RconController controller) {
   final row = controller.row;
-  return row == null ? 'RCON Console & Chat' : 'RCON Console & Chat - ${row.address}';
+  return row == null ? 'RCON' : 'RCON - ${row.address}';
 }
 
-/// Closes any open undocked Console & Chat overlay or native window attached to [controller].
-void closeUndockedConsoleWindow(RconController controller) {
-  final keyId = _undockedKey(controller);
+void _closeKey(String keyId) {
   final open = _openUndockedOverlays.remove(keyId);
   open?.close();
   final kind = WindowViews.instance.optionsOf(keyId);
@@ -45,116 +46,260 @@ void closeUndockedConsoleWindow(RconController controller) {
   }
 }
 
-/// Opens the non-modal resizable "Console & Chat" window (native non-modal desktop window when multi-window is active,
-/// or a non-modal draggable/resizable floating panel in single-window/test mode).
+/// Closes all open undocked RCON popout overlays or native windows spawned from [controller].
+void closeUndockedConsoleWindow(RconController controller) {
+  final keys = _popoutKeysByParent.remove(controller);
+  if (keys != null) {
+    for (final keyId in keys.toList()) {
+      _closeKey(keyId);
+    }
+  }
+  _closeKey(_undockedKey(controller));
+}
+
+/// Opens a non-modal resizable full 7-tab RCON popout window for [controller]'s current server.
+/// Each distinct server gets its own independent popout window and dedicated pinned [RconController]
+/// so multiple servers can be administered simultaneously without interfering with one another.
 Future<void> openUndockedConsoleWindow(
   BuildContext context, {
   required RconController controller,
+  void Function(ListRow row)? onConnectServer,
 }) async {
-  rconUndockedSplitRatio = controller.undockedSplitRatio;
-  final title = _undockedTitle(controller);
+  final boundRow = controller.row;
+  if (boundRow == null) {
+    return;
+  }
   final keyId = _undockedKey(controller);
-  await runInDialogWindow(
-    context,
-    title: title,
-    size: const Size(860, 560),
-    minSize: const Size(520, 360),
-    // Using optionsOf opens a non-modal window so the main server browser stays usable.
-    optionsOf: keyId,
-    run: (hostCtx) {
-      final existing = _openUndockedOverlays[keyId];
-      if (existing != null && existing.entry.mounted) {
-        return Future<void>.value();
-      }
-      _openUndockedOverlays.remove(keyId);
-      final done = Completer<void>();
-      final overlay = Overlay.of(hostCtx);
-      late OverlayEntry entry;
-      var open = true;
-      void close() {
-        if (!open) {
-          return;
-        }
-        open = false;
-        if (identical(_openUndockedOverlays[keyId]?.entry, entry)) {
-          _openUndockedOverlays.remove(keyId);
-        }
-        if (entry.mounted) {
-          entry.remove();
-          entry.dispose();
-        }
-        if (!done.isCompleted) {
-          done.complete();
-        }
-      }
+  final title = _undockedTitle(controller);
 
-      void onDisposed() {
-        if (!open) {
-          return;
+  // Deduplicate before spawning a controller: focus an existing native window or skip an open overlay.
+  if (_openUndockedOverlays.containsKey(keyId)) {
+    return;
+  }
+  final existingKind = WindowViews.instance.optionsOf(keyId);
+  if (existingKind != null) {
+    final existingView = WindowViews.instance.optionsView(existingKind);
+    if (existingView != null) {
+      await NativeWindow.view(existingView).activate();
+    }
+    return;
+  }
+
+  final tracked = _popoutKeysByParent.putIfAbsent(controller, () => <String>{});
+  tracked.add(keyId);
+
+  void untrack() {
+    final set = _popoutKeysByParent[controller];
+    set?.remove(keyId);
+    if (set != null && set.isEmpty) {
+      _popoutKeysByParent.remove(controller);
+    }
+  }
+
+  final handoffLog = controller.logging || controller.startingLog;
+  final popoutController = controller.spawnPopout(boundRow);
+  if (handoffLog) {
+    popoutController.markLogWanted();
+  }
+  final autoConnect = controller.connected && popoutController.password.isNotEmpty;
+  // Suspend docked live log on same-server undock and wait for stopLog() to finish releasing
+  // listeners/fixed ports before the popout connects, without permanently setting user pause.
+  final stopFuture = controller.suspendLogForPopout();
+  var controllerDisposed = false;
+  var adopted = false;
+
+  if (autoConnect) {
+    unawaited(
+      stopFuture.whenComplete(() {
+        if (!controllerDisposed && !popoutController.isDisposed) {
+          unawaited(popoutController.connect());
         }
-        open = false;
-        if (identical(_openUndockedOverlays[keyId]?.entry, entry)) {
-          _openUndockedOverlays.remove(keyId);
+      }),
+    );
+  }
+
+  void disposePopoutController() {
+    if (controllerDisposed) {
+      return;
+    }
+    controllerDisposed = true;
+    untrack();
+    popoutController.dispose();
+    if (!controller.isDisposed && controller.row?.key == boundRow.key) {
+      controller.resumeLogAfterPopout();
+    }
+  }
+
+  try {
+    await runInDialogWindow(
+      context,
+      title: title,
+      size: const Size(860, 560),
+      minSize: const Size(520, 360),
+      // Non-modal window keyed per server so multiple servers can be undocked side by side.
+      optionsOf: keyId,
+      run: (hostCtx) {
+        if (_openUndockedOverlays.containsKey(keyId)) {
+          return Future<void>.value();
         }
-        if (!done.isCompleted) {
-          done.complete();
-        }
-        scheduleMicrotask(() {
-          if (entry.mounted) {
-            entry.remove();
-            entry.dispose();
+        final staggerIdx = _openUndockedOverlays.length % 8;
+        final shift = Offset(staggerIdx * 24.0, staggerIdx * 24.0);
+        final done = Completer<void>();
+        final overlay = Overlay.of(hostCtx);
+        late OverlayEntry entry;
+        var open = true;
+        var inserted = false;
+        var removed = false;
+
+        void removeEntry() {
+          if (!inserted || removed) {
+            return;
           }
-        });
-      }
+          removed = true;
+          try {
+            entry.remove();
+          } on Object {
+            // Host overlay already disposed.
+          }
+          try {
+            entry.dispose();
+          } on Object {
+            // Entry already disposed or detached.
+          }
+        }
 
-      entry = OverlayEntry(
-        builder: (_) => OpenerTheme(
-          from: hostCtx,
-          listExtra: false,
-          child: _UndockedConsoleShell(
-            controller: controller,
-            initialTitle: title,
-            hosted: DialogHost.of(hostCtx),
-            onClose: close,
-            onDisposed: onDisposed,
+        void close() {
+          if (!open) {
+            return;
+          }
+          open = false;
+          if (identical(_openUndockedOverlays[keyId]?.entry, entry)) {
+            _openUndockedOverlays.remove(keyId);
+          }
+          removeEntry();
+          disposePopoutController();
+          if (!done.isCompleted) {
+            done.complete();
+          }
+        }
+
+        void onDisposed() {
+          if (!open) {
+            return;
+          }
+          open = false;
+          if (identical(_openUndockedOverlays[keyId]?.entry, entry)) {
+            _openUndockedOverlays.remove(keyId);
+          }
+          disposePopoutController();
+          if (!done.isCompleted) {
+            done.complete();
+          }
+          scheduleMicrotask(removeEntry);
+        }
+
+        entry = OverlayEntry(
+          builder: (_) => OpenerTheme(
+            from: hostCtx,
+            listExtra: false,
+            child: _UndockedRconShell(
+              controller: popoutController,
+              serverKey: boundRow.key,
+              initialTitle: title,
+              hosted: DialogHost.of(hostCtx),
+              shift: shift,
+              onConnectServer: onConnectServer,
+              onClose: close,
+              onDisposed: onDisposed,
+            ),
           ),
-        ),
-      );
-      _openUndockedOverlays[keyId] = (entry: entry, close: close);
-      overlay.insert(entry);
-      return done.future;
-    },
-  );
+        );
+        _openUndockedOverlays[keyId] = (entry: entry, close: close);
+        overlay.insert(entry);
+        inserted = true;
+        adopted = true;
+        return done.future;
+      },
+    );
+  } finally {
+    if (!adopted) {
+      disposePopoutController();
+    }
+  }
 }
 
-class _UndockedConsoleShell extends StatefulWidget {
-  const _UndockedConsoleShell({
+class _UndockedRconShell extends StatefulWidget {
+  const _UndockedRconShell({
     required this.controller,
+    required this.serverKey,
     required this.initialTitle,
     required this.hosted,
+    required this.shift,
     required this.onClose,
     required this.onDisposed,
+    this.onConnectServer,
   });
 
   final RconController controller;
+  final String serverKey;
   final String initialTitle;
   final bool hosted;
+  final Offset shift;
   final VoidCallback onClose;
   final VoidCallback onDisposed;
+  final void Function(ListRow row)? onConnectServer;
 
   @override
-  State<_UndockedConsoleShell> createState() => _UndockedConsoleShellState();
+  State<_UndockedRconShell> createState() => _UndockedRconShellState();
 }
 
-class _UndockedConsoleShellState extends State<_UndockedConsoleShell> {
-  late double _ratio = widget.controller.undockedSplitRatio.clamp(0.20, 0.90);
+class _UndockedRconShellState extends State<_UndockedRconShell> {
   Size _overlaySize = const Size(860, 540);
-  final TextEditingController _cmd = TextEditingController();
-  final TextEditingController _chat = TextEditingController();
-  late final FocusNode _cmdFocus = FocusNode(debugLabel: 'undocked cmd', onKeyEvent: _cmdKey);
-  final FocusNode _chatFocus = FocusNode(debugLabel: 'undocked chat');
+  final TextEditingController _pw = TextEditingController();
+  final TextEditingController _user = TextEditingController();
+  final TextEditingController _port = TextEditingController();
   late String _lastNativeTitle = widget.initialTitle;
   bool _renameScheduled = false;
+  String _shownKey = '';
+  int _pwSyncSeq = 0;
+
+  RconController get _c => widget.controller;
+
+  @override
+  void initState() {
+    super.initState();
+    _pwSyncSeq = _c.passwordSyncSeq;
+    _syncFields();
+    _c.addListener(_syncFields);
+  }
+
+  void _syncFields() {
+    final k = _c.row?.key ?? '';
+    if (k != _shownKey) {
+      _shownKey = k;
+      _pw.text = _c.password;
+      _user.text = _c.user;
+      _port.text = _c.rconPort;
+    }
+    if (_c.passwordSyncSeq != _pwSyncSeq) {
+      _pwSyncSeq = _c.passwordSyncSeq;
+      _pw.text = _c.password;
+    }
+  }
+
+  void _connect() {
+    if (_c.state != RconState.off) {
+      _c.disconnect();
+      return;
+    }
+    if (_c.row == null) {
+      return;
+    }
+    _c.password = _pw.text;
+    _c.user = _user.text;
+    _c.rconPort = _port.text;
+    unawaited(_c.connect());
+  }
 
   void _syncNativeTitle(BuildContext context, RconController ctl) {
     if (!widget.hosted) {
@@ -177,11 +322,11 @@ class _UndockedConsoleShellState extends State<_UndockedConsoleShell> {
       }
       _lastNativeTitle = latest;
       if (row == null) {
-        unawaited(NativeWindow.of(context).rename('RCON Console & Chat'));
+        unawaited(NativeWindow.of(context).rename('RCON'));
       } else {
         unawaited(
           NativeWindow.of(context).rename(
-            'RCON Console & Chat - {server}',
+            'RCON - {server}',
             fill: <String, String>{'server': row.address},
           ),
         );
@@ -191,51 +336,12 @@ class _UndockedConsoleShellState extends State<_UndockedConsoleShell> {
 
   @override
   void dispose() {
+    _c.removeListener(_syncFields);
     widget.onDisposed();
-    _cmd.dispose();
-    _chat.dispose();
-    _cmdFocus.dispose();
-    _chatFocus.dispose();
+    _pw.dispose();
+    _user.dispose();
+    _port.dispose();
     super.dispose();
-  }
-
-  KeyEventResult _cmdKey(FocusNode n, KeyEvent e) {
-    if (e is! KeyDownEvent && e is! KeyRepeatEvent) {
-      return KeyEventResult.ignored;
-    }
-    if (e.logicalKey == LogicalKeyboardKey.tab && widget.controller.connected && _cmd.text.trim().isNotEmpty) {
-      applyRconCompletion(widget.controller, _cmd);
-      return KeyEventResult.handled;
-    }
-    if (e.logicalKey == LogicalKeyboardKey.arrowUp || e.logicalKey == LogicalKeyboardKey.arrowDown) {
-      if (!widget.controller.hasSessionHistory) {
-        return KeyEventResult.ignored;
-      }
-      final t = e.logicalKey == LogicalKeyboardKey.arrowUp
-          ? widget.controller.historyUp(current: _cmd.text)
-          : widget.controller.historyDown(current: _cmd.text);
-      _cmd.value = TextEditingValue(text: t, selection: TextSelection.collapsed(offset: t.length));
-      return KeyEventResult.handled;
-    }
-    return KeyEventResult.ignored;
-  }
-
-  void _sendCmd() {
-    final text = _cmd.text;
-    if (text.trim().isEmpty || !widget.controller.connected) {
-      return;
-    }
-    _cmd.clear();
-    unawaited(widget.controller.send(text));
-  }
-
-  void _sendChat() {
-    final text = _chat.text;
-    if (text.trim().isEmpty || !widget.controller.connected) {
-      return;
-    }
-    _chat.clear();
-    unawaited(widget.controller.sendChat(text));
   }
 
   @override
@@ -258,196 +364,61 @@ class _UndockedConsoleShellState extends State<_UndockedConsoleShell> {
               draggable: true,
               onClose: widget.onClose,
             ),
-          Container(
-            height: m.px(26),
-            padding: EdgeInsets.symmetric(horizontal: m.px(10)),
-            decoration: BoxDecoration(
-              color: c.sidebar,
-              border: Border(
-                top: BorderSide(color: c.separator),
-                bottom: BorderSide(color: c.separator),
-              ),
-            ),
-            child: Row(
-              children: <Widget>[
-                StatusDot(ctl.connected ? c.pingGood : c.offline),
-                SizedBox(width: m.px(6)),
-                Expanded(
-                  child: Label(
-                    ctl.connected ? (ctl.status.isEmpty ? 'Connected' : ctl.status) : 'Disconnected',
-                    style: t.secondary,
-                    color: c.textSecondary,
-                    ellipsis: true,
-                  ),
+            Container(
+              padding: EdgeInsets.symmetric(horizontal: m.px(8), vertical: m.px(5)),
+              decoration: BoxDecoration(
+                color: c.sidebar,
+                border: Border(
+                  top: BorderSide(color: c.separator),
+                  bottom: BorderSide(color: c.separator),
                 ),
-                SizedBox(width: m.px(8)),
-                SkinButton(
+              ),
+              child: RconBandHeader(
+                controller: ctl,
+                pwController: _pw,
+                userController: _user,
+                portController: _port,
+                omitStatus: false,
+                onCollapse: widget.onClose,
+                onConnect: _connect,
+                onRememberChanged: ctl.setRemember,
+                keyPrefix: 'rcon-undocked',
+                showCollapseToggle: false,
+                showPin: false,
+                showDisconnectedStatus: true,
+                trailing: SkinButton(
                   key: const ValueKey<String>('rcon-undocked:close'),
                   label: 'Close',
-                  heightPx: m.px(18),
+                  heightPx: m.px(22),
                   onTap: widget.onClose,
                 ),
-              ],
+              ),
             ),
-          ),
-          Expanded(
-            child: LayoutBuilder(
-              builder: (context, box) {
-                const handleW = 6.0;
-                final usable = math.max(0.0, box.maxWidth - handleW);
-                final leftMin = usable >= 420.0 ? 220.0 : usable * 0.5;
-                final rightMin = usable >= 420.0 ? 200.0 : usable - leftMin;
-                final leftMax = math.max(leftMin, usable - rightMin);
-                final leftW = (usable * _ratio).clamp(leftMin, leftMax);
-                final rightW = math.max(0.0, usable - leftW);
-                return Row(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: <Widget>[
-                    SizedBox(
-                      width: leftW,
-                      child: Padding(
-                        padding: EdgeInsets.all(m.px(6)),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: <Widget>[
-                            Expanded(
-                              child: Container(
-                                decoration: BoxDecoration(
-                                  color: c.input,
-                                  borderRadius: BorderRadius.circular(m.px(4)),
-                                  border: Border.all(color: c.separator),
-                                ),
-                                clipBehavior: Clip.antiAlias,
-                                child: RconConsoleView(
-                                  controller: ctl,
-                                  showUndock: false,
-                                ),
-                              ),
-                            ),
-                            SizedBox(height: m.px(6)),
-                            SizedBox(
-                              height: m.heightButton,
-                              child: LayoutBuilder(
-                                builder: (ctx, bBox) {
-                                  final showExtras = bBox.maxWidth >= m.px(320);
-                                  return Row(
-                                    children: <Widget>[
-                                      Expanded(
-                                        child: SkinField(
-                                          key: const ValueKey<String>('rcon-undocked:input'),
-                                          controller: _cmd,
-                                          focusNode: _cmdFocus,
-                                          placeholder: ctl.connected ? 'Command' : '',
-                                          enabled: ctl.connected,
-                                          maxLength: 500,
-                                          heightPx: m.heightButton,
-                                          onSubmitted: (_) {
-                                            _sendCmd();
-                                            _cmdFocus.requestFocus();
-                                          },
-                                        ),
-                                      ),
-                                      if (showExtras) ...<Widget>[
-                                        SizedBox(width: m.px(4)),
-                                        SkinButton(
-                                          label: 'Complete',
-                                          minWidth: 56,
-                                          onTap: ctl.connected ? () => applyRconCompletion(ctl, _cmd) : null,
-                                        ),
-                                        SizedBox(width: m.px(4)),
-                                        Builder(
-                                          builder: (bCtx) => SkinButton(
-                                            label: 'History',
-                                            minWidth: 48,
-                                            onTap: ctl.connected ? () => showRconHistoryMenu(bCtx, ctl, _cmd, _cmdFocus) : null,
-                                          ),
-                                        ),
-                                      ],
-                                      SizedBox(width: m.px(4)),
-                                      SkinButton(
-                                        key: const ValueKey<String>('rcon-undocked:send'),
-                                        label: 'Send',
-                                        kind: ButtonKind.primary,
-                                        minWidth: 54,
-                                        onTap: ctl.connected ? _sendCmd : null,
-                                      ),
-                                    ],
-                                  );
-                                },
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                    MouseRegion(
-                      cursor: SystemMouseCursors.resizeColumn,
-                      child: GestureDetector(
-                        key: const ValueKey<String>('rcon-undocked:splitter'),
-                        behavior: HitTestBehavior.opaque,
-                        onHorizontalDragUpdate: (d) {
-                          if (usable <= 0) {
-                            return;
-                          }
-                          setState(() {
-                            final nextLeft = (leftW + d.delta.dx).clamp(leftMin, leftMax);
-                            _ratio = (nextLeft / usable).clamp(0.20, 0.90);
-                            rconUndockedSplitRatio = _ratio;
-                            ctl.setUndockedSplitRatio(_ratio);
-                          });
-                        },
-                        child: Container(
-                          width: handleW,
-                          color: c.sidebar,
-                          alignment: Alignment.center,
-                          child: Container(width: 1, color: c.separator),
-                        ),
-                      ),
-                    ),
-                    SizedBox(
-                      width: rightW,
-                      child: Padding(
-                        padding: EdgeInsets.all(m.px(6)),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: <Widget>[
-                            Padding(
-                              padding: EdgeInsets.only(bottom: m.px(4)),
-                              child: Label('Chat', style: t.bodyBold, color: c.text),
-                            ),
-                            Expanded(
-                              child: Container(
-                                decoration: BoxDecoration(
-                                  color: c.input,
-                                  borderRadius: BorderRadius.circular(m.px(4)),
-                                  border: Border.all(color: c.separator),
-                                ),
-                                clipBehavior: Clip.antiAlias,
-                                child: RconChatView(controller: ctl),
-                              ),
-                            ),
-                            SizedBox(height: m.px(6)),
-                            SizedBox(
-                              height: m.heightButton,
-                              child: RconChatBottomBar(
-                                controller: ctl,
-                                input: _chat,
-                                focusNode: _chatFocus,
-                                onSend: _sendChat,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ],
-                );
-              },
+            Expanded(
+              child: RconWorkspace(
+                controller: ctl,
+                onConnectServer: widget.onConnectServer,
+                keyPrefix: 'rcon-undocked',
+                bandChrome: false,
+              ),
             ),
-          ),
-        ],
+          ],
         );
       },
+    );
+
+    final inner = CallbackShortcuts(
+      bindings: <ShortcutActivator, VoidCallback>{
+        const SingleActivator(LogicalKeyboardKey.keyF, control: true, shift: true): () => ctl.requestConsoleSearch(delta: 0),
+        const SingleActivator(LogicalKeyboardKey.f3): () => ctl.requestConsoleSearch(delta: 1),
+        const SingleActivator(LogicalKeyboardKey.f3, shift: true): () => ctl.requestConsoleSearch(delta: -1),
+      },
+      child: widget.serverKey.isEmpty
+          ? content
+          : KeyedSubtree(
+              key: ValueKey<String>('rcon-undocked-server:${widget.serverKey}'),
+              child: content,
+            ),
     );
 
     if (widget.hosted) {
@@ -461,12 +432,12 @@ class _UndockedConsoleShellState extends State<_UndockedConsoleShell> {
             }
             return KeyEventResult.ignored;
           },
-          child: ColoredBox(key: const ValueKey<String>('rcon-undocked-window'), color: c.list, child: content),
+          child: ColoredBox(key: const ValueKey<String>('rcon-undocked-window'), color: c.list, child: inner),
         ),
       );
     }
 
-    // Non-modal draggable & resizable floating panel in single-window/test mode (no blocking ModalScrim).
+    // Non-modal draggable and resizable floating panel in single-window/test mode.
     return DefaultTextStyle(
       style: t.body.copyWith(color: c.text),
       child: LayoutBuilder(
@@ -478,6 +449,7 @@ class _UndockedConsoleShellState extends State<_UndockedConsoleShell> {
           return FloatingPanel(
             width: w,
             height: h,
+            shift: widget.shift,
             child: ModalKeys(
               onKey: (e) {
                 if (e is KeyDownEvent && e.logicalKey == LogicalKeyboardKey.escape) {
@@ -497,7 +469,7 @@ class _UndockedConsoleShellState extends State<_UndockedConsoleShell> {
                 clipBehavior: Clip.antiAlias,
                 child: Stack(
                   children: <Widget>[
-                    Positioned.fill(child: content),
+                    Positioned.fill(child: inner),
                     Positioned(
                       right: 0,
                       bottom: 0,

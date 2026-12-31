@@ -126,7 +126,39 @@ final RegExp _versionProtoRx = RegExp(r'(?:^|\()P(\d+)\)?$');
 final RegExp _verSuffixRx = RegExp(r'\s*\(P\d+\)\s*$');
 final RegExp _dotted4VerRx = RegExp(r'^(\d+)\.(\d+)\.(\d+)\.(\d+)$');
 
-String _bareVersion(String version) => version.trim().replaceFirst(_verSuffixRx, '').trim();
+String _bareVersion(String version) {
+  final v = version.trim();
+  if (v.isEmpty || v.codeUnitAt(v.length - 1) != 0x29) return v;
+  return v.replaceFirst(_verSuffixRx, '').trim();
+}
+
+String _lowerTrimFast(String s) {
+  final len = s.length;
+  if (len == 0) return s;
+  final first = s.codeUnitAt(0);
+  final last = s.codeUnitAt(len - 1);
+  if (first <= 0x20 || first >= 0x80 || last <= 0x20 || last >= 0x80) {
+    return s.trim().toLowerCase();
+  }
+  for (var i = 0; i < len; i++) {
+    final c = s.codeUnitAt(i);
+    if ((c >= 0x41 && c <= 0x5A) || c >= 0x80) {
+      return s.toLowerCase();
+    }
+  }
+  return s;
+}
+
+String _plainNameFast(String s) {
+  final len = s.length;
+  for (var i = 0; i < len; i++) {
+    final c = s.codeUnitAt(i);
+    if (c == 0x5E || c < 0x20 || c == 0x7F) {
+      return Q3Text.plain(s);
+    }
+  }
+  return s;
+}
 
 bool _isSourceCs(String game, int appId) => _sourceCsApps.contains(appId) || _sourceCsGames.contains(game);
 bool _isCsgo(String game, int appId) => appId == _csgoApp || game == 'Counter-Strike: Global Offensive';
@@ -216,10 +248,11 @@ bool _isGoldSrcEngine(String game, int proto, int appId, {String family = '', bo
 
 bool _isHlMod(bool goldSrc, String folder, int appId, String game) {
   if (!goldSrc) return false;
-  final dir = folder.trim().toLowerCase();
-  if (_goldSrc32Folders.contains(dir) || _goldSrc32Apps.contains(appId)) return false;
+  if (_goldSrc32Apps.contains(appId)) return false;
+  final dir = _lowerTrimFast(folder);
+  if (_goldSrc32Folders.contains(dir)) return false;
   if (dir.isEmpty && appId == 0) {
-    final g = game.trim().toLowerCase();
+    final g = _lowerTrimFast(game);
     if (g.contains('counter-strike') ||
         g.contains('condition zero') ||
         g.contains('day of defeat') ||
@@ -231,25 +264,30 @@ bool _isHlMod(bool goldSrc, String folder, int appId, String game) {
 }
 
 bool _isSoftMax(String gameKey, String game) =>
-    gameKey.trim().toLowerCase() == 'ss14' || game.trim() == 'Space Station 14';
+    game == 'Space Station 14' ||
+    (gameKey.isNotEmpty && _lowerTrimFast(gameKey) == 'ss14') ||
+    game.trim() == 'Space Station 14';
 
 bool _isKf2(String gameKey, String game, int appId) =>
     appId == _kf2App ||
-    gameKey.trim().toLowerCase() == 'killingfloor2' ||
+    game == 'Killing Floor 2' ||
+    (gameKey.isNotEmpty && _lowerTrimFast(gameKey) == 'killingfloor2') ||
     game.trim() == 'Killing Floor 2';
 
 bool _isRtcw(String gameKey, String game) =>
-    gameKey.trim().toLowerCase() == 'rtcw' ||
+    game == 'Return to Castle Wolfenstein' ||
+    (gameKey.isNotEmpty && _lowerTrimFast(gameKey) == 'rtcw') ||
     game.trim() == 'Return to Castle Wolfenstein';
 
 /// The item of an answer or a list record (F10).
 FakeItem fakeItemOf(ServerRecord f, {String family = '', bool? isGoldSrc, bool playersExcludeBots = false}) {
   final goldSrc = _isGoldSrcEngine(f.game, f.proto, f.appId, family: family, isGoldSrc: isGoldSrc);
+  final plainName = _plainNameFast(f.name);
   return FakeItem(
-    f.host, f.port, Q3Text.plain(f.name), f.players, f.max, f.bots,
+    f.host, f.port, plainName, f.players, f.max, f.bots,
     goldSrc,
-    f.game.startsWith('Half-Life') && f.proto == 0 && f.version.trim() == 'P0',
-    answered: f.pingMs > 0, tv: f.tv, map: f.map.trim().toLowerCase(),
+    f.proto == 0 && f.game.startsWith('Half-Life') && f.version.trim() == 'P0',
+    answered: f.pingMs > 0, tv: f.tv, map: _lowerTrimFast(f.map),
     infoOnly: _recordInfoOnly(f), rosterHash: f.rosterHash, pingMs: f.pingMs,
     protocol: _itemProtocol(f.proto, f.version, f.raw),
     sourceCs: _isSourceCs(f.game, f.appId),
@@ -942,10 +980,11 @@ List<String?> judgeFakes(
     }
   }
   // Layer 1 and Layer 2: same-IP occupied clone-flood on multi-port flood IPs (ipCount >= 6, group >= 3),
-  // plus hiding any spoofed infoOnly twin on that IP when a truthful server shares (host, map, max).
+  // plus hiding any spoofed infoOnly twin on that IP when a proven Layer-1 truthful clone group shares (host, map, max).
   if (farm && anyCloneCandidate) {
     final cloneGroups = <String, List<int>>{};
     final truthfulMapMax = <String>{};
+    final provenCloneMapMax = <String>{};
     final infoOnlyCandidates = <int>[];
     for (var i = 0; i < nItems; i++) {
       if (res[i] != null) continue;
@@ -982,6 +1021,7 @@ List<String?> judgeFakes(
           res[i] = reason;
         }
       } else {
+        if (!allInfoOnly) provenCloneMapMax.add('$h\u0000$mp\u0000${first.max}');
         final keep = _pickCanonical(idxs, items);
         final reason = 'clone flood: ${idxs.length} identical servers on one address';
         for (final i in idxs) {
@@ -1029,12 +1069,12 @@ List<String?> judgeFakes(
       }
       applyCloneGroup(other);
     }
-    if (truthfulMapMax.isNotEmpty) {
+    if (provenCloneMapMax.isNotEmpty) {
       for (final i in infoOnlyCandidates) {
         if (res[i] != null) continue;
         final it = items[i];
         final mp = _normMap(it.map);
-        if (truthfulMapMax.contains('${hosts[i]}\u0000$mp\u0000${it.max}')) {
+        if (provenCloneMapMax.contains('${hosts[i]}\u0000$mp\u0000${it.max}')) {
           res[i] = 'clone flood: duplicate info-only port on one address';
         }
       }

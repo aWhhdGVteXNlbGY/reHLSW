@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'package:flutter/widgets.dart';
 import 'package:rehlsw_core/rehlsw_core.dart';
 
+import '../../core/lang.dart' show tr;
 import '../../core/settings_controller.dart';
 import '../../theme/theme.dart';
 import '../widgets/controls.dart';
@@ -66,7 +67,8 @@ class _SettingsGamesTabState extends State<SettingsGamesTab> {
           alignment: Alignment.centerLeft,
           color: s == Pointer.hover ? c.hover : null,
           child: Label(
-            sorted ? '$label ${ctl.supportedSortAsc ? '^' : 'v'}' : label,
+            sorted ? '${tr(label)} ${ctl.supportedSortAsc ? '^' : 'v'}' : tr(label),
+            raw: true,
             style: sorted ? t.bodyBold : t.body,
             color: sorted ? c.text : c.textSecondary,
             ellipsis: true,
@@ -84,11 +86,30 @@ class _SettingsGamesTabState extends State<SettingsGamesTab> {
       return ctl.catalog.byKey(key);
     }
 
+    final textScaler = MediaQuery.textScalerOf(context);
+    double measureHeader(String text) {
+      final style = PixelFont.resolve(t.bodyBold);
+      final tp = TextPainter(
+        text: TextSpan(text: text, style: style),
+        textDirection: TextDirection.ltr,
+        textScaler: textScaler,
+        maxLines: 1,
+      )..layout();
+      final w = tp.width.ceilToDouble();
+      tp.dispose();
+      return w;
+    }
+
     final listWell = LayoutBuilder(
       builder: (context, box) {
         final narrow = box.maxWidth < m.px(420);
-        final typeW = math.min(m.px(126), box.maxWidth * (narrow ? 0.29 : 0.32));
-        final instW = math.min(m.px(86), box.maxWidth * (narrow ? 0.10 : 0.18));
+        final padW = m.px(16) + 2;
+        final instLabelW = measureHeader('${tr('Installed')} ^') + padW;
+        final typeLabelW = measureHeader('${tr('Master server type')} ^') + padW;
+        final maxSide = math.max(0.0, box.maxWidth - m.px(120));
+        final instW = math.min(math.max(m.px(86), instLabelW), math.max(m.px(64), maxSide * 0.34));
+        final availType = math.max(0.0, maxSide - instW);
+        final typeW = math.min(math.max(m.px(126), typeLabelW), math.min(availType, box.maxWidth * (narrow ? 0.36 : 0.38)));
         return ListWell(
           decoration: BoxDecoration(
             color: c.list,

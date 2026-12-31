@@ -74,4 +74,33 @@ void main() {
     expect(told, <bool>[true, false, true]);
     expect(utf8.decode(fs.files['/user/settings.json']!), contains('compact'));
   });
+
+  test('post-load corruption is preserved as .bad before writing, and post-load lock aborts save', () {
+    final fs = MemFs()..files['/user/settings.json'] = utf8.encode('{"Ini": {"ui.density": "compact"}}');
+    final s = SettingsStore(fs: fs, dir: '/user', errorLine: (_) {})..load();
+    expect(s.current.get('ui.density'), 'compact');
+
+    // Another writer truncates settings.json after startup.
+    fs.files['/user/settings.json'] = utf8.encode('{"Ini":');
+    s.current.set('ui.density', 'large');
+    s.saveNow();
+    expect(s.lastWriteOk, isTrue);
+    expect(utf8.decode(fs.files['/user/settings.json.bad']!), '{"Ini":');
+    expect(utf8.decode(fs.files['/user/settings.json']!), contains('large'));
+
+    // Another process locks settings.json after startup -> save aborts and leaves file intact.
+    final lockedFs = _PostLoadLockFs()..files['/user/settings.json'] = utf8.encode('{"Ini": {"ui.density": "large"}}');
+    final s2 = SettingsStore(fs: lockedFs, dir: '/user', errorLine: (_) {})..load();
+    lockedFs.lockReads = true;
+    s2.current.set('ui.density', 'compact');
+    s2.saveNow();
+    expect(s2.lastWriteOk, isFalse);
+    expect(utf8.decode(lockedFs.files['/user/settings.json']!), contains('large'));
+  });
+}
+
+class _PostLoadLockFs extends MemFs {
+  bool lockReads = false;
+  @override
+  Uint8List? read(String path, {int max = 1 << 30}) => lockReads ? null : super.read(path, max: max);
 }

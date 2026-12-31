@@ -41,7 +41,10 @@ class CoreNet implements ServerNet {
         bans!.loadRemoteText(cached);
         _lastRemoteBanText = cached;
         _remoteBanLoaded = true;
+        _remoteBanPersisted = true;
         if (meta != null && meta.url.isNotEmpty && meta.etag.isNotEmpty) {
+          _persistedRemoteBanUrl = meta.url;
+          _persistedRemoteBanEtag = meta.etag;
           staticFeed.seedBanListCache(meta.url, etag: meta.etag, text: cached);
         }
       }
@@ -63,6 +66,9 @@ class CoreNet implements ServerNet {
   final bool Function()? remoteBanlistEnabled;
   final SteamFarmStore? farmStore;
   int _lastRemoteBanRefreshMs = -1;
+  bool _remoteBanPersisted = false;
+  String _persistedRemoteBanUrl = '';
+  String _persistedRemoteBanEtag = '';
   DateTime? _lastRemoteBanCheckedUtc;
   bool _refreshingRemoteBans = false;
   bool _remoteBanLoaded = false;
@@ -89,7 +95,14 @@ class CoreNet implements ServerNet {
     ..loadFarms = farmStore?.load
     ..saveFarms = farmStore?.save;
   late final StaticFeed staticFeed = StaticFeed(env, wallNow: _wallNow);
-  late final InternetLists internet = InternetLists(env, cache: cache, blacklists: blacklists, bans: bans);
+  late final InternetLists internet = InternetLists(
+    env,
+    cache: cache,
+    blacklists: blacklists,
+    bans: bans,
+    feedUrl: '',
+    wallNow: _wallNow,
+  );
 
   /// Optional shared A2S challenge cache (wired by ChallengeReusingServerNet for bulk and viewport requeries).
   A2sChallengeCache? challengeCache;
@@ -98,7 +111,7 @@ class CoreNet implements ServerNet {
   void attachChallengeCache(A2sChallengeCache cache) {
     challengeCache = cache;
   }
-  late final ClientObserver? _observer = bans == null ? null : ClientObserver(env, bans!);
+  late final ClientObserver? _observer = bans == null ? null : ClientObserver(env, bans!, wallNow: _wallNow);
   @override
   final Queries queries;
   @override
@@ -141,6 +154,7 @@ class CoreNet implements ServerNet {
             feedUrl: feed,
             feed: staticFeed,
             feedGames: feed == _feedIndexUrl ? _feedGames : const <String>{},
+            wallNow: _wallNow,
           );
     void recordCarrier(ServerRecord f) {
       if (doomCarriers.contains(f.gameKey)) {
@@ -242,8 +256,9 @@ class CoreNet implements ServerNet {
         b.loadRemoteText(cached);
         _lastRemoteBanText = cached;
         _remoteBanLoaded = true;
-        if (_lastRemoteBanUrl.isNotEmpty && _lastRemoteBanEtag.isNotEmpty) {
-          staticFeed.seedBanListCache(_lastRemoteBanUrl, etag: _lastRemoteBanEtag, text: cached);
+        _remoteBanPersisted = true;
+        if (_persistedRemoteBanUrl.isNotEmpty && _persistedRemoteBanEtag.isNotEmpty) {
+          staticFeed.seedBanListCache(_persistedRemoteBanUrl, etag: _persistedRemoteBanEtag, text: cached);
         }
       }
     }
@@ -299,12 +314,19 @@ class CoreNet implements ServerNet {
         _emptyRemoteStreak = 0;
         _lastRemoteBanCheckedUtc = checkedUtc;
         _lastRemoteBanEtag = etag;
-        remoteBanStore?.saveMeta(RemoteBanMeta(url: feed, etag: etag, checkedAtUtc: checkedUtc));
+        final store = remoteBanStore;
+        if (store != null && (_remoteBanPersisted || store.save(text))) {
+          _remoteBanPersisted = true;
+          _persistedRemoteBanUrl = feed;
+          _persistedRemoteBanEtag = etag;
+          store.saveMeta(RemoteBanMeta(url: feed, etag: etag, checkedAtUtc: checkedUtc));
+        }
         return false;
       }
+      final parsed = b.parseRemoteText(text);
       final before = b.remoteCount;
       if (before > 0) {
-        final incoming = BanList(null, now: b.now).loadRemoteText(text);
+        final incoming = parsed?.count ?? 0;
         if (incoming == 0) {
           _emptyRemoteStreak++;
           if (_emptyRemoteStreak < 2) {
@@ -315,11 +337,18 @@ class CoreNet implements ServerNet {
       _emptyRemoteStreak = 0;
       _lastRemoteBanCheckedUtc = checkedUtc;
       _lastRemoteBanEtag = etag;
-      remoteBanStore?.saveMeta(RemoteBanMeta(url: feed, etag: etag, checkedAtUtc: checkedUtc));
-      final after = b.loadRemoteText(text);
+      final after = b.applyParsedRemote(parsed);
       _lastRemoteBanText = text;
       _remoteBanLoaded = true;
-      remoteBanStore?.save(text);
+      final store = remoteBanStore;
+      if (store != null && store.save(text)) {
+        _remoteBanPersisted = true;
+        _persistedRemoteBanUrl = feed;
+        _persistedRemoteBanEtag = etag;
+        store.saveMeta(RemoteBanMeta(url: feed, etag: etag, checkedAtUtc: checkedUtc));
+      } else {
+        _remoteBanPersisted = false;
+      }
       return after != before || after > 0;
     } on Object {
       return false;
@@ -639,7 +668,19 @@ class CoreNet implements ServerNet {
     String serverKey, {
     bool forceRefresh = false,
     void Function(int status)? onStatus,
-  }) => wardogsServerDetail(env, serverKey, gameName: d.name, forceRefresh: forceRefresh, onStatus: onStatus);
+    void Function(int seconds)? onRetryAfter,
+  }) => wardogsServerDetail(
+    env,
+    serverKey,
+    gameName: d.name,
+    forceRefresh: forceRefresh,
+    onStatus: onStatus,
+    onRetryAfter: onRetryAfter,
+    wallNow: _wallNow,
+  );
+
+  @override
+  void evictWardogsDetail(String serverKey) => evictWardogsDetailCache(env, serverKey);
 
   @override
   bool hasSource(GameDef d) => hasScanSource(env.catalog, d);
@@ -650,6 +691,8 @@ class CoreNet implements ServerNet {
     void Function(String)? status,
     void Function(ServerRecord row)? found,
     bool Function()? cancelled,
+    bool includePingSweep = true,
+    bool forcePingSweep = false,
   }) async {
     final s = _search;
     if (s == null) {
@@ -667,6 +710,8 @@ class CoreNet implements ServerNet {
       games,
       status: status,
       cancelled: cancelled,
+      includePingSweep: includePingSweep,
+      forcePingSweep: forcePingSweep,
       found: (row) {
         _learn(row);
         found?.call(row);
@@ -690,4 +735,7 @@ class CoreNet implements ServerNet {
 
   @override
   bool get lanNetworkDown => _lan != null && _lan.networks().isEmpty;
+
+  @override
+  int get lanNetworkEpoch => _search?.networkEpoch ?? 0;
 }

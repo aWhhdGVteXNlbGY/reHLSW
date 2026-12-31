@@ -55,6 +55,10 @@ Future<bool> showRename(BuildContext context, Library lib, LibraryEntry e) async
 /// GD2 How to start GAME?: Directly or Launcher, "Remember my choice". Null on Cancel.
 Future<(String, bool)?> showLauncherChoice(BuildContext context, String game) {
   var remember = false;
+  final isArmaOrDayz = game == 'Arma 3' || game == 'DayZ';
+  final launcherLine = isArmaOrDayz
+      ? 'Launcher: opens the $game Launcher for this server. The server address is also copied to the clipboard.'
+      : 'Launcher: only the launcher opens. The server address is copied to the clipboard for you.';
   return showWindowDialog<(String, bool)>(
     context,
     name: 'launcher',
@@ -68,7 +72,7 @@ Future<(String, bool)?> showLauncherChoice(BuildContext context, String game) {
           children: <Widget>[
             p.text(20, 47, 'Directly: $game starts and joins this server.', kind: DText.sec, w: 380),
             // one sentence, translated whole, then wrapped (13 S65)
-            p.lines(20, 64, 'Launcher: only the launcher opens. The server address is copied to the clipboard for you.', w: 380),
+            p.lines(20, 64, launcherLine, w: 380),
             p.check(20, 105, 'Remember my choice', remember, key: const ValueKey<String>('launcher:remember'), onChanged: (v) => set(() => remember = v)),
             p.button(144, 224, 146, 'Directly', primary: true, onTap: () => close(('Directly', remember))),
             p.button(232, 312, 146, 'Launcher', onTap: () => close(('Launcher', remember))),

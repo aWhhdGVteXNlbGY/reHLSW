@@ -65,7 +65,7 @@ class GameIcons {
   /// Trailing version, edition, or duplicate suffix stripped when matching renamed mod folders
   /// (e.g. `svencoop40b`, `dod_beta13b`, `dod_beta13b_2`, `si_097bsp2`, `action_dc`).
   static final RegExp _modVersionTailRx = RegExp(
-    r'(?:[._-]?(?:(?:beta|alpha|rc|v)?\d+(?:[._]\d+)*(?:[a-z]+\d*)*)|[._-](?:dc|gold|sp\d+|openbeta|beta|alpha|rc))$',
+    r'(?:[._-]?(?:(?:beta|alpha|rc|v)?\d+(?:[._]\d+)*(?:[a-z][a-z0-9]*)?)|[._-](?:dc|gold|sp\d+|openbeta|beta|alpha|rc))$',
   );
 
   /// Pictures of a family for a game without its own (Odamex: Doom, user games of a Quake engine).

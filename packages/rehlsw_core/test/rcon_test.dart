@@ -443,7 +443,11 @@ void main() {
     log.matches.onFinished = (m) => saved = m;
     await clock.run(() => log.start(serverIp: '192.0.2.9'));
     final cmds = [for (final g in s.got) latin1.decode(g.sublist(4))];
-    expect(cmds.where((x) => x.startsWith('rcon')).toList(), ['rcon 1 "pw" logaddress_add 192.168.1.10 40000\n', 'rcon 1 "pw" log on\n']);
+    expect(cmds.where((x) => x.startsWith('rcon')).toList(), [
+      'rcon 1 "pw" logaddress_add 192.168.1.10 40000\n',
+      'rcon 1 "pw" log on\n',
+      'rcon 1 "pw" mp_logmessages\n',
+    ]);
     sock.q
       ..add((Uint8List.fromList([...ff, ...b('log L 11/24/2026 - 20:00:01: Started map "de_dust2" (CRC "1")\n'), 0]), const Endpoint('192.0.2.9', 27015)))
       ..add((Uint8List.fromList([...ff, ...b('RL 11/24/2026 - 20:00:02: "a<1><STEAM_0:0:1><CT>" killed "b<2><STEAM_0:0:2><TERRORIST>" with "ak47"\n')]), const Endpoint('192.0.2.9', 27015)))
@@ -453,6 +457,7 @@ void main() {
     }
     expect(lines.length, 2);
     expect(log.dropped, 1);
+    expect(log.lastDroppedHost, '203.0.113.66');
     await clock.run(log.stop);
     expect(saved?.players.map((p) => '${p.name} ${p.kills}/${p.deaths}').toList(), ['a 1/0', 'b 0/1']);
     expect(sock.closed, isTrue);
@@ -526,6 +531,90 @@ void main() {
         ..map = 'x'
         ..start = '2026-11-24 20:00:00', 61, true), 'x   20:00   1:01   Rounds 0   (partial log)');
       expect(MatchesFormat.state('Q3', true, true), contains('no live stats'));
+
+      // MatchStore enforces 512 KB cap before writing and prunes orphan match-*.csv files.
+      final huge = GameMatch()..map = 'huge';
+      for (var i = 0; i < 6000; i++) {
+        huge.players.add(MatchPlayer()
+          ..name = 'Player_${i}_${'x' * 50}'
+          ..id = 'STEAM_0:1:$i'
+          ..team = 'CT'
+          ..kills = i);
+      }
+      expect(st.save(huge), '');
+      fs.put('C:/d/matches/match-20200101-000000-orphan.csv', utf8.encode('old'));
+      t = t.add(const Duration(seconds: 1));
+      expect(st.save(GameMatch()..map = 'de_nuke'), isNotEmpty);
+      expect(fs.exists('C:/d/matches/match-20200101-000000-orphan.csv'), isFalse);
+    });
+  });
+
+  group('GoldSrc mp_logmessages probe-then-set', () {
+    test('probes mp_logmessages on HL, sets 1 only when "0", never probes HL2, never resets on stop', () async {
+      final clock = FakeClock();
+      final net = FakeNetwork(clock);
+      // HL server with mp_logmessages = 0
+      final sOff = net.udpServer('192.0.2.10', 27015)
+        ..on([...ff, ...b('challenge rcon\n')], [
+          [...ff, ...b('challenge rcon 1\n')],
+        ])
+        ..on([...ff, ...b('rcon 1 "pw" mp_logmessages\n')], [
+          [...ff, ...b('l"mp_logmessages" is "0"\n'), 0],
+        ])
+        ..onPrefix([...ff, ...b('rcon ')], [
+          [...ff, ...b('lok\n'), 0],
+        ]);
+      final notes = <String>[];
+      final logOff = RconLiveLog(RconClient(net, clock, '192.0.2.10', 27015, 'pw', setOf('HL')), _LogSock())..onNote = notes.add;
+      await clock.run(() => logOff.start(serverIp: '192.0.2.10'));
+      final cmdsOff = [for (final g in sOff.got) latin1.decode(g.sublist(4))].where((x) => x.startsWith('rcon')).toList();
+      expect(cmdsOff, contains('rcon 1 "pw" mp_logmessages\n'));
+      expect(cmdsOff, contains('rcon 1 "pw" mp_logmessages 1\n'));
+      expect(notes, ['Chat logging was off on this server. Set mp_logmessages 1.']);
+      await clock.run(logOff.stop);
+      final afterStop = [for (final g in sOff.got) latin1.decode(g.sublist(4))];
+      expect(afterStop.any((c) => c.contains('mp_logmessages 0')), isFalse);
+
+      // HL server with mp_logmessages = 1: probe does NOT send mp_logmessages 1 or emit note
+      final sOn = net.udpServer('192.0.2.11', 27015)
+        ..on([...ff, ...b('challenge rcon\n')], [
+          [...ff, ...b('challenge rcon 2\n')],
+        ])
+        ..on([...ff, ...b('rcon 2 "pw" mp_logmessages\n')], [
+          [...ff, ...b('l"mp_logmessages" is "1"\n'), 0],
+        ])
+        ..onPrefix([...ff, ...b('rcon ')], [
+          [...ff, ...b('lok\n'), 0],
+        ]);
+      final notesOn = <String>[];
+      final logOn = RconLiveLog(RconClient(net, clock, '192.0.2.11', 27015, 'pw', setOf('HL')), _LogSock())..onNote = notesOn.add;
+      await clock.run(() => logOn.start(serverIp: '192.0.2.11'));
+      final cmdsOn = [for (final g in sOn.got) latin1.decode(g.sublist(4))].where((x) => x.startsWith('rcon')).toList();
+      expect(cmdsOn, contains('rcon 2 "pw" mp_logmessages\n'));
+      expect(cmdsOn.any((c) => c.contains('mp_logmessages 1')), isFalse);
+      expect(notesOn, isEmpty);
+      await clock.run(logOn.stop);
+
+      // HL2 server: never probes mp_logmessages
+      final hl2Cmds = <String>[];
+      net.tcpServer(
+        '192.0.2.12',
+        27015,
+        FakeTcpServer(
+          answer: (pk) {
+            final bd = ByteData.sublistView(pk);
+            final id = bd.getInt32(4, Endian.little);
+            final type = bd.getInt32(8, Endian.little);
+            if (type == 3) return RconClient.sourcePacket(id, 2, '');
+            hl2Cmds.add(utf8.decode(pk.sublist(12, pk.length - 2), allowMalformed: true));
+            return RconClient.sourcePacket(id, 0, '');
+          },
+        ),
+      );
+      final logHl2 = RconLiveLog(RconClient(net, clock, '192.0.2.12', 27015, 'pw', setOf('HL2')), _LogSock());
+      await clock.run(() => logHl2.start(serverIp: '192.0.2.12'));
+      expect(hl2Cmds.any((c) => c.contains('mp_logmessages')), isFalse);
+      await clock.run(logHl2.stop);
     });
   });
 
@@ -600,6 +689,258 @@ os/type  : Windows/dedicated
       final ver = await clock.run(() => cl.version());
       expect(ver, '1.42.0.2/14202 10305 secure');
       cl.close();
+    });
+  });
+
+  group('live log loopback, Docker/VM NAT, primary LAN, and status IP', () {
+    test('rconLogSenderAllowed: strict remote, local-host loopback/LAN IPs + exact /32 RFC1918 serverReportedIp only', () {
+      // Native loopback without localIps: only loopback senders allowed.
+      for (final target in const ['127.0.0.1', '127.0.0.2', '::1']) {
+        for (final ok in const ['127.0.0.1', '127.0.0.2', '::1']) {
+          expect(rconLogSenderAllowed(ok, target), isTrue, reason: '$ok -> $target');
+        }
+        for (final bad in const ['10.0.0.5', '172.18.0.4', '192.168.1.196', '169.254.10.20', '203.0.113.66']) {
+          expect(rconLogSenderAllowed(bad, target), isFalse, reason: '$bad -> $target (no fallback)');
+        }
+      }
+
+      // Loopback with Docker/VM localIps + exact /32 RFC1918 serverReportedIp only (no /24!).
+      const hostIps = ['192.168.1.196', '172.26.16.1'];
+      for (final ok in const [
+        '127.0.0.1',
+        '::1',
+        '192.168.1.196',
+        '::ffff:192.168.1.196',
+        '172.26.16.1',
+        '172.18.0.4',
+      ]) {
+        expect(
+          rconLogSenderAllowed(ok, '127.0.0.1', localAddress: '192.168.1.196', localIps: hostIps, serverReportedIp: '172.18.0.4'),
+          isTrue,
+          reason: '$ok -> 127.0.0.1 (LAN fallback)',
+        );
+      }
+      for (final bad in const [
+        '172.18.0.1',
+        '192.168.1.50',
+        '10.0.0.5',
+        '172.19.0.4',
+        '172.26.16.99',
+        '169.254.10.20',
+        '203.0.113.66',
+        '8.8.8.8',
+        '0.0.0.0',
+        '2001:db8::1',
+      ]) {
+        expect(
+          rconLogSenderAllowed(bad, '127.0.0.1', localAddress: '192.168.1.196', localIps: hostIps, serverReportedIp: '172.18.0.4'),
+          isFalse,
+          reason: '$bad -> 127.0.0.1 (LAN fallback must reject)',
+        );
+      }
+
+      // Host's own LAN IP target (in localIps): allows localIps + exact /32 RFC1918 serverReportedIp, rejects loopback and /24 neighbors.
+      for (final ok in const ['192.168.1.196', '::ffff:192.168.1.196', '172.26.16.1', '172.18.0.4']) {
+        expect(
+          rconLogSenderAllowed(ok, '192.168.1.196', localIps: hostIps, serverReportedIp: '172.18.0.4'),
+          isTrue,
+          reason: '$ok -> own host LAN IP',
+        );
+      }
+      for (final bad in const ['127.0.0.1', '::1', '172.18.0.1', '192.168.1.50', '203.0.113.66']) {
+        expect(
+          rconLogSenderAllowed(bad, '192.168.1.196', localIps: hostIps, serverReportedIp: '172.18.0.4'),
+          isFalse,
+          reason: '$bad -> own host LAN IP must reject',
+        );
+      }
+      // Non-RFC1918 serverReportedIp (public or link-local) is never trusted even on local host targets.
+      expect(rconLogSenderAllowed('203.0.113.5', '127.0.0.1', localIps: hostIps, serverReportedIp: '203.0.113.5'), isFalse);
+      expect(rconLogSenderAllowed('169.254.10.20', '127.0.0.1', localIps: hostIps, serverReportedIp: '169.254.10.20'), isFalse);
+
+      // Remote and non-local-host LAN targets accept exact serverIp only (with IPv4-mapped IPv6 normalization).
+      expect(rconLogSenderAllowed('192.0.2.9', '192.0.2.9'), isTrue);
+      expect(rconLogSenderAllowed('::ffff:192.0.2.9', '192.0.2.9'), isTrue);
+      for (final bad in const ['127.0.0.1', '192.168.1.196', '172.18.0.4', '203.0.113.66']) {
+        expect(
+          rconLogSenderAllowed(bad, '192.0.2.9', localAddress: '192.168.1.196', localIps: hostIps, serverReportedIp: '172.18.0.4'),
+          isFalse,
+          reason: '$bad -> 192.0.2.9',
+        );
+        expect(rconLogSenderAllowed(bad, '192.168.1.50', localAddress: '192.168.1.196', localIps: hostIps), isFalse);
+      }
+      expect(rconLogSenderAllowed('192.168.1.50', '192.168.1.50'), isTrue);
+    });
+
+    test('RconLiveLog on 127.0.0.1 accepts host LAN/WSL/bridge packets and drops unrelated RFC1918 and public spoofed packets', () async {
+      final clock = FakeClock();
+      final net = FakeNetwork(clock);
+      net.udpServer('127.0.0.1', 27104)
+        ..on([...ff, ...b('challenge rcon\n')], [
+          [...ff, ...b('challenge rcon 42\n')],
+        ])
+        ..onPrefix([...ff, ...b('rcon ')], [
+          [...ff, ...b('lok\n'), 0],
+        ]);
+      final cl = RconClient(net, clock, '127.0.0.1', 27104, 'pw', setOf('HL'));
+      final sock = _LogSock();
+      final log = RconLiveLog(
+        cl,
+        sock,
+        localIps: const ['192.168.1.196', '172.26.16.1'],
+        serverReportedIp: '172.18.0.4',
+      );
+      final lines = <String>[];
+      log.onLine = lines.add;
+      await clock.run(() => log.start(serverIp: '127.0.0.1'));
+      sock.q
+        ..add((Uint8List.fromList([...ff, ...b('log L 12/29/2026 - 20:00:01: Server say "from-lan"\n'), 0]), const Endpoint('192.168.1.196', 50001)))
+        ..add((Uint8List.fromList([...ff, ...b('log L 12/29/2026 - 20:00:02: Server say "from-wsl"\n'), 0]), const Endpoint('172.26.16.1', 50002)))
+        ..add((Uint8List.fromList([...ff, ...b('log L 12/29/2026 - 20:00:03: Server say "from-loopback"\n'), 0]), const Endpoint('127.0.0.1', 50003)))
+        ..add((Uint8List.fromList([...ff, ...b('log L 12/29/2026 - 20:00:04: Server say "from-bridge"\n'), 0]), const Endpoint('172.18.0.4', 50004)))
+        ..add((Uint8List.fromList([...ff, ...b('log L 12/29/2026 - 20:00:05: Server say "other-lan-host"\n'), 0]), const Endpoint('192.168.1.99', 50005)))
+        ..add((Uint8List.fromList([...ff, ...b('log L 12/29/2026 - 20:00:06: Server say "spoofed"\n'), 0]), const Endpoint('203.0.113.66', 50006)));
+      for (var i = 0; i < 16; i++) {
+        await Future<void>.delayed(Duration.zero);
+      }
+      expect(lines.length, 4);
+      expect(lines[0], contains('from-lan'));
+      expect(lines[1], contains('from-wsl'));
+      expect(lines[2], contains('from-loopback'));
+      expect(lines[3], contains('from-bridge'));
+      expect(log.dropped, 2);
+      await clock.run(log.stop);
+    });
+
+    test('selectOwnAddressFor switches 127.0.0.1 to primary LAN for Docker/VM serverReportedIp and skips VirtualBox Host-Only', () {
+      const nets = [
+        ('192.168.56.1', '255.255.255.0'),
+        ('192.168.1.196', '255.255.255.0'),
+      ];
+      // Docker container reporting 172.18.0.4: switches from 127.0.0.1 to primary LAN IP.
+      expect(
+        selectOwnAddressFor('127.0.0.1', nets, serverReportedIp: '172.18.0.4', defaultRouteIp: '192.168.1.196'),
+        '192.168.1.196',
+      );
+      // Without OS default route, heuristic still skips VirtualBox 192.168.56.x when another LAN exists.
+      expect(
+        selectOwnAddressFor('127.0.0.1', nets, serverReportedIp: '172.18.0.4'),
+        '192.168.1.196',
+      );
+      // Native server reporting host LAN IP matches subnet directly.
+      expect(
+        selectOwnAddressFor('127.0.0.1', nets, serverReportedIp: '192.168.1.196'),
+        '192.168.1.196',
+      );
+      // Native server bound to 127.0.0.1 or unknown reported IP stays 127.0.0.1.
+      expect(selectOwnAddressFor('127.0.0.1', nets, serverReportedIp: '127.0.0.1'), '127.0.0.1');
+      expect(selectOwnAddressFor('127.0.0.1', nets, serverReportedIp: '0.0.0.0'), '127.0.0.1');
+      expect(selectOwnAddressFor('127.0.0.1', nets), '127.0.0.1');
+      // Remote server picks primary LAN, not VirtualBox Host-Only; direct VirtualBox VM subnet still matches 192.168.56.1.
+      expect(
+        selectOwnAddressFor('203.0.113.5', nets, defaultRouteIp: '192.168.1.196'),
+        '192.168.1.196',
+      );
+      expect(selectOwnAddressFor('203.0.113.5', nets), '192.168.1.196');
+      expect(selectOwnAddressFor('192.168.56.101', nets), '192.168.56.1');
+      // Fallback when only 192.168.56.1 exists still returns it.
+      expect(
+        selectOwnAddressFor('127.0.0.1', const [('192.168.56.1', '255.255.255.0')], serverReportedIp: '172.18.0.4'),
+        '192.168.56.1',
+      );
+      // Longest-prefix subnet match wins over broader /16.
+      expect(
+        selectOwnAddressFor('10.20.30.40', const [('10.20.0.1', '255.255.0.0'), ('10.20.30.1', '255.255.255.0')]),
+        '10.20.30.1',
+      );
+      // Multicast and reserved (>= 224) addresses are never selected or treated as container LAN targets.
+      expect(selectOwnAddressFor('127.0.0.1', nets, serverReportedIp: '224.0.0.1'), '127.0.0.1');
+      expect(selectOwnAddressFor('203.0.113.5', const [('224.0.0.1', '255.255.255.0')], defaultRouteIp: '239.255.0.1'), '');
+    });
+
+    test('ipForWinIfIndex, defaultRouteIfaceFromProcRoute, and routeIfaceFromProcRoute parse OS routing tables cleanly', () {
+      // Synthetic MIB_IPADDRTABLE with 2 entries: ifIndex 6 = 192.168.56.1, ifIndex 14 = 192.168.1.196.
+      final buf = ByteData(4 + 24 * 2);
+      buf.setUint32(0, 2, Endian.little);
+      // Row 0: 192.168.56.1, idx=6, mask=255.255.255.0, primary
+      buf.setUint32(4, 0xC0A83801, Endian.big);
+      buf.setUint32(8, 6, Endian.little);
+      buf.setUint32(12, 0xFFFFFF00, Endian.big);
+      buf.setUint16(26, 0x0001, Endian.little);
+      // Row 1: 192.168.1.196, idx=14, mask=255.255.255.0, primary
+      buf.setUint32(28, 0xC0A801C4, Endian.big);
+      buf.setUint32(32, 14, Endian.little);
+      buf.setUint32(36, 0xFFFFFF00, Endian.big);
+      buf.setUint16(50, 0x0001, Endian.little);
+      final bytes = buf.buffer.asUint8List();
+      expect(ipForWinIfIndex(bytes, 14), '192.168.1.196');
+      expect(ipForWinIfIndex(bytes, 6), '192.168.56.1');
+      expect(ipForWinIfIndex(bytes, 99), isNull);
+
+      const procRoute = '''
+Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask\tMTU\tWindow\tIRTT
+vboxnet0\t0038A8C0\t00000000\t0001\t0\t0\t0\t00FFFFFF\t0\t0\t0
+wg0\t0000000A\t00000000\t0001\t0\t0\t50\t000000FF\t0\t0\t0
+tun0\t0002010A\t00000000\t0001\t0\t0\t200\t00FFFFFF\t0\t0\t0
+down0\t0002010A\t00000000\t0000\t0\t0\t1\tFFFFFFFF\t0\t0\t0
+wlan0\t00000000\t0101A8C0\t0003\t0\t0\t600\t00000000\t0\t0\t0
+eth0\t00000000\t0101A8C0\t0003\t0\t0\t100\t00000000\t0\t0\t0
+''';
+      expect(defaultRouteIfaceFromProcRoute(procRoute), 'eth0');
+      expect(routeIfaceFromProcRoute(procRoute, '1.1.1.1'), 'eth0');
+      expect(routeIfaceFromProcRoute(procRoute, '192.168.56.101'), 'vboxnet0');
+      expect(routeIfaceFromProcRoute(procRoute, '10.1.2.55'), 'tun0');
+      expect(routeIfaceFromProcRoute(procRoute, '10.9.9.9'), 'wg0');
+    });
+
+    test('parseRconStatusIp extracts tcp/ip and udp/ip and rejects malformed trailing suffixes', () {
+      const goldsrcStatus = '''
+hostname:  Half-Life Deathmatch
+version :  43/1.0.1.6 1054 insecure
+tcp/ip  :  172.18.0.4:27104
+map     :  crossfire at: 0 x, 0 y, 0 z
+players :  0 active (16 max)
+''';
+      const sourceStatus = '''
+hostname: Counter-Strike: Source
+version : 6630498/24 6630498 secure
+udp/ip  : 172.18.0.5:27015  (public ip: 203.0.113.5)
+map     : de_dust2 at: 0 x, 0 y, 0 z
+''';
+      expect(parseRconStatusIp(goldsrcStatus), '172.18.0.4');
+      expect(parseRconStatusIp(sourceStatus), '172.18.0.5');
+      expect(parseRconStatusIp('tcp/ip : 127.0.0.1:27015\n'), '127.0.0.1');
+      expect(parseRconStatusIp('tcp/ip : 172.18.0.4\n'), '172.18.0.4');
+      expect(parseRconStatusIp('tcp/ip : 172.18.0.4:27015.5\n'), '');
+      expect(parseRconStatusIp('tcp/ip : 172.18.0.4.5\n'), '');
+      expect(parseRconStatusIp('tcp/ip : 172.18.0.4:123456\n'), '');
+      expect(parseRconStatusIp('tcp/ip : 999.999.999.999:27015\n'), '');
+      expect(parseRconStatusIp('hostname: no ip line\n'), '');
+    });
+
+    test('openLogSocket rejects duplicate fixed UDP port with LogPortInUseException and releases on close', () async {
+      final first = await openLogSocket('127.0.0.1');
+      expect(first, isNotNull);
+      final fixedPort = first!.port;
+      try {
+        await expectLater(
+          openLogSocket('127.0.0.1', port: fixedPort),
+          throwsA(isA<LogPortInUseException>().having((e) => e.port, 'port', fixedPort)),
+        );
+      } finally {
+        first.close();
+      }
+      final reopened = await openLogSocket('127.0.0.1', port: fixedPort);
+      expect(reopened, isNotNull);
+      expect(reopened!.port, fixedPort);
+      reopened.close();
+    });
+
+    test('ownAddressFor keeps 127.0.0.1 for native loopback and resolves host LAN for Docker serverReportedIp', () async {
+      expect(await ownAddressFor('127.0.0.1'), '127.0.0.1');
+      expect(await ownAddressFor('127.0.0.1', serverReportedIp: '127.0.0.1'), '127.0.0.1');
+      final resolved = await ownAddressFor('127.0.0.1', serverReportedIp: '172.18.0.4');
+      expect(parseIPv4(resolved), isNotNull);
     });
   });
 }

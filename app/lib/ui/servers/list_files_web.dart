@@ -17,6 +17,7 @@ class ListFiles {
   /// A page reads no folder of the computer.
   List<String> halfLifeFavorites() => const <String>[];
   List<String> steamFavorites() => const <String>[];
+  List<String> steamHistory() => const <String>[];
 
   /// The path of the file [name] offered first: its name alone.
   String pathIn(String name) => name;

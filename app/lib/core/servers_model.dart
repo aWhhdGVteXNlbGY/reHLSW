@@ -647,6 +647,10 @@ abstract class _ServersModelBase extends ChangeNotifier {
   static const Duration viewportStaleAge = Duration(seconds: 60);
   static const Duration viewportDeadBackoff = Duration(seconds: 120);
   static const Duration viewportCacheFlushEvery = Duration(minutes: 5);
+  static const Duration lanRediscoveryEmptyInterval = Duration(seconds: 15);
+  static const Duration lanRediscoveryPopulatedInterval = Duration(seconds: 60);
+  static const Duration lanBackgroundFullSweepInterval = Duration(seconds: 120);
+  static const Duration lanResumeCooldown = Duration(seconds: 3);
   static const int viewportPerIpMax = 16;
   static const List<int> autoRefreshChoices = <int>[0, 30, 60, 120, 300];
 
@@ -661,6 +665,21 @@ abstract class _ServersModelBase extends ChangeNotifier {
   final Map<String, int> _viewportIpOffset = <String, int>{};
   bool _viewportCacheDirty = false;
   Duration? _lastCacheSaveMono;
+  Timer? _lanRediscoveryTimer;
+  bool _lanBgScanning = false;
+  int _lanBgGen = 0;
+  bool _lanDiscoveryPending = false;
+  bool _lanForcePending = false;
+  bool _lanForegroundForced = false;
+  Duration? _lastLanScanMono;
+  Duration? _lastLanFullSweepMono;
+  int _lastLanFullSweepEpoch = -1;
+  Duration? _lastLanResumeMono;
+  Future<void>? _lanSearchInFlight;
+  bool _wasHiddenBeforeResume = false;
+
+  @visibleForTesting
+  bool get lanBackgroundScanning => _lanBgScanning;
 
   /// Optional periodic viewport auto-refresh interval in seconds (0 = Off, 30, 60, 120, 300).
   int get autoRefreshSeconds {
@@ -723,6 +742,7 @@ abstract class _ServersModelBase extends ChangeNotifier {
       _unfocusPauseTimer?.cancel();
       _unfocusPauseTimer = null;
       _appInactive = false;
+      _wasHiddenBeforeResume = true;
       if (!_appHidden) {
         _appHidden = true;
         if (_auto != null) {
@@ -764,6 +784,7 @@ abstract class _ServersModelBase extends ChangeNotifier {
           }
           _unfocusedPaused = true;
           _cancelViewportRefresh();
+          _cancelLanRediscovery(markPending: _lanBgScanning);
           if (DebugLog.enabled) {
             DebugLog.log('app', 'lifecycle state=unfocused_timeout trafficPaused=$isTrafficPaused viewportPaused=$isViewportRefreshPaused');
           }
@@ -782,12 +803,17 @@ abstract class _ServersModelBase extends ChangeNotifier {
     }
     _unfocusPauseTimer?.cancel();
     _unfocusPauseTimer = null;
-    final wasPaused = prevPaused || _appHidden || _unfocusedPaused || _minimizedNoTraffic;
+    final wasPaused = prevPaused || _appHidden || _wasHiddenBeforeResume || _unfocusedPaused || _minimizedNoTraffic;
     _appHidden = false;
+    _wasHiddenBeforeResume = false;
     _appInactive = false;
     _unfocusedPaused = false;
     if (_minimizedNoTraffic) {
-      setMinimizedNoTraffic(false);
+      _minimizedNoTraffic = false;
+      if (_note == 'Minimized (no traffic).') {
+        _note = '';
+        _noteAt = null;
+      }
     }
     if (!isTrafficPaused && _autoRefreshWanted && !_disposed) {
       _auto ??= Timer.periodic(const Duration(seconds: refreshCheckSeconds), (_) => unawaited(refreshEntries()));
@@ -804,9 +830,97 @@ abstract class _ServersModelBase extends ChangeNotifier {
     if (wasPaused && hostHasQueries && tab == ServersTab.internet && !isViewportRefreshPaused) {
       unawaited(refreshViewportIfStale(trigger: 'resume'));
     }
+    if (tab == ServersTab.lan && !isViewportRefreshPaused && !isTrafficPaused) {
+      if (wasPaused || _lanDiscoveryPending) {
+        _maybeResumeLanDiscovery();
+      } else if (_lanRediscoveryTimer == null) {
+        _scheduleLanRediscovery();
+      }
+    }
     if (prevPaused != isTrafficPaused) {
       _changed(view: false);
     }
+  }
+
+  void _cancelLanRediscovery({bool markPending = false, bool markForcePending = false}) {
+    _lanRediscoveryTimer?.cancel();
+    _lanRediscoveryTimer = null;
+    _lanBgGen++;
+    _lanBgScanning = false;
+    if (markPending) {
+      _lanDiscoveryPending = true;
+    }
+    if (markForcePending) {
+      _lanForcePending = true;
+    }
+  }
+
+  Duration _lanRediscoveryInterval() =>
+      lan.rows.isEmpty ? lanRediscoveryEmptyInterval : lanRediscoveryPopulatedInterval;
+
+  bool _isLanScanStale(Duration monoNow) {
+    final last = _lastLanScanMono;
+    if (last == null) {
+      return true;
+    }
+    return (monoNow - last) >= _lanRediscoveryInterval();
+  }
+
+  void _scheduleLanRediscovery() {
+    _lanRediscoveryTimer?.cancel();
+    _lanRediscoveryTimer = null;
+    if (_disposed ||
+        !_autoRefreshActive ||
+        tab != ServersTab.lan ||
+        isViewportRefreshPaused ||
+        isTrafficPaused ||
+        lan.scanning ||
+        _lanBgScanning) {
+      return;
+    }
+    final interval = _lanRediscoveryInterval();
+    var delay = interval;
+    final last = _lastLanScanMono;
+    if (last != null) {
+      final elapsed = _mono() - last;
+      if (elapsed > Duration.zero && elapsed < interval) {
+        delay = interval - elapsed;
+      }
+    }
+    _lanRediscoveryTimer = Timer(delay, () {
+      _lanRediscoveryTimer = null;
+      unawaited(_backgroundLanRediscovery());
+    });
+  }
+
+  void _maybeResumeLanDiscovery() {
+    if (_disposed || !_autoRefreshActive || tab != ServersTab.lan || isViewportRefreshPaused || isTrafficPaused) {
+      return;
+    }
+    if (lan.scanning || _lanBgScanning) {
+      return;
+    }
+    final monoNow = _mono();
+    final lastResume = _lastLanResumeMono;
+    if (lastResume != null && (monoNow - lastResume) < lanResumeCooldown) {
+      if (_lanDiscoveryPending) {
+        final remaining = lanResumeCooldown - (monoNow - lastResume);
+        _lanRediscoveryTimer?.cancel();
+        _lanRediscoveryTimer = Timer(remaining, () {
+          _lanRediscoveryTimer = null;
+          _maybeResumeLanDiscovery();
+        });
+      } else if (_lanRediscoveryTimer == null) {
+        _scheduleLanRediscovery();
+      }
+      return;
+    }
+    if (_lanDiscoveryPending || _isLanScanStale(monoNow)) {
+      _lastLanResumeMono = monoNow;
+      unawaited(_backgroundLanRediscovery());
+      return;
+    }
+    _scheduleLanRediscovery();
   }
 
   void _cancelViewportRefresh() {
@@ -875,9 +989,13 @@ abstract class _ServersModelBase extends ChangeNotifier {
 
   /// Stops active refreshes and background scans across every tab (Internet games, LAN, Lists, History).
   void stopAllRefreshes() {
+    final hadLanScan = lan.scanning || _lanBgScanning;
+    final hadForcedLan = lan.scanning && _lanForegroundForced;
     _cancelViewportRefresh();
+    _cancelLanRediscovery(markPending: hadLanScan, markForcePending: hadForcedLan);
     _rowRefreshGen++;
-    stopRefresh();
+    _wakeWardogsWaiters();
+    _stopRefresh(rearmLan: false);
     var stoppedAny = false;
     final stopAt = now();
     final stopMono = _mono();
@@ -974,6 +1092,9 @@ abstract class _ServersModelBase extends ChangeNotifier {
         _auto ??= Timer.periodic(const Duration(seconds: refreshCheckSeconds), (_) => unawaited(refreshEntries()));
       }
       _syncPeriodicViewportTimer();
+      if (!isTrafficPaused && !isViewportRefreshPaused && tab == ServersTab.lan) {
+        _maybeResumeLanDiscovery();
+      }
     }
     if (DebugLog.enabled) {
       DebugLog.log(
@@ -1003,6 +1124,9 @@ abstract class _ServersModelBase extends ChangeNotifier {
         _auto ??= Timer.periodic(const Duration(seconds: refreshCheckSeconds), (_) => unawaited(refreshEntries()));
       }
       _syncPeriodicViewportTimer();
+      if (!isViewportRefreshPaused && tab == ServersTab.lan) {
+        _maybeResumeLanDiscovery();
+      }
     }
     if (DebugLog.enabled && (wasPlaying != nowPlaying || wasPaused != nowPaused)) {
       DebugLog.log(
@@ -1420,6 +1544,13 @@ abstract class _ServersModelBase extends ChangeNotifier {
   /// True when the `Official Valve servers` filter applies and is shown (never on LAN).
   bool get l4d2OfficialFilterAvailable => tab != ServersTab.lan && isL4d2Game;
 
+  /// Effective official Valve L4D2 cluster count for [host] from the active Internet list (0 when unknown).
+  int l4d2ValveClusterCount(String host) {
+    if (host.isEmpty) return 0;
+    final inet = tab == ServersTab.internet ? internetList : _internet['Left 4 Dead 2'];
+    return inet != null && inet._valveClusterIps.contains(host) ? l4d2ValveClusterMinCount : 0;
+  }
+
   /// True when the region filter dropdown is active and visible on the current tab/game.
   bool get geoRegionFilterAvailable => isWardogsGame || (tab != ServersTab.lan && GeoService.instance.enabled);
 
@@ -1710,6 +1841,11 @@ abstract class _ServersModelBase extends ChangeNotifier {
   static int viewWork = 0;
   Timer? _auto;
   bool _disposed = false;
+  int _enterAddressGen = 0;
+  int _navRev = 0;
+
+  /// True after [dispose] has been called.
+  bool get isDisposed => _disposed;
 
   /// Files that were there but could not be read: moved to NAME.bad before the first save over them (05 L27a).
   final Set<String> _unreadable = <String>{};
@@ -1992,9 +2128,97 @@ abstract class _ServersModelBase extends ChangeNotifier {
 
   bool _hidesIgnored(ListRow r) => tab != ServersTab.lists && ignored.length > 0 && ignored.contains(r.key);
 
+  (ServersTab, List<ListRow>, int, int, int, int)? _ignoredHereKey;
+  int _ignoredHereVal = 0;
+
   /// Ignored servers of this tab's rows (the "(N ignored)" link, 05 L36).
-  int get ignoredHere => tab == ServersTab.lists || ignored.length == 0 ? 0 : _source.where((r) => ignored.contains(r.key)).length;
+  int get ignoredHere {
+    if (tab == ServersTab.lists || ignored.length == 0) return 0;
+    final src = _source;
+    final key = (tab, src, src.length, ignored.length, tab == ServersTab.lan ? lan.version : 0, _entryMutRev);
+    if (_ignoredHereKey == key) return _ignoredHereVal;
+    _ignoredHereKey = key;
+    var count = 0;
+    for (var i = 0; i < src.length; i++) {
+      if (ignored.contains(src[i].key)) count++;
+    }
+    _ignoredHereVal = count;
+    return count;
+  }
   void saveHistory() => _write('history.json', netJson(history.toJson()));
+
+  /// Reloads named server lists after another browser tab updates `favorites.json`.
+  void takeOverLists() {
+    if (_disposed || _held.contains('favorites.json')) {
+      return;
+    }
+    final path = plat.joinPath(userDir, 'favorites.json');
+    if (!fs.exists(path)) {
+      lists = NamedLists()
+        ..changed = _invalidateListKeys
+        ..refused = () => warn(listsFull);
+      _invalidateListKeys();
+      _changed();
+      return;
+    }
+    final b = fs.read(path, max: maxListFile);
+    if (b == null) {
+      return;
+    }
+    final text = utf8.decode(b, allowMalformed: true);
+    if (!NamedLists.readable(text)) {
+      return;
+    }
+    lists = NamedLists.fromText(text)
+      ..changed = _invalidateListKeys
+      ..refused = () => warn(listsFull);
+    _invalidateListKeys();
+    _changed();
+  }
+
+  /// Reloads join history after another browser tab updates `history.json`.
+  void takeOverHistory() {
+    if (_disposed || _held.contains('history.json')) {
+      return;
+    }
+    final path = plat.joinPath(userDir, 'history.json');
+    if (!fs.exists(path)) {
+      history = History(now: now);
+      _invalidateHistoryCache();
+      _changed();
+      return;
+    }
+    final b = fs.read(path, max: historyFileMax);
+    if (b == null) {
+      return;
+    }
+    final text = utf8.decode(b, allowMalformed: true);
+    if (!History.readable(text)) {
+      return;
+    }
+    history = History.fromText(text, now: now);
+    _invalidateHistoryCache();
+    _changed();
+  }
+
+  /// Reloads ignored servers after another browser tab updates `ignored.txt`.
+  void takeOverIgnored() {
+    if (_disposed || _held.contains('ignored.txt')) {
+      return;
+    }
+    final path = plat.joinPath(userDir, 'ignored.txt');
+    if (!fs.exists(path)) {
+      ignored = IgnoredServers();
+    } else {
+      final b = fs.read(path, max: IgnoredServers.maxFile);
+      if (b == null) {
+        return;
+      }
+      ignored = IgnoredServers.fromText(utf8.decode(b, allowMalformed: true));
+    }
+    _entryMutRev++;
+    _changed();
+  }
 
   /// Default debounce for disk cache saves after scans finish, coalescing rapid browsing.
   static const Duration defaultCacheSaveDebounce = Duration(milliseconds: 2500);
@@ -2392,7 +2616,14 @@ abstract class _ServersModelBase extends ChangeNotifier {
       return;
     }
     final slices = _splitCacheLists(b);
-    if (slices == null || slices.isEmpty) {
+    if (slices == null) {
+      _unreadable.add('servers.cache.json');
+      if (DebugLog.enabled) {
+        DebugLog.log('cache', 'load games=0 rows=0 ms=${(_mono() - startMono).inMilliseconds}');
+      }
+      return;
+    }
+    if (slices.isEmpty) {
       if (DebugLog.enabled) {
         DebugLog.log('cache', 'load games=0 rows=0 ms=${(_mono() - startMono).inMilliseconds}');
       }
@@ -2680,12 +2911,18 @@ abstract class _ServersModelBase extends ChangeNotifier {
     if (t == tab) {
       return;
     }
+    _navRev++;
+    if (tab == ServersTab.lan && t != ServersTab.lan) {
+      _cancelLanRediscovery(markPending: false);
+    }
     _viewportGen++;
     _scrollViewportTimer?.cancel();
     _scrollViewportTimer = null;
     _multi.remove(tab);
     _anchor.remove(tab);
     tab = t;
+    _viewportFirst = scroll[t] ?? 0;
+    _wakeWardogsWaiters();
     _multi.remove(t);
     _anchor.remove(t);
     _setting('srv.tab', '${t.id}');
@@ -2846,6 +3083,7 @@ abstract class _ServersModelBase extends ChangeNotifier {
     final sw = DebugLog.enabled ? (Stopwatch()..start()) : null;
     final isMod = name.indexOf(modSep) > 0;
     if (real != game) {
+      _navRev++;
       _viewportGen++;
       _scrollViewportTimer?.cancel();
       _scrollViewportTimer = null;
@@ -4029,7 +4267,13 @@ abstract class _ServersModelBase extends ChangeNotifier {
 
   static const String _historyKey = 'history';
   static String _listKey(String list) => 'lists:$list';
-  static String _entryRowKey(String host, int port, int qport, String game) => '${rowKey(host, port)}|$qport|${game.toLowerCase()}';
+  static String _entryRowKey(String host, int port, int qport, String game, {String invite = ''}) {
+    final inv = canonicalInviteKey(invite);
+    if (inv.isNotEmpty) {
+      return 'inv:$inv|${game.toLowerCase()}';
+    }
+    return '${rowKey(host, port)}|$qport|${game.toLowerCase()}';
+  }
   String _entryKey(ServersTab t) => t == ServersTab.lists ? _listKey(lists.current) : _historyKey;
   List<String>? _versions;
   List<String>? _modes;
@@ -4166,7 +4410,7 @@ abstract class _ServersModelBase extends ChangeNotifier {
   List<ListRow> get _source;
   List<ListRow> get view;
   (int, int) get counts;
-  ListRow _entryRow(String of, String host, int port, int qport, String game, String title);
+  ListRow _entryRow(String of, String host, int port, int qport, String game, String title, {String invite = '', String joinCode = ''});
   List<ListRow> _entriesOf(ServersTab t);
   Future<void> refreshAll({bool purge = true});
   Future<void> quickRefresh({bool auto = false});
@@ -4180,8 +4424,10 @@ abstract class _ServersModelBase extends ChangeNotifier {
   bool hasUdpQuery(GameDef? d) => d != null && _hasUdpCarrier(d);
 
   void stopRefresh();
+  void _stopRefresh({bool rearmLan = true});
   Future<void> refreshEntries({bool all = false});
-  Future<void> searchLan({bool purge = true});
+  Future<void> searchLan({bool purge = true, bool includePingSweep = true, bool forcePingSweep = false});
+  Future<void> _backgroundLanRediscovery();
   bool get quickAdd;
   bool get classicBar;
 
@@ -4218,13 +4464,91 @@ abstract class _ServersModelBase extends ChangeNotifier {
 
   static const Duration _wardogsDetailCacheTtl = Duration(seconds: 120);
   static const int _wardogsDetailCacheCap = 256;
+  static const Duration wardogsRateLimitCooldown = Duration(seconds: 60);
+  static const int wardogsMaxConcurrentFetches = 4;
   /// Delay between batches during manual WARDOGS Quick refresh weather enrichment.
   Duration wardogsQuickRefreshBatchGap = const Duration(milliseconds: 250);
   final LinkedHashMap<String, (WardogsDetail, Duration)> _wardogsDetailCache =
       LinkedHashMap<String, (WardogsDetail, Duration)>();
   /// The detail lookups under way, each with the cancel checks of everyone who waits for it.
-  final Map<String, (Completer<WardogsDetail?>, List<bool Function()>)> _wardogsDetailInFlight =
-      <String, (Completer<WardogsDetail?>, List<bool Function()>)>{};
+  final Map<String, _WardogsModelFlight> _wardogsDetailInFlight = <String, _WardogsModelFlight>{};
+  Duration? _wardogsBlockedUntil;
+  int _wardogsActiveFetches = 0;
+  final Queue<Completer<void>> _wardogsFetchWaiters = Queue<Completer<void>>();
+
+  bool get _isWardogsRateLimited => _wardogsBlockedUntil != null && _mono() < _wardogsBlockedUntil!;
+
+  void _noteWardogsHttpStatus(int status, {int? retryAfterSeconds}) {
+    if (status != 429 && status != 403 && status != 503) {
+      return;
+    }
+    final minSecs = wardogsRateLimitCooldown.inSeconds;
+    final secs = retryAfterSeconds != null && retryAfterSeconds > minSecs
+        ? retryAfterSeconds.clamp(minSecs, 600)
+        : minSecs;
+    final until = _mono() + Duration(seconds: secs);
+    if (_wardogsBlockedUntil == null || until > _wardogsBlockedUntil!) {
+      _wardogsBlockedUntil = until;
+    }
+    _wakeWardogsWaiters();
+  }
+
+  Future<bool> _acquireWardogsSlot(bool Function() cancelled) async {
+    while (_wardogsActiveFetches >= wardogsMaxConcurrentFetches) {
+      if (_disposed || cancelled() || _isWardogsRateLimited) {
+        return false;
+      }
+      final waiter = Completer<void>();
+      _wardogsFetchWaiters.addLast(waiter);
+      await waiter.future;
+    }
+    if (_disposed || cancelled() || _isWardogsRateLimited) {
+      _wakeWardogsWaiters();
+      return false;
+    }
+    _wardogsActiveFetches++;
+    return true;
+  }
+
+  void _releaseWardogsSlot() {
+    if (_wardogsActiveFetches > 0) {
+      _wardogsActiveFetches--;
+    }
+    _wakeWardogsWaiters();
+  }
+
+  void _wakeWardogsWaiters() {
+    if (_wardogsFetchWaiters.isEmpty) {
+      return;
+    }
+    if (_disposed || _isWardogsRateLimited) {
+      while (_wardogsFetchWaiters.isNotEmpty) {
+        final w = _wardogsFetchWaiters.removeFirst();
+        if (!w.isCompleted) {
+          w.complete();
+        }
+      }
+      return;
+    }
+    final available = wardogsMaxConcurrentFetches - _wardogsActiveFetches;
+    if (available > 0) {
+      for (var i = 0; i < available && _wardogsFetchWaiters.isNotEmpty; i++) {
+        final w = _wardogsFetchWaiters.removeFirst();
+        if (!w.isCompleted) {
+          w.complete();
+        }
+      }
+      return;
+    }
+    // Also wake any waiter once on cancel/tab-switch so cancelled callers exit immediately.
+    final count = _wardogsFetchWaiters.length;
+    for (var i = 0; i < count; i++) {
+      final w = _wardogsFetchWaiters.removeFirst();
+      if (!w.isCompleted) {
+        w.complete();
+      }
+    }
+  }
 
   static String _wardogsBaseMap(String map) {
     final m = map.trim();
@@ -4234,6 +4558,7 @@ abstract class _ServersModelBase extends ChangeNotifier {
 
   /// Preserves cached WARDOGS weather suffix and detail cvars across snapshot refreshes while
   /// `(invite, joinCode, baseMap)` match and detail cache age is under 120 s; resets to bare snapshot map otherwise.
+  /// When [f.map] is empty (as in unasked Favorites/History rows), seeds from the valid cached entry instead of evicting it.
   ServerRecord _mergeWardogsCachedDetail(ServerRecord f) {
     if (f.invite.isEmpty || (f.gameKey != 'wardogs' && f.game.toLowerCase() != 'wardogs')) {
       return f;
@@ -4244,19 +4569,38 @@ abstract class _ServersModelBase extends ChangeNotifier {
       return f;
     }
     final cachedRec = cached.record;
-    final sameInvite = cachedRec.invite.isEmpty || cachedRec.invite == f.invite;
+    final sameInvite = cachedRec.invite.isEmpty || canonicalInviteKey(cachedRec.invite) == canonicalInviteKey(f.invite);
     final fJoin = wardogsJoinCodeOf(f.joinCode, f.invite);
     final cJoin = wardogsJoinCodeOf(cachedRec.joinCode, cachedRec.invite.isNotEmpty ? cachedRec.invite : f.invite);
     final sameJoin = fJoin.isEmpty || cJoin.isEmpty || fJoin == cJoin;
     final fBase = _wardogsBaseMap(f.map);
     final cBase = _wardogsBaseMap(cachedRec.map);
-    final sameBaseMap = fBase.isNotEmpty && cBase.isNotEmpty && fBase == cBase;
-    if (!sameInvite || !sameJoin || !sameBaseMap) {
+    final mapRotated = fBase.isNotEmpty && cBase.isNotEmpty && fBase != cBase;
+    if (!sameInvite || !sameJoin || mapRotated) {
       _wardogsDetailCache.remove(key);
+      net.evictWardogsDetail(f.invite);
       return f;
     }
-    final nextMap = !f.map.contains(' (') && cachedRec.map.contains(' (') ? cachedRec.map : f.map;
-    final nextRaw = (f.raw == null || f.raw!.isEmpty) && cached.rules.isNotEmpty ? cached.rules : f.raw;
+    final cachedRaw = (cachedRec.raw != null && cachedRec.raw!.isNotEmpty) ? cachedRec.raw : cached.rules;
+    if (fBase.isEmpty && f.max == 0) {
+      return f.copyWith(
+        name: f.name.isEmpty && cachedRec.name.isNotEmpty ? cachedRec.name : f.name,
+        map: cachedRec.map.isNotEmpty ? cachedRec.map : f.map,
+        players: cachedRec.players,
+        max: cachedRec.max > 0 ? cachedRec.max : f.max,
+        password: cachedRec.password,
+        mode: f.mode.isEmpty && cachedRec.mode.isNotEmpty ? cachedRec.mode : f.mode,
+        region: f.region.isEmpty && cachedRec.region.isNotEmpty ? cachedRec.region : f.region,
+        queue: cachedRec.queue,
+        version: f.version.isEmpty && cachedRec.version.isNotEmpty ? cachedRec.version : f.version,
+        joinCode: f.joinCode.isEmpty && cachedRec.joinCode.isNotEmpty ? cachedRec.joinCode : f.joinCode,
+        raw: (f.raw == null || f.raw!.isEmpty) && cachedRaw != null && cachedRaw.isNotEmpty ? cachedRaw : f.raw,
+      );
+    }
+    final nextMap = (fBase.isEmpty || (!f.map.contains(' (') && cachedRec.map.contains(' ('))) && cachedRec.map.isNotEmpty
+        ? cachedRec.map
+        : f.map;
+    final nextRaw = (f.raw == null || f.raw!.isEmpty) && cachedRaw != null && cachedRaw.isNotEmpty ? cachedRaw : f.raw;
     if (nextMap == f.map && identical(nextRaw, f.raw)) {
       return f;
     }
@@ -4283,6 +4627,7 @@ abstract class _ServersModelBase extends ChangeNotifier {
     final age = _mono() - hit.$2;
     if (age < Duration.zero || age >= _wardogsDetailCacheTtl) {
       _wardogsDetailCache.remove(key);
+      net.evictWardogsDetail(key);
       return null;
     }
     _wardogsDetailCache.remove(key);
@@ -4314,6 +4659,9 @@ abstract class _ServersModelBase extends ChangeNotifier {
       final prevMode = r.rec.mode;
       final prevRegion = r.rec.region;
       final prevVersion = r.rec.version;
+      final nextRaw = incoming.raw != null && incoming.raw!.isNotEmpty
+          ? incoming.raw
+          : (detail.rules.isNotEmpty ? detail.rules : r.rec.raw);
       final updated = r.rec.copyWith(
         name: incoming.name.isNotEmpty ? incoming.name : r.rec.name,
         game: d.name,
@@ -4327,15 +4675,19 @@ abstract class _ServersModelBase extends ChangeNotifier {
         queue: incoming.queue,
         version: incoming.version.isNotEmpty ? incoming.version : r.rec.version,
         joinCode: incoming.joinCode.isNotEmpty ? incoming.joinCode : r.rec.joinCode,
-        raw: detail.rules.isNotEmpty ? detail.rules : r.rec.raw,
+        raw: nextRaw,
       );
+      final at = now();
+      final monoAt = _mono();
       r.rec = updated;
       r.asked = true;
       r.online = true;
       r.pending = false;
       r.consecutiveSilent = 0;
-      r.answeredAt = now();
-      r.answeredMono = _mono();
+      r.askedAt = at;
+      r.askedMono = monoAt;
+      r.answeredAt = at;
+      r.answeredMono = monoAt;
       if (updated.mode != prevMode || updated.region != prevRegion || updated.version != prevVersion) {
         _internet[d.name]?.bump();
       }
@@ -4345,54 +4697,127 @@ abstract class _ServersModelBase extends ChangeNotifier {
     if (!forceRefresh) {
       final cached = _cachedWardogsDetail(key);
       if (cached != null) {
-        if (cached.map.isNotEmpty && r.rec.map != cached.map) {
+        final cur = r.rec;
+        final inc = cached.record;
+        final nextRaw = inc.raw != null && inc.raw!.isNotEmpty
+            ? inc.raw
+            : (cached.rules.isNotEmpty ? cached.rules : cur.raw);
+        final needsApply = !r.asked ||
+            r.pending ||
+            (inc.map.isNotEmpty && cur.map != inc.map) ||
+            cur.players != inc.players ||
+            (inc.max > 0 && cur.max != inc.max) ||
+            cur.queue != inc.queue ||
+            cur.password != inc.password ||
+            (inc.mode.isNotEmpty && cur.mode != inc.mode) ||
+            (inc.region.isNotEmpty && cur.region != inc.region) ||
+            (inc.joinCode.isNotEmpty && cur.joinCode != inc.joinCode) ||
+            ((cur.raw == null || cur.raw!.isEmpty) && nextRaw != null && nextRaw.isNotEmpty);
+        if (needsApply) {
           apply(cached);
+        } else {
+          r.askedAt = now();
+          r.askedMono = _mono();
         }
         return cached;
       }
     }
+
+    WardogsDetail? finishCaller(({WardogsDetail? detail, int? status, int? retryAfterSec}) result) {
+      if (result.status != null) {
+        onStatus?.call(result.status!);
+      }
+      if (_disposed || gone()) {
+        return null;
+      }
+      if (result.detail == null) {
+        r.pending = false;
+        r.askedAt = now();
+        r.askedMono = _mono();
+        return null;
+      }
+      apply(result.detail!);
+      return result.detail;
+    }
+
     final existing = _wardogsDetailInFlight[key];
     if (existing != null) {
-      existing.$2.add(gone);
-      return existing.$1.future;
+      existing.cancelledChecks.add(gone);
+      return finishCaller(await existing.done.future);
     }
 
-    final done = Completer<WardogsDetail?>();
-    final waiting = <bool Function()>[gone];
-    Future<WardogsDetail?> load() async {
+    if (_isWardogsRateLimited) {
+      onStatus?.call(429);
+      r.pending = false;
+      r.askedAt = now();
+      r.askedMono = _mono();
+      return null;
+    }
+
+    final flight = _WardogsModelFlight()..cancelledChecks.add(gone);
+    Future<({WardogsDetail? detail, int? status, int? retryAfterSec})> load() async {
+      bool allGone() => _disposed || flight.cancelledChecks.every((c) => c());
+      if (_wardogsActiveFetches < wardogsMaxConcurrentFetches) {
+        _wardogsActiveFetches++;
+      } else {
+        final acquired = await _acquireWardogsSlot(allGone);
+        if (!acquired) {
+          return _isWardogsRateLimited
+              ? const (detail: null, status: 429, retryAfterSec: null)
+              : const (detail: null, status: null, retryAfterSec: null);
+        }
+      }
+      int? seenStatus;
+      int? seenRetryAfter;
       WardogsDetail? detail;
       try {
-        detail = await net.wardogsDetail(d, r.rec.invite, forceRefresh: forceRefresh, onStatus: onStatus);
+        // ServersModel is the single TTL authority on app/web: clear core cache before fetching to avoid
+        // double-TTL stacking and stale map-rotation rollbacks.
+        net.evictWardogsDetail(r.rec.invite);
+        detail = await net.wardogsDetail(
+          d,
+          r.rec.invite,
+          forceRefresh: forceRefresh,
+          onStatus: (code) => seenStatus = code,
+          onRetryAfter: (secs) => seenRetryAfter = secs,
+        );
       } on Object {
-        return null;
+        detail = null;
+      } finally {
+        _releaseWardogsSlot();
       }
-      if (_disposed || detail == null || waiting.every((c) => c())) {
-        return null;
+      if (seenStatus != null) {
+        _noteWardogsHttpStatus(seenStatus!, retryAfterSeconds: seenRetryAfter);
       }
-      _wardogsDetailCache.remove(key);
-      _wardogsDetailCache[key] = (detail, _mono());
-      while (_wardogsDetailCache.length > _wardogsDetailCacheCap) {
-        _wardogsDetailCache.remove(_wardogsDetailCache.keys.first);
+      if (allGone()) {
+        return (detail: null, status: seenStatus, retryAfterSec: seenRetryAfter);
       }
-      apply(detail);
-      return detail;
+      if (detail != null) {
+        _wardogsDetailCache.remove(key);
+        _wardogsDetailCache[key] = (detail, _mono());
+        while (_wardogsDetailCache.length > _wardogsDetailCacheCap) {
+          _wardogsDetailCache.remove(_wardogsDetailCache.keys.first);
+        }
+      }
+      return (detail: detail, status: seenStatus, retryAfterSec: seenRetryAfter);
     }
 
-    _wardogsDetailInFlight[key] = (done, waiting);
+    _wardogsDetailInFlight[key] = flight;
+    ({WardogsDetail? detail, int? status, int? retryAfterSec}) result =
+        const (detail: null, status: null, retryAfterSec: null);
     try {
-      final result = await load();
-      done.complete(result);
-      return result;
+      result = await load();
+      flight.done.complete(result);
     } on Object {
-      if (!done.isCompleted) {
-        done.complete(null);
+      if (!flight.done.isCompleted) {
+        flight.done.complete(const (detail: null, status: null, retryAfterSec: null));
       }
-      return null;
     } finally {
-      if (identical(_wardogsDetailInFlight[key]?.$1, done)) {
+      if (identical(_wardogsDetailInFlight[key], flight)) {
         _wardogsDetailInFlight.remove(key);
       }
     }
+    return finishCaller(result);
   }
 
   void select(ListRow? r) {
@@ -4522,6 +4947,122 @@ abstract class _ServersModelBase extends ChangeNotifier {
     return i == null ? null : v[i];
   }
 
+  static const int wardogsBatchMaxRows = 60;
+  static const int wardogsBatchConcurrency = 4;
+
+  Future<void> _delayWardogsBatch(bool Function() cancelled) async {
+    final totalMs = wardogsQuickRefreshBatchGap.inMilliseconds;
+    if (totalMs <= 0) return;
+    var left = totalMs;
+    while (left > 0 && !cancelled()) {
+      final step = left > 50 ? 50 : left;
+      await Future<void>.delayed(Duration(milliseconds: step));
+      left -= step;
+    }
+  }
+
+  /// Rate-limited WARDOGS detail batch helper shared by Quick refresh, Lists/History refresh, and row-menu multi-refresh.
+  /// Caps network lookups at 60 rows, concurrency at 4, batch spacing at [wardogsQuickRefreshBatchGap], and aborts
+  /// immediately on HTTP 429/403/503.
+  Future<({int asked, int answered, bool rateLimited})> _runWardogsDetailBatch(
+    Iterable<ListRow> rows, {
+    required bool forceRefresh,
+    bool Function(ListRow r)? forceRefreshFor,
+    required bool Function() cancelled,
+    void Function(int asked, int answered)? onProgress,
+    void Function(ListRow r, WardogsDetail? detail)? onRowDone,
+    bool setRateLimitNote = true,
+  }) async {
+    final unique = <ListRow>[];
+    final seen = <String>{};
+    for (final r in rows) {
+      if (isWardogsRow(r) && seen.add(r.key)) {
+        unique.add(r);
+      }
+    }
+    if (unique.isEmpty) {
+      return (asked: 0, answered: 0, rateLimited: false);
+    }
+
+    var askedCount = 0;
+    var answeredCount = 0;
+    final networkTargets = <ListRow>[];
+
+    for (final r in unique) {
+      if (cancelled()) {
+        return (asked: askedCount, answered: answeredCount, rateLimited: false);
+      }
+      final wantForce = forceRefreshFor != null ? forceRefreshFor(r) : forceRefresh;
+      if (!wantForce) {
+        final cached = _cachedWardogsDetail(r.key);
+        if (cached != null) {
+          final detail = await fetchWardogsDetail(r, forceRefresh: false, cancelled: cancelled);
+          if (cancelled()) {
+            return (asked: askedCount, answered: answeredCount, rateLimited: false);
+          }
+          askedCount++;
+          if (detail != null) answeredCount++;
+          onRowDone?.call(r, detail);
+          onProgress?.call(askedCount, answeredCount);
+          continue;
+        }
+      }
+      if (networkTargets.length < wardogsBatchMaxRows) {
+        networkTargets.add(r);
+      }
+    }
+
+    var rateLimited = false;
+    if (networkTargets.isNotEmpty && _isWardogsRateLimited) {
+      rateLimited = true;
+      final at = now();
+      final monoAt = _mono();
+      for (final r in networkTargets) {
+        r.pending = false;
+        r.askedAt = at;
+        r.askedMono = monoAt;
+      }
+    }
+    for (var i = 0; i < networkTargets.length && !cancelled() && !rateLimited && !_isWardogsRateLimited; i += wardogsBatchConcurrency) {
+      if (i > 0) {
+        await _delayWardogsBatch(cancelled);
+        if (cancelled() || rateLimited || _isWardogsRateLimited) break;
+      }
+      final batch = networkTargets.skip(i).take(wardogsBatchConcurrency).toList();
+      await Future.wait(<Future<void>>[
+        for (final r in batch)
+          () async {
+            if (cancelled() || rateLimited || _isWardogsRateLimited) return;
+            final wantForce = forceRefreshFor != null ? forceRefreshFor(r) : forceRefresh;
+            final detail = await fetchWardogsDetail(
+              r,
+              forceRefresh: wantForce,
+              onStatus: (code) {
+                if (code == 429 || code == 403 || code == 503) {
+                  rateLimited = true;
+                }
+              },
+              cancelled: cancelled,
+            );
+            if (cancelled()) return;
+            askedCount++;
+            if (detail != null) answeredCount++;
+            onRowDone?.call(r, detail);
+            onProgress?.call(askedCount, answeredCount);
+          }(),
+      ]);
+      if (_isWardogsRateLimited) {
+        rateLimited = true;
+      }
+    }
+
+    if (rateLimited && !cancelled() && setRateLimitNote) {
+      note = 'Weather lookup paused (rate limit).';
+      _changed(view: false);
+    }
+    return (asked: askedCount, answered: answeredCount, rateLimited: rateLimited);
+  }
+
   /// Refresh of the selected rows (L31): one list pass per game through the core's gates, the rows' answers kept.
   Future<void> refreshRows(List<ListRow> rows) async {
     if (!hostHasDesktop || _disposed || rows.isEmpty) {
@@ -4530,13 +5071,18 @@ abstract class _ServersModelBase extends ChangeNotifier {
     final gen = _rowRefreshGen;
     bool cancelled() => _disposed || _rowRefreshGen != gen;
     final byGame = <String, List<ListRow>>{};
+    final wardogsRows = <ListRow>[];
     for (final r in rows.take(quickRefreshMax)) {
+      if (isWardogsRow(r)) {
+        wardogsRows.add(r);
+        continue;
+      }
       if (r.rec.invite.isNotEmpty || r.rec.host.isEmpty || r.rec.port <= 0) {
         continue;
       }
       (byGame[r.rec.game] ??= []).add(r);
     }
-    if (byGame.isEmpty) {
+    if (byGame.isEmpty && wardogsRows.isEmpty) {
       return;
     }
     Future<void> runGame(String game, List<ListRow> l) async {
@@ -4582,13 +5128,15 @@ abstract class _ServersModelBase extends ChangeNotifier {
       }
     }
 
-    if (byGame.length == 1) {
-      final only = byGame.entries.first;
-      await runGame(only.key, only.value);
+    final tasks = <Future<void>>[
+      for (final e in byGame.entries) runGame(e.key, e.value),
+      if (wardogsRows.isNotEmpty)
+        _runWardogsDetailBatch(wardogsRows, forceRefresh: true, cancelled: cancelled).then((_) {}),
+    ];
+    if (tasks.length == 1) {
+      await tasks.first;
     } else {
-      await Future.wait(<Future<void>>[
-        for (final e in byGame.entries) runGame(e.key, e.value),
-      ]);
+      await Future.wait(tasks);
     }
     if (cancelled()) {
       return;
@@ -4614,6 +5162,7 @@ abstract class _ServersModelBase extends ChangeNotifier {
       return;
     }
     if (view) {
+      _viewStructureGen++;
       _narrowOnly = narrow;
       if (sortOnly && !_viewDirty) {
         _sortOnly = true;
@@ -4684,6 +5233,16 @@ abstract class _ServersModelBase extends ChangeNotifier {
   /// L0: scan status, source progress, and probe progress ticks (decoupled from [rowsTick] so [ServerList] does not rebuild on progress updates).
   final ValueNotifier<int> progressTick = ValueNotifier<int>(0);
 
+  int _viewStructureGen = 0;
+
+  /// Monotonic counter bumped whenever view membership, ordering, or counts may have changed (not on pure in-place [rowTouched]).
+  int get viewStructureGen => _viewStructureGen;
+
+  int _touchGen = 0;
+
+  /// Monotonic counter stamped onto [ListRow.touchGen] by [rowTouched].
+  int get touchGen => _touchGen;
+
   void rowsTouched() => _rowsChanged(null);
 
   /// A single row changed in place (details tracker tick): when the active view already holds [r], updates it in place
@@ -4718,6 +5277,7 @@ abstract class _ServersModelBase extends ChangeNotifier {
       if (r.statsEpoch == _viewEpoch) {
         _touchedRows.add(r);
         _syncRowVisibleStats(r);
+        r.touchGen = ++_touchGen;
         rowsTick.value++;
         if (modeChanged) {
           notifyListeners();
@@ -4754,6 +5314,7 @@ abstract class _ServersModelBase extends ChangeNotifier {
       _patch?.addAll(changed);
     }
     _viewDirty = true;
+    _viewStructureGen++;
     _counts = null;
     // the choices are made when a filter box asks (not per flush: rowsTick redraws no filter box)
     _versions = null;
@@ -4808,11 +5369,14 @@ abstract class _ServersModelBase extends ChangeNotifier {
     _serializedCacheSlices.clear();
     _wardogsDetailCache.clear();
     _wardogsDetailInFlight.clear();
+    _wardogsBlockedUntil = null;
+    _wakeWardogsWaiters();
     _completeDeferredCacheLoad();
     _auto?.cancel();
     _auto = null;
     _autoRefreshActive = false;
     _cancelViewportRefresh();
+    _cancelLanRediscovery(markPending: false);
     _unfocusPauseTimer?.cancel();
     _unfocusPauseTimer = null;
     _viewportIpOffset.clear();
@@ -5309,6 +5873,13 @@ List<(String, Uint8List)>? _splitCacheLists(Uint8List b) {
   skipWs();
   if (i != len || schema != cacheSchema || out == null) return null;
   return out;
+}
+
+/// Shared in-flight WARDOGS detail lookup joined by concurrent callers across tabs.
+class _WardogsModelFlight {
+  final Completer<({WardogsDetail? detail, int? status, int? retryAfterSec})> done =
+      Completer<({WardogsDetail? detail, int? status, int? retryAfterSec})>();
+  final List<bool Function()> cancelledChecks = <bool Function()>[];
 }
 
 /// One refresh of Lists or History entries.

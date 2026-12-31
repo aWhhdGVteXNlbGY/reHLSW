@@ -447,4 +447,42 @@ void main() {
       expect(oraNamed.displayMap, 'Ore Lord');
     });
   });
+
+  group('keyVals and keyValPairs backslash delimiter handling', () {
+    test('skips empty keys from stray double backslashes while preserving valid empty values', () {
+      // Stray double backslash after a value (empty key) must not invert subsequent pairs.
+      final stray = keyVals(r'\queryid\1.1\\hostport\7777\hostname\My Server\mapname\DM-Face\final\');
+      expect(stray['queryid'], '1.1');
+      expect(stray['hostport'], '7777');
+      expect(stray['hostname'], 'My Server');
+      expect(stray['mapname'], 'DM-Face');
+      expect(stray.containsKey('final'), isTrue);
+      expect(stray.containsKey(''), isFalse);
+
+      // Valid empty value followed by another key stays intact.
+      final emptyVal = keyVals(r'\password\\mapname\dm1\hostname\Open');
+      expect(emptyVal['password'], '');
+      expect(emptyVal['mapname'], 'dm1');
+      expect(emptyVal['hostname'], 'Open');
+
+      // Consecutive empty values and empty value followed by extra stray backslash.
+      expect(keyVals(r'\a\\b\\c\3'), {'a': '', 'b': '', 'c': '3'});
+      expect(keyVals(r'\password\\\mapname\dm1'), {'password': '', 'mapname': 'dm1'});
+
+      // Leading double backslash, triple backslash, and GameSpy \final\\queryid\ / \final\\eof\.
+      expect(keyVals(r'\\hostname\Lead\mapname\dm2'), {'hostname': 'Lead', 'mapname': 'dm2'});
+      expect(keyVals(r'\a\1\\\b\2'), {'a': '1', 'b': '2'});
+      expect(keyVals(r'\hostname\Srv\final\\queryid\1.3'), {'hostname': 'Srv', 'final': '', 'queryid': '1.3'});
+      expect(keyVals(r'\hostname\Srv\final\\eof\'), {'hostname': 'Srv', 'final': '', 'eof': ''});
+
+      // Degenerate inputs and keyValPairs order preservation with duplicate keys.
+      expect(keyVals(r'\'), isEmpty);
+      expect(keyVals(r'\\'), isEmpty);
+      expect(keyVals(r'\dangling'), isEmpty);
+      expect(
+        keyValPairs(r'\mutator\InstaGib\queryid\1.1\\mutator\ZeroPing\password\\mapname\DM-Face'),
+        [('mutator', 'InstaGib'), ('queryid', '1.1'), ('mutator', 'ZeroPing'), ('password', ''), ('mapname', 'DM-Face')],
+      );
+    });
+  });
 }

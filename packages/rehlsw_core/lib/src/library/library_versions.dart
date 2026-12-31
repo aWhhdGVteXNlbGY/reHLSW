@@ -6,6 +6,7 @@ import 'dart:typed_data';
 
 import '../catalog/catalog.dart';
 import '../catalog/fields.dart';
+import 'library_entry.dart' show isXash3DExe;
 import 'library_fs.dart';
 
 const int maxIniBytes = 2 * 1024 * 1024;
@@ -166,7 +167,7 @@ class GameVersions {
 
   /// Detects a version using the game's rule (G21), falling back to the PE FileVersion for other games.
   String detectAny(String gameKey, String exe) {
-    if (exe.isEmpty) return '';
+    if (exe.isEmpty || isXash3DExe(exe)) return '';
     final specific = detect(gameKey, exe);
     if (specific.isNotEmpty || has(gameKey) || gameKey == 'halflife_won' || gameKey == 'halflife_steam' || gameKey == 'halflife_xash3d') {
       return specific;
@@ -189,6 +190,7 @@ class GameVersions {
   /// The FileVersion string of the version resource (UTF-16), "" when none: the resource section found through the PE section
   /// table by bounded seeks (programs of any size, G21b), else the first 16 MB.
   String fileVersionOf(String exe) {
+    if (isXash3DExe(exe)) return '';
     final sz = fs.size(exe);
     if (sz == null) return '';
     final rsrc = resourceSectionOf(exe);
@@ -506,6 +508,16 @@ const Map<String, Map<String, String>> _sourcePortClients = <String, Map<String,
   },
   'crysis': <String, String>{
     'crymp-client64.exe': 'CryMP',
+  },
+  'counterstrike16': <String, String>{
+    'xash3d.exe': 'Xash3D FWGS',
+    'xash3d': 'Xash3D FWGS',
+    'xash3d.sh': 'Xash3D FWGS',
+  },
+  'halflife_xash3d': <String, String>{
+    'xash3d.exe': 'Xash3D FWGS',
+    'xash3d': 'Xash3D FWGS',
+    'xash3d.sh': 'Xash3D FWGS',
   },
 };
 

@@ -2,9 +2,541 @@ part of 'rcon_band.dart';
 
 /// The old Rcon panel of the Original looks (12 R17b, pictures `LOOK/02-servers/08-rcon-panel`): places of the old
 /// `RconPanel` in band pixels: Rcon password, field, Connect, Remember, the status; the tab strip at 30; the tab's
-/// parts from 62, its buttons in a 104 px column at the right.
-extension _OldBand on _RconBandState {
-  Widget _old(BuildContext context, String look) {
+/// parts from 62, its buttons in a 104 px column at the right. Mounted only when an Original look is active.
+class _OldRconBand extends StatefulWidget {
+  const _OldRconBand({
+    required this.look,
+    required this.controller,
+    required this.height,
+    this.onConnectServer,
+  });
+
+  final String look;
+  final RconController controller;
+  final double height;
+  final void Function(ListRow row)? onConnectServer;
+
+  @override
+  State<_OldRconBand> createState() => _OldRconBandState();
+}
+
+class _OldRconBandState extends State<_OldRconBand> {
+  final TextEditingController _pw = TextEditingController();
+  final TextEditingController _user = TextEditingController();
+  final TextEditingController _port = TextEditingController();
+  final TextEditingController _input = TextEditingController();
+  final TextEditingController _chatInput = TextEditingController();
+  final TextEditingController _minutes = TextEditingController(text: '0');
+  final TextEditingController _logAddr = TextEditingController();
+  final TextEditingController _logBindPort = TextEditingController();
+  final TextEditingController _mapsFilter = TextEditingController();
+  final TextEditingController _bansFilter = TextEditingController();
+  final TextEditingController _oldSearch = TextEditingController();
+  late final FocusNode _inputFocus = FocusNode(debugLabel: 'rcon input', onKeyEvent: _inputKey);
+  final FocusNode _chatFocus = FocusNode(debugLabel: 'rcon chat input');
+  final FocusNode _oldSearchFocus = FocusNode(debugLabel: 'rcon old search');
+
+  int _tab = 0;
+  Set<int> _selectedPlayers = <int>{};
+  int _player = -1, _map = -1, _ban = -1;
+  String _selectedMapName = '';
+  String _selectedBanKey = '';
+  String _mapCmdOverride = '';
+  bool _oldSearchOpen = false;
+  int _oldSearchMatchIdx = 0;
+  int _seenSearchSeq = 0;
+
+  List<String> _playerKeys = const <String>[];
+  List<String> _mapKeys = const <String>[];
+  List<String> _banKeys = const <String>[];
+  bool _kickAll = false;
+  String _shownKey = '';
+  int _prefilled = 0;
+  int _pwSyncSeq = 0;
+
+  RconController get _c => widget.controller;
+
+  @override
+  void initState() {
+    super.initState();
+    _seenSearchSeq = _c.consoleSearchSeq;
+    _pwSyncSeq = _c.passwordSyncSeq;
+    _c.addListener(_sync);
+    _c.consoleSearchTick.addListener(_onConsoleSearchRequest);
+    _logAddr.text = _c.logAddress;
+    _logBindPort.text = _c.logBindPort > 0 ? '${_c.logBindPort}' : '';
+    _c.setLogTabActive(_tab == 5);
+    _apply(rebuild: false);
+  }
+
+  @override
+  void didUpdateWidget(_OldRconBand old) {
+    super.didUpdateWidget(old);
+    if (!identical(old.controller, widget.controller)) {
+      old.controller.setLogTabActive(null);
+      old.controller.removeListener(_sync);
+      old.controller.consoleSearchTick.removeListener(_onConsoleSearchRequest);
+      _seenSearchSeq = widget.controller.consoleSearchSeq;
+      _pwSyncSeq = widget.controller.passwordSyncSeq;
+      widget.controller.addListener(_sync);
+      widget.controller.consoleSearchTick.addListener(_onConsoleSearchRequest);
+      _logAddr.text = _c.logAddress;
+      _logBindPort.text = _c.logBindPort > 0 ? '${_c.logBindPort}' : '';
+      _c.setLogTabActive(_tab == 5);
+      _apply(rebuild: false);
+    }
+  }
+
+  void _onConsoleSearchRequest() {
+    if (!mounted) {
+      return;
+    }
+    final seq = _c.consoleSearchSeq;
+    if (seq == _seenSearchSeq) {
+      return;
+    }
+    _seenSearchSeq = seq;
+    final delta = _c.consoleSearchDelta;
+    setState(() {
+      _tab = 0;
+      if (delta == 0 || !_oldSearchOpen) {
+        _oldSearchOpen = true;
+        _oldSearchMatchIdx = 0;
+      } else {
+        final matches = _oldConsoleMatches();
+        if (matches.isNotEmpty) {
+          _oldSearchMatchIdx = (_oldSearchMatchIdx + delta) % matches.length;
+          if (_oldSearchMatchIdx < 0) {
+            _oldSearchMatchIdx += matches.length;
+          }
+        }
+      }
+    });
+    if (_oldSearchOpen) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) {
+          _oldSearchFocus.requestFocus();
+        }
+      });
+    }
+  }
+
+  List<int> _oldConsoleMatches() {
+    final q = _oldSearch.text.trim().toLowerCase();
+    if (q.isEmpty) {
+      return const <int>[];
+    }
+    final out = <int>[];
+    final lines = _c.console.lines;
+    for (var i = 0; i < lines.length; i++) {
+      if (Q3Text.plain(lines[i]).toLowerCase().contains(q)) {
+        out.add(i);
+      }
+    }
+    return out;
+  }
+
+  static int _keep(int sel, List<String> before, List<String> now) {
+    if (sel < 0 || sel >= before.length) {
+      return -1;
+    }
+    if (sel < now.length && now[sel] == before[sel]) {
+      return sel;
+    }
+    return now.indexOf(before[sel]);
+  }
+
+  void _sync() => _apply(rebuild: true);
+
+  void _apply({required bool rebuild}) {
+    final k = _c.row?.key ?? '';
+    if (k != _shownKey) {
+      _shownKey = k;
+      _pw.text = _c.password;
+      _user.text = _c.user;
+      _port.text = _c.rconPort;
+      _player = _map = _ban = -1;
+      _selectedPlayers = <int>{};
+      _selectedMapName = '';
+      _selectedBanKey = '';
+      _mapCmdOverride = '';
+    }
+    if (_c.passwordSyncSeq != _pwSyncSeq) {
+      _pwSyncSeq = _c.passwordSyncSeq;
+      _pw.text = _c.password;
+    }
+    if (_tab == 1 && _c.unreadAdminAlerts > 0) {
+      _c.clearAdminAlerts();
+    }
+    final players = <String>[for (final p in _c.players) '${p.slot}|${p.id}|${p.name}|${p.address}'];
+    final maps = <String>[for (final x in _c.maps) x.$2];
+    final bans = <String>[for (final x in _c.bans) '${x.kind}|${x.value}'];
+
+    final nextSel = <int>{};
+    for (final idx in _selectedPlayers) {
+      final kept = _keep(idx, _playerKeys, players);
+      if (kept >= 0) {
+        nextSel.add(kept);
+      }
+    }
+    _selectedPlayers = nextSel;
+    _player = _keep(_player, _playerKeys, players);
+    if (_player >= 0 && _selectedPlayers.isEmpty) {
+      _selectedPlayers = <int>{_player};
+    }
+    _map = _keep(_map, _mapKeys, maps);
+    _ban = _keep(_ban, _banKeys, bans);
+    _playerKeys = players;
+    _mapKeys = maps;
+    _banKeys = bans;
+
+    if (_c.logAddress != _logAddr.text && _c.logging) {
+      _logAddr.text = _c.logAddress;
+    }
+    if (_c.prefilled != _prefilled) {
+      _prefilled = _c.prefilled;
+      _pw.text = _c.password;
+      _input.text = _c.draft;
+      _tab = _c.startTab.clamp(0, rconTabs.length - 1);
+      _c.setLogTabActive(_tab == 5);
+      if (_c.draft.isNotEmpty) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) {
+            _inputFocus.requestFocus();
+            _input.selection = TextSelection.collapsed(offset: _input.text.length);
+          }
+        });
+      }
+      if (rebuild && mounted) {
+        setState(() {});
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    _c.setLogTabActive(null);
+    _c.removeListener(_sync);
+    _c.consoleSearchTick.removeListener(_onConsoleSearchRequest);
+    _pw.dispose();
+    _user.dispose();
+    _port.dispose();
+    _input.dispose();
+    _chatInput.dispose();
+    _minutes.dispose();
+    _logAddr.dispose();
+    _logBindPort.dispose();
+    _mapsFilter.dispose();
+    _bansFilter.dispose();
+    _oldSearch.dispose();
+    _inputFocus.dispose();
+    _chatFocus.dispose();
+    _oldSearchFocus.dispose();
+    super.dispose();
+  }
+
+  KeyEventResult _inputKey(FocusNode n, KeyEvent e) {
+    if (e is! KeyDownEvent && e is! KeyRepeatEvent) {
+      return KeyEventResult.ignored;
+    }
+    if (e.logicalKey == LogicalKeyboardKey.tab && _c.connected && _input.text.trim().isNotEmpty) {
+      applyRconCompletion(_c, _input);
+      return KeyEventResult.handled;
+    }
+    if (e.logicalKey == LogicalKeyboardKey.arrowUp || e.logicalKey == LogicalKeyboardKey.arrowDown) {
+      if (!_c.hasSessionHistory) {
+        return KeyEventResult.ignored;
+      }
+      final t = e.logicalKey == LogicalKeyboardKey.arrowUp
+          ? _c.historyUp(current: _input.text)
+          : _c.historyDown(current: _input.text);
+      _input.value = TextEditingValue(text: t, selection: TextSelection.collapsed(offset: t.length));
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
+  }
+
+  void _connect() {
+    if (_c.state != RconState.off) {
+      _c.disconnect();
+      return;
+    }
+    if (_c.row == null) {
+      return;
+    }
+    _c.password = _pw.text;
+    _c.user = _user.text;
+    _c.rconPort = _port.text;
+    unawaited(_c.connect());
+  }
+
+  void _connectOnEnter() {
+    if (_c.state == RconState.off) {
+      _connect();
+    }
+  }
+
+  void _toggleLog() {
+    if (_c.logging || _c.startingLog) {
+      unawaited(_c.stopLog());
+    } else {
+      _c.setLogAddress(_logAddr.text);
+      final portText = _logBindPort.text.trim();
+      if (portText.isEmpty || portText == '0') {
+        _c.setLogBindPort(0);
+      } else {
+        final parsed = rconPortOf(portText);
+        if (parsed == null) {
+          _c.status = 'Log port: a number from 1 to 65535.';
+          _c.statusBad = true;
+          _c.addConsoleNote(_c.status);
+          return;
+        }
+        _c.setLogBindPort(parsed);
+      }
+      unawaited(_c.startLog());
+    }
+  }
+
+  void _send() {
+    final t = _input.text;
+    if (t.trim().isEmpty || !_c.connected) {
+      return;
+    }
+    _input.clear();
+    unawaited(_c.send(t));
+  }
+
+  void _sendChat() {
+    final t = _chatInput.text;
+    if (t.trim().isEmpty || !_c.connected) {
+      return;
+    }
+    _chatInput.clear();
+    unawaited(_c.sendChat(t));
+  }
+
+  void _openTab(int i) {
+    setState(() => _tab = i);
+    _c.onWorkspaceTabSelected(i);
+    if (!_c.connected) {
+      return;
+    }
+    switch (i) {
+      case 2:
+        unawaited(_c.loadPlayers());
+      case 3:
+        unawaited(_c.loadMaps());
+      case 4:
+        unawaited(_c.loadBans());
+    }
+  }
+
+  String get _server => Q3Text.plain(_c.row?.row.name ?? '').trim();
+
+  VoidCallback? get _connectCallback {
+    final r = _c.row;
+    if (r == null) {
+      return null;
+    }
+    final cb = widget.onConnectServer;
+    if (cb != null) {
+      return () => cb(r);
+    }
+    final hook = rconJoinRowHook;
+    return hook != null ? () => hook(r) : null;
+  }
+
+  Future<bool> _ask(String title, String text, String yes) async {
+    final b = await AppJoinUi(() => context, iconOf: (_) => '').ask(title, text, <String>[yes, 'Cancel']);
+    return b == yes && mounted;
+  }
+
+  List<RconPlayer> get _chosenPlayers {
+    if (_selectedPlayers.isNotEmpty) {
+      final sorted = _selectedPlayers.toList()..sort();
+      return <RconPlayer>[
+        for (final i in sorted)
+          if (i >= 0 && i < _c.players.length) _c.players[i],
+      ];
+    }
+    if (_player >= 0 && _player < _c.players.length) {
+      return <RconPlayer>[_c.players[_player]];
+    }
+    return const <RconPlayer>[];
+  }
+
+  bool _stillTarget(RconController ctl, String? rowKey) =>
+      mounted && identical(_c, ctl) && rconTargetStillValid(ctl, rowKey);
+
+  static bool _playerStillPresent(RconController ctl, RconPlayer p) =>
+      ctl.players.any((x) => rconSamePlayer(x, p));
+
+  Future<void> _kick() async {
+    final ctl = _c;
+    final rowKey = ctl.row?.key;
+    final chosen = _chosenPlayers;
+    if (chosen.isEmpty) {
+      return;
+    }
+    if (chosen.length == 1) {
+      final p = chosen.first;
+      if (await _ask('Kick player', 'Kick ${Q3Text.plain(p.name)} from $_server?', 'Kick') &&
+          _stillTarget(ctl, rowKey) &&
+          _playerStillPresent(ctl, p)) {
+        await ctl.kick(p);
+      }
+      return;
+    }
+    if (await _ask('Kick player', 'Kick ${chosen.length} players from $_server?', 'Kick') && _stillTarget(ctl, rowKey)) {
+      final still = <RconPlayer>[for (final p in chosen) if (_playerStillPresent(ctl, p)) p];
+      if (still.isNotEmpty) {
+        await ctl.kickPlayers(still);
+      }
+    }
+  }
+
+  Future<void> _banPlayer() async {
+    final ctl = _c;
+    final rowKey = ctl.row?.key;
+    final chosen = _chosenPlayers;
+    if (chosen.isEmpty) {
+      return;
+    }
+    final minutesText = _minutes.text;
+    final min = banMinutes(minutesText);
+    if (min == null) {
+      await ctl.ban(chosen.first, minutesText);
+      return;
+    }
+    final how = min == 0 ? 'permanently' : 'for $min minutes';
+    if (chosen.length == 1) {
+      final p = chosen.first;
+      if (await _ask('Ban player', 'Ban ${Q3Text.plain(p.name)} $how?', 'Ban') &&
+          _stillTarget(ctl, rowKey) &&
+          _playerStillPresent(ctl, p)) {
+        await ctl.ban(p, minutesText);
+      }
+      return;
+    }
+    if (await _ask('Ban player', 'Ban ${chosen.length} players $how and kick?', 'Ban') && _stillTarget(ctl, rowKey)) {
+      final still = <RconPlayer>[for (final p in chosen) if (_playerStillPresent(ctl, p)) p];
+      if (still.isNotEmpty) {
+        await ctl.banPlayers(still, min, byIp: false, kick: true);
+      }
+    }
+  }
+
+  void _playersContextMenu(Set<int> indices, Offset at) {
+    final ctl = _c;
+    final rowKey = ctl.row?.key;
+    final sorted = indices.toList()..sort();
+    final list = <RconPlayer>[
+      for (final i in sorted)
+        if (i >= 0 && i < ctl.players.length) ctl.players[i],
+    ];
+    if (list.isEmpty) {
+      return;
+    }
+    final entries = buildRconPlayerContextMenu(
+      context: context,
+      controller: ctl,
+      selected: list,
+      ask: _ask,
+      validateTarget: () => _stillTarget(ctl, rowKey),
+      onConnectServer: _connectCallback,
+    );
+    showMenuAt(context, at, entries, minWidth: 190);
+  }
+
+  String get _chosenMap =>
+      _selectedMapName.isNotEmpty ? _selectedMapName : (_map >= 0 && _map < _c.maps.length ? _c.maps[_map].$2 : '');
+
+  void _mapsFiltered() => setState(() {
+    final name = _chosenMap;
+    if (name.isNotEmpty && !filteredRconMapNames(_c.allMaps, _mapsFilter.text).contains(name)) {
+      _selectedMapName = '';
+      _map = -1;
+    }
+  });
+
+  void _bansFiltered() => setState(() {
+    final b = _chosenBan;
+    if (b != null && !_filteredBans.contains(b)) {
+      _selectedBanKey = '';
+      _ban = -1;
+    }
+  });
+
+  Future<void> _change([String? explicitMap]) async {
+    final ctl = _c;
+    final rowKey = ctl.row?.key;
+    final mapName = explicitMap ?? _chosenMap;
+    if (mapName.isEmpty) {
+      return;
+    }
+    final override = _mapCmdOverride.trim();
+    final effectiveCmd = override.isEmpty ? ctl.detectedMapChangeCommand : override;
+    final willKickAll = _kickAll && ctl.hasKickChange && effectiveCmd != 'amx_map' && effectiveCmd != 'sm_map';
+    final prompt = willKickAll
+        ? 'Change the level of $_server to $mapName (kick all players)?'
+        : 'Change the level of $_server to $mapName?';
+    if (await _ask('Change level', prompt, 'Change level') && _stillTarget(ctl, rowKey)) {
+      await ctl.changeMap(mapName, kickAll: willKickAll, overrideCmd: override.isEmpty ? null : override);
+    }
+  }
+
+  List<RconBan> get _filteredBans {
+    final q = _bansFilter.text.trim().toLowerCase();
+    if (q.isEmpty) {
+      return _c.bans;
+    }
+    return <RconBan>[
+      for (final b in _c.bans)
+        if (b.value.toLowerCase().contains(q) || b.kind.toLowerCase().contains(q) || b.info.toLowerCase().contains(q)) b,
+    ];
+  }
+
+  RconBan? get _chosenBan {
+    if (_selectedBanKey.isNotEmpty) {
+      for (final b in _c.bans) {
+        if ('${b.kind}|${b.value}' == _selectedBanKey) {
+          return b;
+        }
+      }
+    }
+    return _ban >= 0 && _ban < _c.bans.length ? _c.bans[_ban] : null;
+  }
+
+  Future<void> _unban([RconBan? explicit]) async {
+    final ctl = _c;
+    final rowKey = ctl.row?.key;
+    final b = explicit ?? _chosenBan;
+    if (b == null) {
+      return;
+    }
+    if (await _ask('Unban', 'Lift the ban of ${b.value}?', 'Unban') &&
+        _stillTarget(ctl, rowKey) &&
+        ctl.bans.any((x) => x.kind == b.kind && x.value == b.value)) {
+      await ctl.unban(b);
+    }
+  }
+
+  void _openUndocked() {
+    unawaited(
+      openUndockedConsoleWindow(
+        context,
+        controller: _c,
+        onConnectServer: widget.onConnectServer,
+      ),
+    );
+  }
+
+  void _redraw(VoidCallback f) => setState(f);
+
+  @override
+  Widget build(BuildContext context) {
+    final look = widget.look;
     final k = OldInk.of(context, look);
     final win = k.window;
     return ListenableBuilder(
@@ -141,7 +673,7 @@ extension _OldBand on _RconBandState {
                     width: 64,
                     height: 24,
                   ),
-                  button('rcon:undock', 'Undock', w - 64, 30, _openUndocked, width: 64),
+                  button('rcon:undock', 'Undock', w - 64, 30, when(_c.row != null, _openUndocked), width: 64),
                 ]);
               } else {
                 // Keep Find, Complete, History, and Undock reachable in narrower windows.
@@ -202,6 +734,7 @@ extension _OldBand on _RconBandState {
                               MenuEntry(
                                 'Undock',
                                 key: const ValueKey<String>('rcon:undock'),
+                                enabled: _c.row != null,
                                 onTap: _openUndocked,
                               ),
                             ],
@@ -323,10 +856,22 @@ extension _OldBand on _RconBandState {
                 button('rcon:send', 'Send', w - 66, top + ch - 25, when(_c.connected, _send), width: 64),
               ]);
             case 1:
-              final chatLines = <String>[for (final msg in _c.chatMessages) msg.format()];
-              final chatHint = chatLines.isEmpty
-                  ? (!_c.connected ? 'Connect and start the live log to see in-game chat.' : 'Waiting for chat messages ...')
-                  : '';
+              final chatMsgs = _c.chatMessages;
+              final chatLines = <String>[for (final msg in chatMsgs) msg.format()];
+              final String chatHint;
+              if (chatLines.isNotEmpty) {
+                chatHint = '';
+              } else if (!_c.connected) {
+                chatHint = 'Connect to see in-game chat.';
+              } else if (!_c.canLog) {
+                chatHint = 'Live log not available.';
+              } else if (_c.startingLog) {
+                chatHint = 'Starting live log ...';
+              } else if (_c.logging) {
+                chatHint = _c.logDroppedPackets > 0 ? _c.logCompactStatus : 'Waiting for chat messages ...';
+              } else {
+                chatHint = _c.logAutoSkipHint.isNotEmpty ? _c.logAutoSkipHint : 'Log off';
+              }
               parts.addAll(<Widget>[
                 at(
                   0,
@@ -339,9 +884,19 @@ extension _OldBand on _RconBandState {
                           lines: chatLines,
                           count: chatLines.length,
                           revision: _c.chatRevision,
+                          parseColors: false,
+                          steamIdOf: (idx) => idx >= 0 && idx < chatMsgs.length ? chatMsgs[idx].steamId : null,
                           onClear: () => _redraw(_c.clearChat),
                         )
-                      : _OldLog(key: const ValueKey<String>('rcon:chat-list'), look: look, ink: k, lines: <String>[chatHint], count: 1, dim: true),
+                      : _OldLog(
+                          key: const ValueKey<String>('rcon:chat-list'),
+                          look: look,
+                          ink: k,
+                          lines: <String>[chatHint],
+                          count: 1,
+                          dim: true,
+                          parseColors: false,
+                        ),
                   width: w,
                   height: ch - 28,
                 ),
@@ -360,10 +915,18 @@ extension _OldBand on _RconBandState {
                       _chatFocus.requestFocus();
                     },
                   ),
-                  width: w - 72,
+                  width: math.max(40.0, w - 156),
                   height: 22,
                 ),
-                button('rcon:chat-send', 'Send', w - 66, top + ch - 25, when(_c.connected, _sendChat), width: 64),
+                button('rcon:chat-send', 'Send', w - 150, top + ch - 25, when(_c.connected, _sendChat), width: 64),
+                button(
+                  'rcon:log',
+                  _c.logging || _c.startingLog ? 'Stop log' : 'Start log',
+                  w - 80,
+                  top + ch - 25,
+                  when(_c.connected && _c.canLog, _toggleLog),
+                  width: 80,
+                ),
               ]);
             case 2:
               final sel = on && _player >= 0;
@@ -558,16 +1121,28 @@ extension _OldBand on _RconBandState {
                         return;
                       }
                       final b = filteredBans[i];
+                      final ctl = _c;
+                      final expectedRowKey = ctl.row?.key;
                       _redraw(() {
                         _selectedBanKey = '${b.kind}|${b.value}';
-                        _ban = _c.bans.indexOf(b);
+                        _ban = ctl.bans.indexOf(b);
                       });
                       showMenuAt(
                         context,
                         atPos,
                         <MenuEntry>[
                           MenuEntry('Copy', onTap: () => unawaited(Clipboard.setData(ClipboardData(text: b.value)))),
-                          MenuEntry('Unban', enabled: on, onTap: () => unawaited(_unban(b))),
+                          MenuEntry(
+                            'Unban',
+                            enabled: on,
+                            onTap: () {
+                              if (!_stillTarget(ctl, expectedRowKey) ||
+                                  !ctl.bans.any((x) => x.kind == b.kind && x.value == b.value)) {
+                                return;
+                              }
+                              unawaited(_unban(b));
+                            },
+                          ),
                         ],
                         minWidth: 140,
                         anchorRect: Rect.fromLTWH(atPos.dx, atPos.dy, 0, 0),
@@ -602,9 +1177,13 @@ extension _OldBand on _RconBandState {
             case 5:
               final hint = _c.connected && !_c.canLog
                   ? rconLogOnly
-                  : (_c.log.isEmpty ? (_c.connected ? 'Press Start log to see the server log here.' : 'Connect and press Start log to see the server log here.') : '');
+                  : (_c.log.isEmpty
+                      ? (_c.connected
+                          ? (_c.startingLog ? 'Starting live log ...' : 'Press Start log to see the server log here.')
+                          : 'Connect and press Start log to see the server log here.')
+                      : '');
               final isInternet = _c.logMode == RconLogAddressMode.internet;
-              final canEditSetup = !_c.logging;
+              final canEditSetup = !_c.logging && !_c.startingLog;
               parts.addAll(<Widget>[
                 at(
                   0,
@@ -616,6 +1195,7 @@ extension _OldBand on _RconBandState {
                           ink: k,
                           lines: _c.log,
                           count: _c.log.length,
+                          revision: _c.logRevision,
                           dim: false,
                           onClear: () => _redraw(_c.log.clear),
                         )
@@ -623,98 +1203,158 @@ extension _OldBand on _RconBandState {
                   width: lw,
                   height: ch,
                 ),
-                _logButton(look, sx, top),
-                if (_c.canLog) ...<Widget>[
-                  button(
-                    'rcon:log-mode-toggle',
-                    isInternet ? 'Internet' : 'LAN',
-                    sx,
-                    top + 30,
-                    canEditSetup
-                        ? () => _c.setLogMode(isInternet ? RconLogAddressMode.lan : RconLogAddressMode.internet)
-                        : null,
-                  ),
-                  at(
-                    sx,
-                    top + 60,
-                    CheckLabel(
-                      'UPnP',
-                      key: const ValueKey<String>('rcon:log-upnp'),
-                      checked: _c.upnpEnabled,
-                      onChanged: canEditSetup && isInternet ? _c.setUpnpEnabled : null,
+                at(
+                  sx,
+                  top,
+                  SingleChildScrollView(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: <Widget>[
+                        SizedBox(
+                          width: 104,
+                          height: 24,
+                          child: _oldButton(
+                            look,
+                            'rcon:log',
+                            _c.logging || _c.startingLog ? 'Stop log' : 'Start log',
+                            104,
+                            _c.connected && _c.canLog ? _toggleLog : null,
+                          ),
+                        ),
+                        if (_c.canLog) ...<Widget>[
+                          const SizedBox(height: 6),
+                          SizedBox(
+                            width: 104,
+                            height: 24,
+                            child: _oldButton(
+                              look,
+                              'rcon:log-mode-toggle',
+                              isInternet ? 'Internet' : 'LAN',
+                              104,
+                              canEditSetup
+                                  ? () => _c.setLogMode(isInternet ? RconLogAddressMode.lan : RconLogAddressMode.internet)
+                                  : null,
+                            ),
+                          ),
+                          const SizedBox(height: 6),
+                          CheckLabel(
+                            'UPnP',
+                            key: const ValueKey<String>('rcon:log-upnp'),
+                            checked: _c.upnpEnabled,
+                            onChanged: canEditSetup && isInternet ? _c.setUpnpEnabled : null,
+                          ),
+                          const SizedBox(height: 4),
+                          CheckLabel(
+                            'Start on connect',
+                            key: const ValueKey<String>('rcon:log-start-on-connect'),
+                            checked: _c.startLogOnConnect,
+                            onChanged: _c.setStartLogOnConnect,
+                          ),
+                          const SizedBox(height: 4),
+                          CheckLabel(
+                            'Save log to disk',
+                            key: const ValueKey<String>('rcon:log-archive'),
+                            checked: _c.archiveLogs,
+                            onChanged: _c.setArchiveLogs,
+                          ),
+                          const SizedBox(height: 4),
+                          CheckLabel(
+                            'Re-log',
+                            key: const ValueKey<String>('rcon:log-relog'),
+                            checked: _c.relogOnMapChange,
+                            onChanged: _c.setRelogOnMapChange,
+                          ),
+                          const SizedBox(height: 6),
+                          SizedBox(
+                            width: 104,
+                            height: 22,
+                            child: SkinField(
+                              key: const ValueKey<String>('rcon:log-port'),
+                              controller: _logBindPort,
+                              placeholder: 'Port (auto)',
+                              maxLength: 5,
+                              heightPx: 22,
+                              enabled: canEditSetup,
+                              onChanged: (v) {
+                                final trimmed = v.trim();
+                                if (trimmed.isEmpty || trimmed == '0') {
+                                  _c.setLogBindPort(0);
+                                } else {
+                                  final p = rconPortOf(trimmed);
+                                  if (p != null) {
+                                    _c.setLogBindPort(p);
+                                  }
+                                }
+                              },
+                            ),
+                          ),
+                          const SizedBox(height: 4),
+                          SizedBox(
+                            width: 104,
+                            height: 22,
+                            child: SkinField(
+                              key: const ValueKey<String>('rcon:log-addr'),
+                              controller: _logAddr,
+                              placeholder: 'IP Address',
+                              maxLength: 21,
+                              heightPx: 22,
+                              enabled: canEditSetup,
+                              onChanged: _c.setLogAddress,
+                            ),
+                          ),
+                          if (_c.logPortInUseError != null) ...<Widget>[
+                            const SizedBox(height: 6),
+                            SizedBox(
+                              width: 104,
+                              height: 24,
+                              child: _oldButton(
+                                look,
+                                'rcon:log-use-auto-port',
+                                'Use auto port',
+                                104,
+                                () => unawaited(_c.useAutoLogPort()),
+                              ),
+                            ),
+                          ],
+                          const SizedBox(height: 6),
+                          SizedBox(
+                            width: 104,
+                            height: 24,
+                            child: _oldButton(
+                              look,
+                              'rcon:log-open-folder',
+                              'Open logs folder',
+                              104,
+                              _c.logsFolderExists ? _c.openLogsFolder : null,
+                            ),
+                          ),
+                          if (_c.logging) ...<Widget>[
+                            const SizedBox(height: 6),
+                            OldText(
+                              '${_c.loggingHttp ? 'Listening HTTP on' : 'Listening on'} ${_c.logWhere}',
+                              look: look,
+                              color: k.dim,
+                              size: 11,
+                              width: 104,
+                            ),
+                          ],
+                        ] else if (_c.logging) ...<Widget>[
+                          const SizedBox(height: 6),
+                          OldText(
+                            '${_c.loggingHttp ? 'Listening HTTP on' : 'Listening on'} ${_c.logWhere}',
+                            look: look,
+                            color: k.dim,
+                            size: 11,
+                            width: 104,
+                          ),
+                        ],
+                      ],
                     ),
                   ),
-                  at(
-                    sx,
-                    top + 80,
-                    CheckLabel(
-                      'Archive',
-                      key: const ValueKey<String>('rcon:log-archive'),
-                      checked: _c.archiveLogs,
-                      onChanged: _c.setArchiveLogs,
-                    ),
-                  ),
-                  at(
-                    sx,
-                    top + 100,
-                    CheckLabel(
-                      'Re-log',
-                      key: const ValueKey<String>('rcon:log-relog'),
-                      checked: _c.relogOnMapChange,
-                      onChanged: _c.setRelogOnMapChange,
-                    ),
-                  ),
-                  at(
-                    sx,
-                    top + 122,
-                    SkinField(
-                      key: const ValueKey<String>('rcon:log-port'),
-                      controller: _logBindPort,
-                      placeholder: 'Port (auto)',
-                      maxLength: 5,
-                      heightPx: 22,
-                      enabled: canEditSetup,
-                      onChanged: (v) {
-                        final trimmed = v.trim();
-                        if (trimmed.isEmpty || trimmed == '0') {
-                          _c.setLogBindPort(0);
-                        } else {
-                          final p = rconPortOf(trimmed);
-                          if (p != null) {
-                            _c.setLogBindPort(p);
-                          }
-                        }
-                      },
-                    ),
-                    width: 104,
-                    height: 22,
-                  ),
-                  at(
-                    sx,
-                    top + 148,
-                    SkinField(
-                      key: const ValueKey<String>('rcon:log-addr'),
-                      controller: _logAddr,
-                      placeholder: 'IP Address',
-                      maxLength: 21,
-                      heightPx: 22,
-                      enabled: canEditSetup,
-                      onChanged: (v) => _c.logAddress = v,
-                    ),
-                    width: 104,
-                    height: 22,
-                  ),
-                  if (_c.logging)
-                    text(
-                      sx,
-                      top + 176,
-                      '${_c.loggingHttp ? 'Listening HTTP on' : 'Listening on'} ${_c.logWhere}',
-                      k.dim,
-                      size: 11,
-                      width: 112,
-                    ),
-                ] else if (_c.logging)
-                  text(sx, top + 32, '${_c.loggingHttp ? 'Listening HTTP on' : 'Listening on'} ${_c.logWhere}', k.dim, size: 11, width: 112),
+                  width: 108,
+                  height: ch,
+                ),
               ]);
             default:
               final g = _c.match;
@@ -786,7 +1426,7 @@ extension _OldBand on _RconBandState {
     child: _oldButton(
       look,
       'rcon:log',
-      _c.logging ? 'Stop log' : 'Start log',
+      _c.logging || _c.startingLog ? 'Stop log' : 'Start log',
       104,
       _c.connected && _c.canLog ? _toggleLog : null,
     ),
@@ -881,6 +1521,8 @@ class _OldLog extends StatefulWidget {
     this.revision = 0,
     this.activeLineIndex = -1,
     this.dim = false,
+    this.parseColors = true,
+    this.steamIdOf,
     this.onClear,
   });
 
@@ -893,6 +1535,12 @@ class _OldLog extends StatefulWidget {
 
   /// A hint in the dim colour.
   final bool dim;
+
+  /// Whether Quake `^1` color tags are parsed (false for chat lines to stop color injection).
+  final bool parseColors;
+
+  /// Optional SteamID lookup per source line index (used by Chat tab's Copy SteamID context menu).
+  final String? Function(int lineIndex)? steamIdOf;
   final VoidCallback? onClear;
 
   @override
@@ -933,7 +1581,7 @@ class _OldLogState extends State<_OldLog> {
         var activePiece = -1;
         for (var i = 0; i < n; i++) {
           final line = widget.lines[i];
-          final wrapped = _wrapped[line] ??= wrapOldConsoleLine(look, line, wrapW);
+          final wrapped = _wrapped[line] ??= wrapOldConsoleLine(look, line, wrapW, parseColors: widget.parseColors);
           if (i == widget.activeLineIndex && activePiece < 0) {
             activePiece = pieces.length;
           }
@@ -987,9 +1635,35 @@ class _OldLogState extends State<_OldLog> {
                 : (d) {
                     final row = _top + ((d.localPosition.dy - 3) / 14).floor();
                     final clicked = row >= 0 && row < sourceLines.length ? sourceLines[row] : null;
+                    final clickedIdx = row >= 0 && row < sourceIdx.length ? sourceIdx[row] : -1;
+                    final sid = clickedIdx >= 0 ? (widget.steamIdOf?.call(clickedIdx) ?? '') : '';
                     showMenuAt(context, d.globalPosition, <MenuEntry>[
-                      if (clicked != null) MenuEntry('Copy line', onTap: () => unawaited(Clipboard.setData(ClipboardData(text: Q3Text.plain(clicked))))),
-                      MenuEntry('Copy all', enabled: n > 0, onTap: () => unawaited(Clipboard.setData(ClipboardData(text: widget.lines.take(n).map(Q3Text.strip).join(String.fromCharCode(10)))))),
+                      if (clicked != null)
+                        MenuEntry(
+                          'Copy line',
+                          onTap: () => unawaited(
+                            Clipboard.setData(
+                              ClipboardData(text: widget.parseColors ? Q3Text.plain(clicked) : clicked),
+                            ),
+                          ),
+                        ),
+                      if (sid.isNotEmpty)
+                        MenuEntry(
+                          'Copy SteamID',
+                          onTap: () => unawaited(Clipboard.setData(ClipboardData(text: sid))),
+                        ),
+                      MenuEntry(
+                        'Copy all',
+                        enabled: n > 0,
+                        onTap: () => unawaited(
+                          Clipboard.setData(
+                            ClipboardData(
+                              text: (widget.parseColors ? widget.lines.take(n).map(Q3Text.strip) : widget.lines.take(n))
+                                  .join(String.fromCharCode(10)),
+                            ),
+                          ),
+                        ),
+                      ),
                       MenuEntry('Clear', enabled: n > 0, onTap: widget.onClear),
                     ]);
                   },
@@ -1026,6 +1700,7 @@ class _OldLogState extends State<_OldLog> {
                 sel,
                 red,
                 widget.dim,
+                widget.parseColors,
                 widget.activeLineIndex,
                 _top,
                 vis,
@@ -1050,11 +1725,16 @@ class _OldLogState extends State<_OldLog> {
                   if (isActive) {
                     oldFill(c, sel, 2, rowTop, w - 4, 14);
                   }
-                  var px = 7.0;
-                  for (final (s, code) in nameRuns(pieces[i])) {
-                    final col = isActive ? k.white : (widget.dim ? k.dim : (code == '1' ? red : k.base));
-                    PxPaint.text(c, look, s, col, px, y, size: 11, raw: true);
-                    px += PxPaint.width(look, s, size: 11, raw: true);
+                  if (!widget.parseColors) {
+                    final col = isActive ? k.white : (widget.dim ? k.dim : k.base);
+                    PxPaint.text(c, look, pieces[i], col, 7.0, y, size: 11, raw: true);
+                  } else {
+                    var px = 7.0;
+                    for (final (s, code) in nameRuns(pieces[i])) {
+                      final col = isActive ? k.white : (widget.dim ? k.dim : (code == '1' ? red : k.base));
+                      PxPaint.text(c, look, s, col, px, y, size: 11, raw: true);
+                      px += PxPaint.width(look, s, size: 11, raw: true);
+                    }
                   }
                 }
                 c.restore();
@@ -1074,8 +1754,8 @@ class _OldLogState extends State<_OldLog> {
 /// doubling and halving the prefix (a prefix never measures less than a shorter one), so a line of 60000 characters
 /// without a blank costs a few measures per piece.
 @visibleForTesting
-List<String> wrapOldConsoleLine(String look, String line, double width) {
-  bool fits(String s) => PxPaint.width(look, Q3Text.strip(s), size: 11, raw: true) <= width;
+List<String> wrapOldConsoleLine(String look, String line, double width, {bool parseColors = true}) {
+  bool fits(String s) => PxPaint.width(look, parseColors ? Q3Text.strip(s) : s, size: 11, raw: true) <= width;
   final out = <String>[];
   var cur = '';
   for (final word in line.replaceAll('\t', ' ').split(' ')) {

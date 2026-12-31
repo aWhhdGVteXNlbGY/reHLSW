@@ -120,7 +120,11 @@ class StartPlan {
 const String noProgramText = 'No program to start. Choose it in Options.';
 const String incompleteText = 'The install is not finished.';
 const String steamNotOpenText = 'Steam could not be opened. Is Steam installed?';
+const String steamModsTooLongText =
+    'Too many mods for a Steam URL. Open the game through its launcher or make sure Steam is installed locally.';
+const String steamManualModReplacedText = 'Launch options already set -mod=. Server mods will be used instead.';
 const String optionsDroppedText = 'Started without the launch options: they do not fit a Steam link.';
+const String warmPasswordNotSentText = 'Password could not be sent to the running game. Enter it in-game.';
 
 /// hl.exe or hl_linux inside a Steam library: its mods are Steam apps of their own (08 G13).
 bool isSteamGoldSrcExe(String exe) {
@@ -194,6 +198,94 @@ bool isSteamGoldSrcEntry(JoinEntry e) {
       (steamGoldSrcDirectKeys.contains(e.gameKey) || goldSrcEngineApps.contains(e.steamAppId));
 }
 
+/// Shared or wrapper process names that must never match a specific Steam AppID by bare name alone.
+const Set<String> sharedSteamProcessNames = {
+  'hl',
+  'hl.exe',
+  'hl_linux',
+  'hl2',
+  'hl2.exe',
+  'hl2_linux',
+  'hl2_win64',
+  'hl2_win64.exe',
+  'hl2_osx',
+  'cstrike.exe',
+  'steam',
+  'steam.exe',
+  'steamwebhelper',
+  'steamwebhelper.exe',
+  'wine',
+  'wine64',
+  'wineserver',
+  'reaper',
+  'bwrap',
+};
+
+/// Standalone GoldSrc, Source 1, and Source 2 Steam AppIDs whose own base mod folder is implied by the AppID.
+const Map<int, String> ownBaseModBySteamApp = {
+  10: 'cstrike',
+  20: 'tfc',
+  30: 'dod',
+  40: 'dmc',
+  50: 'gearbox',
+  60: 'ricochet',
+  70: 'valve',
+  80: 'czero',
+  100: 'czeror',
+  130: 'bshift',
+  225840: 'svencoop',
+  240: 'cstrike',
+  300: 'dod',
+  320: 'hl2mp',
+  440: 'tf',
+  500: 'left4dead',
+  550: 'left4dead2',
+  730: 'csgo',
+  4465480: 'csgo',
+  4000: 'garrysmod',
+  17500: 'zps',
+  17510: 'ageofchivalry',
+  17520: 'synergy',
+  17570: 'pvkii',
+  17580: 'dystopia',
+  17710: 'nucleardawn',
+  17740: 'empires',
+  70000: 'dinodday',
+  222880: 'insurgency',
+  224260: 'nmrih',
+  253530: 'fortressforever',
+  265630: 'fof',
+  362890: 'bms',
+};
+
+/// Matches [procName] (Windows process name or 15-char Linux `/proc/<pid>/comm`) against [exeName] case-insensitively.
+bool matchesProcessName(String procName, String exeName) {
+  final p = procName.trim().toLowerCase();
+  final base = exeName.trim().replaceAll(r'\', '/').split('/').last.toLowerCase();
+  if (p.isEmpty || base.isEmpty) return false;
+  final pStem = p.endsWith('.exe') ? p.substring(0, p.length - 4) : p;
+  final stem = base.endsWith('.exe') ? base.substring(0, base.length - 4) : base;
+  if (p == base || p == stem || pStem == stem) return true;
+  if (p.length == 15) {
+    if (base.length > 15 && p == base.substring(0, 15)) return true;
+    if (stem.length > 15 && p == stem.substring(0, 15)) return true;
+  }
+  return false;
+}
+
+/// True when [exe] names a unique (non-shared) game executable currently present in [running].
+bool isUniqueSteamExeRunning(String exe, Set<String> running) {
+  if (running.isEmpty) return false;
+  final base = exe.trim().replaceAll(r'\', '/').split('/').last.toLowerCase();
+  if (base.isEmpty) return false;
+  final stem = base.endsWith('.exe') ? base.substring(0, base.length - 4) : base;
+  if (sharedSteamProcessNames.contains(base) || sharedSteamProcessNames.contains(stem)) return false;
+  for (final raw in running) {
+    if (matchesProcessName(raw, base)) return true;
+  }
+  return false;
+}
+
 /// True when [running] reports the target GoldSrc executable of [exe] as already running (case-insensitive,
 /// matching both full filenames like `hl.exe` / `hl_linux` and Windows extension-stripped names like `hl` / `svencoop`).
 bool isGoldSrcExeRunning(String exe, Set<String> running) {
@@ -235,29 +327,54 @@ LaunchSpec steamAppLaunchSpec(String steamExe, int app, List<String> args) {
   return LaunchSpec(steamExe, ['-applaunch', '$app', ...args], dir);
 }
 
-/// The Steam app of an entry (J10c): its own, the id typed in the options, the app of the mod folder of a Steam hl.exe,
-/// else (when Steam was chosen or required by anti-cheat) the game's; 0 = none known.
+/// The Steam app of an entry (J10c): for a Steam hl.exe/hl_linux, resolves strictly within [goldSrcEngineApps]
+/// using the effective local mod folder (else 70, never routing hl.exe mods to standalone apps like 225840);
+/// otherwise its own app id, the id typed in the options, or (when Steam was chosen or required by anti-cheat)
+/// the game's; 0 = none known.
 int steamAppOf(JoinEntry e, GameDef? def, {String folder = '', bool chosen = false}) {
+  if (isSteamGoldSrcExe(e.exe)) {
+    final rawEntryMod = modOfLaunch(e.launchOptions).trim().toLowerCase();
+    final serverMod = folder.trim().toLowerCase();
+    final entryMod = (rawEntryMod == 'valve' && serverMod.isNotEmpty && serverMod != 'valve') ? '' : rawEntryMod;
+    final effectiveMod = (entryMod.isNotEmpty &&
+            (serverMod.isEmpty || entryMod == serverMod || isRenamedGoldSrcModFolder(entryMod, serverMod)))
+        ? entryMod
+        : (serverMod.isNotEmpty ? serverMod : entryMod);
+    final modApp = goldSrcApps[effectiveMod];
+    if (modApp != null && goldSrcEngineApps.contains(modApp)) return modApp;
+    if (effectiveMod.isEmpty) {
+      if (goldSrcEngineApps.contains(e.steamAppId)) return e.steamAppId;
+      final typed = typedSteamApp(e.launcherId);
+      if (goldSrcEngineApps.contains(typed)) return typed;
+      if (def != null && goldSrcEngineApps.contains(def.steamApp)) return def.steamApp;
+    }
+    return 70;
+  }
   if (e.steamAppId > 0) return e.steamAppId;
   if (typedSteamApp(e.launcherId) > 0) return typedSteamApp(e.launcherId);
-  if (isSteamGoldSrcExe(e.exe)) return goldSrcApps[folder.toLowerCase()] ?? (def != null && def.steamApp > 0 ? def.steamApp : 70);
   if (requiresSteamAntiCheat(e, def)) return def!.steamApp;
   return chosen && def != null ? def.steamApp : 0;
 }
 
-/// The launch options as a Steam link carries them (J10d): `-game X` goes when the app is X's own or no Half-Life app at
-/// all (the app names the mod); a mod of Half-Life without an app of its own keeps it.
-List<String> steamOptions(int app, String options) {
-  final t = splitOptions(options);
-  for (var i = t.length - 2; i >= 0; i--) {
-    if (t[i] == '-game') {
-      final own = goldSrcApps[t[i + 1].toLowerCase()];
-      if (own == app || !goldSrcApps.containsValue(app)) t.removeRange(i, i + 2);
-      break;
+/// Strips redundant `-game <mod>` pairs when [app] is a standalone Steam app whose own base mod is `<mod>`.
+List<String> stripOwnSteamGameArg(int app, List<String> args) {
+  final ownMod = ownBaseModBySteamApp[app];
+  if (ownMod == null || args.length < 2) return List<String>.of(args);
+  final out = <String>[];
+  for (var i = 0; i < args.length; i++) {
+    if (args[i].toLowerCase() == '-game' && i + 1 < args.length && args[i + 1].toLowerCase() == ownMod) {
+      i++;
+      continue;
     }
+    out.add(args[i]);
   }
-  return t;
+  return out;
 }
+
+/// The launch options as a Steam launch carries them (J10d): strips `-game <mod>` only when [app] is a standalone
+/// Steam app whose own base mod is `<mod>`, preserving `-game <mod>` for base apps (HL 70, CS:S 240 cspromod,
+/// Source SDK Base 243750/218/215/220).
+List<String> steamOptions(int app, String options) => stripOwnSteamGameArg(app, splitOptions(options));
 
 /// The link Launch opens: `steam://rungameid/N`, with options `steam://run/N//OPTIONS/`; options that do not fit a link
 /// (over its limit) are left out.
@@ -278,6 +395,7 @@ bool joinsBySteam(JoinEntry e, {bool launcherDirect = false, GameDef? def}) =>
 /// (the server's game for a join). [launcherDirect]: a launcher game set to Start the game directly (J7).
 /// [steamClientExe]: local Steam binary (`steam.exe` / `steam`) used to run `-applaunch <app> <args...>` directly
 /// without the 1500-char URL limit or Steam confirmation prompt; null falls back to `steam://run/...`.
+/// [warmRunning]: true when the target Steam app is already running, so Steam-connect games use `steam://connect`.
 StartPlan planStart(
   JoinEntry e, {
   GameDef? def,
@@ -285,6 +403,7 @@ StartPlan planStart(
   bool launcherDirect = false,
   required bool windows,
   String? steamClientExe,
+  bool warmRunning = false,
 }) {
   if (e.incomplete) return const StartPlan.none(incompleteText);
   if (def != null && def.key == 'vrising' && join != null) {
@@ -315,7 +434,11 @@ StartPlan planStart(
       ? (!hasExe || e.startSteam || antiCheatSteam)
       : joinsBySteam(e, launcherDirect: launcherDirect, def: def);
   if (steam) {
-    final app = steamAppOf(e, def, folder: join?.folder ?? modOfLaunch(e.launchOptions), chosen: chosen);
+    final joinMod = join == null ? '' : modOfArgs(join.args);
+    final folderHint = join == null
+        ? modOfLaunch(e.launchOptions)
+        : (joinMod.isNotEmpty ? joinMod : (join.folder.isNotEmpty ? join.folder : modOfLaunch(e.launchOptions)));
+    final app = steamAppOf(e, def, folder: folderHint, chosen: chosen);
     if (app > 0) {
       final steamArgs = join == null
           ? splitOptions(e.launchOptions)
@@ -325,6 +448,18 @@ StartPlan planStart(
               windows: true,
             ).args;
       if (join == null) {
+        final opts = steamOptions(app, e.launchOptions);
+        final steamBin = steamClientExe?.trim() ?? '';
+        if (opts.isNotEmpty && steamBin.isNotEmpty) {
+          return StartPlan.steam(
+            '',
+            app,
+            spec: steamAppLaunchSpec(steamBin, app, opts),
+            joinArgs: const [],
+            steamExe: e.exe,
+            steamArgs: opts,
+          );
+        }
         final (url, dropped) = _steamLaunchUrl(app, e.launchOptions);
         return StartPlan.steam(
           url,
@@ -332,7 +467,7 @@ StartPlan planStart(
           joinArgs: const [],
           note: dropped ? optionsDroppedText : '',
           steamExe: e.exe,
-          steamArgs: steamArgs,
+          steamArgs: dropped ? const [] : opts,
         );
       }
       final res = _steamJoin(
@@ -341,18 +476,23 @@ StartPlan planStart(
         app,
         join,
         steamClientExe: steamClientExe,
+        warmRunning: warmRunning,
       );
       if (res.spec != null || res.url != null) {
         return StartPlan.steam(
           res.url ?? '',
           app,
           spec: res.spec,
-          joinArgs: join.args,
-          note: res.dropped ? optionsDroppedText : '',
+          joinArgs: res.joinArgs,
+          note: res.note,
           steamExe: e.exe,
-          steamArgs: steamArgs,
+          steamArgs: res.steamArgs ?? steamArgs,
         );
       }
+      if (res.tooLongForUrl) {
+        return const StartPlan.none(steamModsTooLongText);
+      }
+      return const StartPlan.none(steamNotOpenText);
     }
     if (antiCheatSteam) return const StartPlan.none(steamNotOpenText);
     if (!hasExe) return const StartPlan.none(noProgramText);
@@ -374,20 +514,21 @@ StartPlan planStart(
   return (run ?? 'steam://rungameid/$app', t.isNotEmpty && run == null);
 }
 
-/// The Steam join transport: `steam.exe -applaunch` when available for run-joins (no 1500-char limit or Steam dialog),
-/// else `steam://run/<app>//<args>/` fallback; passwordless Source/GoldSrc uses `steam://connect/<ip>:<port>`.
-({String? url, LaunchSpec? spec, bool dropped}) _steamJoin(
+/// The Steam join transport: `steam.exe -applaunch` when available for run-joins and cold joins with options or
+/// passwords (no 1500-char limit or Steam dialog), else `steam://run/<app>//<args>/` fallback; warm starts and
+/// optionless passwordless Source/GoldSrc joins use `steam://connect/<ip>:<port>`.
+({String? url, LaunchSpec? spec, String note, bool tooLongForUrl, List<String> joinArgs, List<String>? steamArgs}) _steamJoin(
   JoinEntry e,
   GameDef? def,
   int app,
   JoinTarget j, {
   String? steamClientExe,
+  bool warmRunning = false,
 }) {
-  // launch options, then the join arguments; a join that names -game drops the -game X of the options (J10)
-  // unless the entry explicitly targets a renamed GoldSrc mod variant of the server's mod.
-  ({String? url, LaunchSpec? spec, bool dropped}) run() {
-    final o = steamOptions(app, e.launchOptions);
-    var jArgs = j.args;
+  // Resolve -game precedence against the raw options and join args first, then strip redundant own base -game.
+  ({String? url, LaunchSpec? spec, String note, bool tooLongForUrl, List<String> joinArgs, List<String>? steamArgs}) run() {
+    var o = splitOptions(e.launchOptions);
+    var jArgs = List<String>.of(j.args);
     if (jArgs.any((a) => a.toLowerCase() == '-game')) {
       final entryMod = modOfArgs(o);
       final joinMod = modOfArgs(jArgs);
@@ -397,31 +538,69 @@ StartPlan planStart(
       if (keep) {
         jArgs = withoutGameArg(jArgs);
       } else {
-        for (var i = o.length - 2; i >= 0; i--) {
-          if (o[i].toLowerCase() == '-game') {
-            o.removeRange(i, i + 2);
-            break;
-          }
-        }
+        o = withoutGameArg(o);
       }
     }
+    o = stripOwnSteamGameArg(app, o);
+    jArgs = stripOwnSteamGameArg(app, jArgs);
+    if (jArgs.any((a) => a.toLowerCase().startsWith('-mod='))) {
+      o.removeWhere((a) => a.toLowerCase().startsWith('-mod='));
+    }
+    final effectiveArgs = [...o, ...jArgs];
     final steamBin = steamClientExe?.trim() ?? '';
     if (steamBin.isNotEmpty) {
-      return (url: null, spec: steamAppLaunchSpec(steamBin, app, [...o, ...jArgs]), dropped: false);
+      return (
+        url: null,
+        spec: steamAppLaunchSpec(steamBin, app, effectiveArgs),
+        note: '',
+        tooLongForUrl: false,
+        joinArgs: jArgs,
+        steamArgs: effectiveArgs,
+      );
     }
-    final all = o.isEmpty ? null : steamRunUrl(app, [...o, ...jArgs]);
-    if (all != null) return (url: all, spec: null, dropped: false);
+    final all = o.isEmpty ? null : steamRunUrl(app, effectiveArgs);
+    if (all != null) {
+      return (url: all, spec: null, note: '', tooLongForUrl: false, joinArgs: jArgs, steamArgs: effectiveArgs);
+    }
     final fallback = jArgs.isEmpty ? 'steam://rungameid/$app' : steamRunUrl(app, jArgs);
-    return (url: fallback, spec: null, dropped: o.isNotEmpty);
+    final tooLong = fallback == null && jArgs.any((a) => a.toLowerCase().startsWith('-mod='));
+    return (
+      url: fallback,
+      spec: null,
+      note: o.isNotEmpty ? optionsDroppedText : '',
+      tooLongForUrl: tooLong,
+      joinArgs: jArgs,
+      steamArgs: o.isNotEmpty ? jArgs : effectiveArgs,
+    );
   }
 
-  // Passworded Source/GoldSrc joins route via -applaunch / steam://run (+password <pw> +connect <ip>:<port>) instead of
-  // unreliable steam://connect/<ip>:<port>/<pw>.
-  if ((def != null && steamRuns(def)) || (j.password.isNotEmpty && j.args.isNotEmpty && def?.passwordMode != 'none')) {
+  if (def != null && (steamRuns(def) || steamNoConnect.contains(def.key))) {
+    return run();
+  }
+  final hasSteamOpts = steamOptions(app, e.launchOptions).isNotEmpty;
+  final strippedJoin = stripOwnSteamGameArg(app, j.args);
+  final hasExtraJoinArgs = strippedJoin.any((a) => a.toLowerCase() == '-game') ||
+      strippedJoin.length > 2 ||
+      (strippedJoin.isNotEmpty && strippedJoin.first.toLowerCase() != '+connect');
+  if (!warmRunning && j.args.isNotEmpty && def?.passwordMode != 'none' && (j.password.isNotEmpty || hasSteamOpts || hasExtraJoinArgs)) {
     return run();
   }
   final c = steamUrl(def, def?.name ?? j.game, j.ipv4, j.port, password: j.password);
-  return c != null ? (url: c, spec: null, dropped: false) : run();
+  if (c != null) {
+    final pwDropped = warmRunning &&
+        j.password.isNotEmpty &&
+        def?.passwordMode != 'none' &&
+        !plainPasswordRx.hasMatch(j.password);
+    return (
+      url: c,
+      spec: null,
+      note: pwDropped ? warmPasswordNotSentText : '',
+      tooLongForUrl: false,
+      joinArgs: j.args,
+      steamArgs: null,
+    );
+  }
+  return run();
 }
 
 /// Runs a planned start through [launcher]: a program that needs administrator rights goes through the shell (J10e).
@@ -451,11 +630,19 @@ const int examplePort = 27015;
 /// Ensures Steam Half-Life / GoldSrc mod joins (e.g. czero, dod, tfc, cstrike) carry `-game <mod>` when launching
 /// `hl.exe` directly and neither [args] nor the entry's launch options already specify `-game`.
 List<String> withGoldSrcMod(GameDef d, JoinEntry e, List<String> args, {String mod = ''}) {
-  if (args.isEmpty || d.key == 'svencoop' || !joinsDirectGoldSrc(e, d) || args.contains('-game') || modOfLaunch(e.launchOptions).isNotEmpty) {
+  if (args.isEmpty ||
+      d.key == 'svencoop' ||
+      !joinsDirectGoldSrc(e, d) ||
+      args.any((a) => a.toLowerCase() == '-game') ||
+      splitOptions(e.launchOptions).any((a) => a.toLowerCase() == '-game')) {
     return args;
   }
   final m = mod.isNotEmpty ? mod : (d.folders?.length == 1 ? d.folders!.single : '');
   if (m.isNotEmpty && m.toLowerCase() != 'valve' && templateModRx.hasMatch(m)) {
+    if (e.useSteam) {
+      final app = steamAppOf(e, d, folder: m, chosen: true);
+      if (ownBaseModBySteamApp[app] == m.toLowerCase()) return args;
+    }
     return ['-game', m, ...args];
   }
   return args;

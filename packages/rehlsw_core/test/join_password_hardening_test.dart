@@ -157,4 +157,61 @@ void main() {
       ['--password', 'p@ss!', '--host', '1.2.3.4', '--port', '7777'],
     );
   });
+
+  test('installed client connectArgs preserve template mod and extra args, accept safe punctuation passwords, and suppress GZDoom +password', () {
+    final c = Catalog.build(MapCatalogFiles(shippedData()));
+    final templates = JoinTemplates(c);
+
+    // OpenArena & Quake 2 downloaded clients keep +set fs_game / +set game and extra args.
+    final oa = c.byKey('openarena')!;
+    expect(
+      joinArgsFor(templates, oa, '198.51.100.10', 27960, mod: 'osp', extra: '+set r_fullscreen 0', connectArgs: '+connect <ADDRPORT>'),
+      ['+set', 'r_fullscreen', '0', '+set', 'fs_game', 'osp', '+connect', '198.51.100.10:27960'],
+    );
+    final q2 = c.byKey('quake2')!;
+    expect(
+      joinArgsFor(templates, q2, '198.51.100.10', 27910, mod: 'action', extra: '+set vid_fullscreen 0', connectArgs: '+connect <ADDRPORT>'),
+      ['+set', 'vid_fullscreen', '0', '+set', 'game', 'action', '+connect', '198.51.100.10:27910'],
+    );
+
+    // dhewm3 / OpenMoHAA / Odamex / Zandronum keep punctuation passwords like p@ss! and preserve mod/extra.
+    final d3 = c.byKey('doom3')!;
+    expect(
+      joinArgsFor(templates, d3, '198.51.100.10', 27666, mod: 'lms4', password: 'p@ss!', connectArgs: '+set password <PASSWORD> +connect <ADDRPORT>'),
+      ['+set', 'fs_game', 'lms4', '+set', 'password', 'p@ss!', '+connect', '198.51.100.10:27666'],
+    );
+    final doom = c.byKey('doom')!;
+    expect(
+      joinArgsFor(templates, doom, '198.51.100.10', 10666, password: 'p@ss!', connectArgs: '-connect <ADDRPORT> <PASSWORD>'),
+      ['-connect', '198.51.100.10:10666', 'p@ss!'],
+    );
+    expect(
+      joinArgsFor(templates, doom, '198.51.100.10', 10666, password: 'p@ss!', connectArgs: '-connect <ADDRPORT> +cl_password <PASSWORD> +cl_joinpassword <PASSWORD>'),
+      ['-connect', '198.51.100.10:10666', '+cl_password', 'p@ss!', '+cl_joinpassword', 'p@ss!'],
+    );
+
+    // GZDoom / UZDoom / LZDoom (-join) never receive bogus +password.
+    expect(
+      joinArgsFor(templates, doom, '198.51.100.10', 10666, password: 'secret'),
+      ['-join', '198.51.100.10:10666'],
+    );
+    expect(
+      joinArgsFor(templates, doom, '198.51.100.10', 10666, password: 'secret', connectArgs: '-join <ADDRPORT>'),
+      ['-join', '198.51.100.10:10666'],
+    );
+
+    // Quoted literals in connectArgs survive tokenization, and templates accept IPv6 + long hostnames.
+    expect(clientConnectArgs('+set name "Player One" +connect <ADDRPORT>', '1.2.3.4:27960', ''), ['+set', 'name', 'Player One', '+connect', '1.2.3.4:27960']);
+    final q3 = c.byKey('quake3')!;
+    expect(templates.build(q3, '2001:db8::1', 27960), ['+connect', '[2001:db8::1]:27960']);
+    final longHost = '${'a' * 50}.${'b' * 50}.example.com';
+    expect(templates.build(q3, longHost, 27960), ['+connect', '$longHost:27960']);
+
+    // Paths with spaces and Umlauts round-trip cleanly through launchSpec and quoteArgs.
+    const entry = JoinEntry(id: 'u1', title: 'HL', exe: r'C:\Users\Jürgen\My Games\hl.exe', launchOptions: '-game cstrike');
+    final spec = launchSpec(entry, const ['+connect', '198.51.100.10:27015'], windows: true);
+    expect(spec.file, r'C:\Users\Jürgen\My Games\hl.exe');
+    expect(spec.workDir, r'C:\Users\Jürgen\My Games');
+    expect(splitOptions(quoteArgs([spec.file, ...spec.args])), [spec.file, ...spec.args]);
+  });
 }

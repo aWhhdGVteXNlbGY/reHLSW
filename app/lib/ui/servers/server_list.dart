@@ -3,6 +3,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart' show TargetPlatform, ValueListenable, defaultTargetPlatform;
 import 'package:flutter/gestures.dart';
+import 'package:flutter/rendering.dart' show BoxParentData, RenderShiftedBox;
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:rehlsw_core/rehlsw_core.dart'
@@ -1339,16 +1340,9 @@ class ServerList extends StatelessWidget {
     final c = RehlswTheme.of(context);
     final m = RehlswTheme.metricsOf(context);
     final t = RehlswTheme.textOf(context);
-    final body = ListenableBuilder(
-        listenable: Listenable.merge(<Listenable>[
-          controller,
-          controller.model,
-          controller.model.rowsTick,
-          controller.ui,
-          GeoService.instance,
-          ResizeWatch.instance.active,
-        ]),
-        builder: (context, _) {
+    final body = _ServerListHost(
+        controller: controller,
+        builder: (context) {
           // The # column fits the longest number: 5 px inset left, 6 px right (design).
           final digits = math.max(1, controller.rows.length.toString().length);
           final numberMin = _numberMin(digits, t.listSecondary, m.spaceCellPad + m.px(6));
@@ -1904,6 +1898,17 @@ class _RowsState extends State<_Rows> {
 
   int _layoutEpoch = 0;
   List<Object?>? _layoutSig;
+  int _caretCatalogGen = -1;
+  final Map<String, bool> _caretCache = <String, bool>{};
+
+  bool _caretCodesFor(ServersModel model, String game) {
+    final gen = model.catalog.generation;
+    if (_caretCatalogGen != gen) {
+      _caretCatalogGen = gen;
+      _caretCache.clear();
+    }
+    return _caretCache[game] ??= usesCaretColorCodes(model.catalog.byName(game));
+  }
 
   void _syncLayoutEpoch(
     double viewWidth,
@@ -1943,7 +1948,11 @@ class _RowsState extends State<_Rows> {
     bool selected,
     Map<String, double> widths,
     double viewWidth,
-    bool overflowsX, {
+    bool overflowsX,
+    RehlswColors colors,
+    RehlswMetrics metrics,
+    RehlswTextStyles text,
+    double listScale, {
     required bool showCountry,
     required bool showAntiCheat,
     required bool showAddons,
@@ -1994,6 +2003,11 @@ class _RowsState extends State<_Rows> {
         viewWidth: viewWidth,
         scrollX: ctl.scrollX,
         overflowsX: overflowsX,
+        colors: colors,
+        metrics: metrics,
+        text: text,
+        listScale: listScale,
+        caretCodes: _caretCodesFor(model, e.rec.game),
         selected: selected,
         starred: starred,
         icon: icon,
@@ -2022,7 +2036,11 @@ class _RowsState extends State<_Rows> {
     double rowH,
     bool hasNum,
     double numX,
-    double numW, {
+    double numW,
+    RehlswColors colors,
+    RehlswMetrics metrics,
+    RehlswTextStyles text,
+    double listScale, {
     required bool showCountry,
     required bool showAntiCheat,
     required bool showAddons,
@@ -2036,6 +2054,10 @@ class _RowsState extends State<_Rows> {
       widths,
       viewWidth,
       overflowsX,
+      colors,
+      metrics,
+      text,
+      listScale,
       showCountry: showCountry,
       showAntiCheat: showAntiCheat,
       showAddons: showAddons,
@@ -2058,6 +2080,12 @@ class _RowsState extends State<_Rows> {
             entry: e,
             number: i + 1,
             selected: selected,
+            colors: colors,
+            metrics: metrics,
+            text: text,
+            listScale: listScale,
+            width: numW,
+            height: rowH,
           ),
         ),
       ],
@@ -2491,6 +2519,10 @@ class _RowsState extends State<_Rows> {
                                           hasNum,
                                           numX,
                                           numW,
+                                          colors,
+                                          metrics,
+                                          text,
+                                          listScale,
                                           showCountry: showCountry,
                                           showAntiCheat: showAntiCheat,
                                           showAddons: showAddons,
@@ -2574,6 +2606,11 @@ class _ServerRow extends StatelessWidget {
     required this.viewWidth,
     this.scrollX = 0,
     this.overflowsX = false,
+    required this.colors,
+    required this.metrics,
+    required this.text,
+    required this.listScale,
+    required this.caretCodes,
     required this.selected,
     required this.starred,
     required this.icon,
@@ -2595,6 +2632,11 @@ class _ServerRow extends StatelessWidget {
   /// Horizontal offset of the cells (05 L25).
   final double scrollX;
   final bool overflowsX;
+  final RehlswColors colors;
+  final RehlswMetrics metrics;
+  final RehlswTextStyles text;
+  final double listScale;
+  final bool caretCodes;
   final bool selected;
   final bool starred;
   final String icon;
@@ -2607,12 +2649,10 @@ class _ServerRow extends StatelessWidget {
   final ValueListenable<ListRow?> hoverRow;
 
   /// Gaps of the Servers cell: before the game icon and between icon and name.
-  static (double, double) _nameGaps(BuildContext context) {
-    final m = RehlswTheme.metricsOf(context);
-    final ls = RehlswTheme.listScaleOf(context);
+  static (double, double) _nameGapsOf(RehlswColors c, RehlswMetrics m, double ls) {
     double lx(double v) => (m.px(v) * ls).roundToDouble();
     // classic looks: the icon 1 px after the column edge, the name 3 px after it (old app)
-    return RehlswTheme.of(context).kit != null ? (1, 3) : (lx(3), lx(4));
+    return c.kit != null ? (1, 3) : (lx(3), lx(4));
   }
 
   /// Where the server name text starts in a row, before the sideways scroll (05 L24: the busy dots start there).
@@ -2624,22 +2664,26 @@ class _ServerRow extends StatelessWidget {
       }
       x += widths[col.id] ?? 0;
     }
-    final (before, after) = _nameGaps(context);
+    final (before, after) = _nameGapsOf(
+      RehlswTheme.of(context),
+      RehlswTheme.metricsOf(context),
+      RehlswTheme.listScaleOf(context),
+    );
     return x + before + 16 + after;
   }
 
   @override
   Widget build(BuildContext context) {
     ServerListController.rowBuilds++;
-    final c0 = RehlswTheme.of(context);
+    final c0 = colors;
     final kit = c0.kit;
     // strong selection ink for kit skins and TrackerScheme themes (13 S92)
     final c = strongSelection(c0) && selected ? onStrongSelection(c0) : c0;
-    final m = RehlswTheme.metricsOf(context);
-    final t = RehlswTheme.textOf(context);
-    final ls = RehlswTheme.listScaleOf(context);
+    final m = metrics;
+    final t = text;
+    final ls = listScale;
     double lx(double v) => (m.px(v) * ls).roundToDouble();
-    final (iconGap, nameGap) = _nameGaps(context);
+    final (iconGap, nameGap) = _nameGapsOf(c0, m, ls);
     final e = entry;
     final f = e.rec;
     // L1: no answer dims the whole row; an empty server only its players text
@@ -2651,114 +2695,129 @@ class _ServerRow extends StatelessWidget {
     final classic = kitClassic;
     final leftPad = kitClassic ? 6.0 : m.spaceCellPad;
     final rightPad = classic ? 2.0 : lx(4);
-    final cellPadding = EdgeInsets.only(left: leftPad, right: rightPad);
-    // Only push a ClipRect + OverflowBox when a column is dragged narrower than its content floor.
-    Widget cell(String id, Widget child) {
-      final w = widths[id]!;
-      if ((id == 'Servers' || id == 'Country' || (id == 'Latency' && !classic)) && w < floorW) {
-        return SizedBox(
-          width: w,
-          height: h,
-          child: ClipRect(
-            child: OverflowBox(
-              alignment: Alignment.centerLeft,
-              minWidth: w,
-              maxWidth: floorW,
-              child: child,
-            ),
-          ),
-        );
-      }
-      if (id == 'lock' && f.password && w < (classic && kit.pixelArt ? 14.0 : lx(19))) {
-        return SizedBox(width: w, height: h, child: ClipRect(child: child));
-      }
-      return SizedBox(width: w, height: h, child: child);
-    }
+    final yOff = kitClassic ? 1.0 : 0.0;
+    final lx4 = lx(4);
+    final lx5 = lx(5);
+    final lx6 = lx(6);
 
-    // classic looks: the row text 1 px below the middle, 6 px after the column edge (old app: baseline at row + 14)
-    Widget low(Widget w) => kitClassic ? Transform.translate(offset: const Offset(0, 1), child: w) : w;
-    Widget left(String s, {Color? color}) => Padding(
-      padding: cellPadding,
-      child: Align(
-        alignment: Alignment.centerLeft,
-        // row cells are server data (map, mode, game, version, address): never translated (13 S65)
-        child: low(Label(s, style: t.list, color: color ?? textColor, ellipsis: true, raw: true, wholeWidth: false)),
-      ),
+    Widget textCell(double w, String s, {Color? color}) => _CellBox(
+      width: w,
+      height: h,
+      padLeft: leftPad,
+      padRight: rightPad,
+      yOffset: yOff,
+      // row cells are server data (map, mode, game, version, address): never translated (13 S65)
+      child: Label(s, style: t.list, color: color ?? textColor, ellipsis: true, raw: true, wholeWidth: false),
     );
+
     final shown = e.shownPing;
     final ping = shown > 0 ? shown : null;
     final pingColor = ping == null ? c.offline : (ping < 60 ? c.pingGood : (ping <= 120 ? c.pingMedium : c.pingBad));
-    final pw = widths['Players'] ?? 0;
-    final caretCodes = usesCaretColorCodes(model.catalog.byName(f.game));
-    Widget content(ColumnSpec col) => switch (col.id) {
-      // drawn on top by _RowNumber: a row that only moves keeps this widget (05 L0c)
-      '#' => const SizedBox(),
-      'lock' =>
-        f.password
-            ? (classic && kit.pixelArt
-                  // Original themes: the old app's lock, 3 px in and 3 px down
-                  ? Padding(
-                      padding: const EdgeInsets.only(left: 3, top: 3),
-                      child: Align(alignment: Alignment.topLeft, child: PixelLock(color: c0.accent)),
-                    )
-                  : Padding(
-                      padding: EdgeInsets.only(left: lx(3)),
-                      child: Align(
-                        alignment: Alignment.centerLeft,
-                        child: SkinIcon(RehlswIcon.lock, color: classic ? c.accent : c.textSecondary),
+
+    Widget buildCell(ColumnSpec col) {
+      final id = col.id;
+      final w = widths[id]!;
+      switch (id) {
+        // drawn on top by _RowNumber: a row that only moves keeps this widget (05 L0c)
+        case '#':
+          return SizedBox(width: w, height: h);
+        case 'lock':
+          if (!f.password) {
+            return SizedBox(width: w, height: h);
+          }
+          final isPx = classic && kit.pixelArt;
+          final needClip = w < (isPx ? 14.0 : lx(19));
+          return _CellBox(
+            width: w,
+            height: h,
+            padLeft: isPx ? 3.0 : lx(3),
+            padTop: isPx ? 3.0 : 0.0,
+            alignTop: isPx,
+            clip: needClip,
+            child: isPx ? PixelLock(color: c0.accent) : SkinIcon(RehlswIcon.lock, color: classic ? c.accent : c.textSecondary),
+          );
+        case 'Servers':
+          final srvRow = Row(
+            children: <Widget>[
+              GameIcon(icon),
+              SizedBox(width: nameGap),
+              Flexible(
+                child: kitClassic
+                    ? Transform.translate(
+                        offset: const Offset(0, 1),
+                        child: ServerName(
+                          e.row.name,
+                          style: t.list,
+                          color: textColor,
+                          red: c.q3red,
+                          white: !dimRow ? (c.role('text/white') ?? c.onAccent) : null,
+                          tidy: true,
+                          ellipsis: true,
+                          caretCodes: caretCodes,
+                          wholeWidth: false,
+                        ),
+                      )
+                    : ServerName(
+                        e.row.name,
+                        style: t.list,
+                        color: textColor,
+                        red: c.q3red,
+                        white: null,
+                        tidy: true,
+                        ellipsis: true,
+                        caretCodes: caretCodes,
+                        wholeWidth: false,
                       ),
-                    ))
-            : const SizedBox(),
-      'Servers' => Padding(
-        padding: EdgeInsets.only(left: iconGap, right: lx(4)),
-        child: Row(
-          children: <Widget>[
-            GameIcon(icon),
-            SizedBox(width: nameGap),
-            Flexible(
-              child: low(
-                ServerName(
-                  e.row.name,
-                  style: t.list,
-                  color: textColor,
-                  red: c.q3red,
-                  white: kitClassic && !dimRow ? (c.role('text/white') ?? c.onAccent) : null,
-                  tidy: true,
-                  ellipsis: true,
-                  caretCodes: caretCodes,
-                ),
               ),
+              if (starred) ...<Widget>[SizedBox(width: lx5), SkinIcon(RehlswIcon.star, color: c.star)],
+            ],
+          );
+          return _CellBox(
+            width: w,
+            height: h,
+            padLeft: iconGap,
+            padRight: lx4,
+            expandWidth: true,
+            minChildWidth: w < floorW ? floorW : null,
+            clip: w < floorW,
+            child: srvRow,
+          );
+        case 'Game':
+          return textCell(w, model.gameCellOf(e));
+        case 'Mode':
+          return textCell(w, listModeFor(f));
+        case 'Players':
+          if (classic) {
+            return textCell(w, e.row.playersWithQueue, color: textColor);
+          }
+          return SizedBox(
+            width: w,
+            height: h,
+            child: Stack(
+              clipBehavior: w < floorW ? Clip.hardEdge : Clip.none,
+              children: <Widget>[
+                Positioned(
+                  left: 0,
+                  width: math.max(0, w - (f.max > 0 ? lx(50) : lx5)),
+                  top: 0,
+                  bottom: 0,
+                  child: Align(
+                    alignment: Alignment.centerRight,
+                    child: Label(e.row.playersWithQueue, style: t.list, color: dimPlayers ? c.textMuted : textColor, raw: true, ellipsis: true),
+                  ),
+                ),
+                if (f.max > 0)
+                  Positioned(
+                    left: w - lx(43),
+                    top: ((h - RehlswSize.heightCapacityBar) / 2).ceilToDouble(),
+                    child: CapacityBar(humans: e.humans, bots: e.bots, max: f.max),
+                  ),
+              ],
             ),
-            if (starred) ...<Widget>[SizedBox(width: lx(5)), SkinIcon(RehlswIcon.star, color: c.star)],
-          ],
-        ),
-      ),
-      'Game' => left(model.gameCellOf(e)),
-      'Mode' => left(listModeFor(f)),
-      'Players' when classic => left(e.row.playersWithQueue, color: textColor),
-      'Players' => Stack(
-        clipBehavior: pw < floorW ? Clip.hardEdge : Clip.none,
-        children: <Widget>[
-          Positioned(
-            left: 0,
-            width: math.max(0, pw - (f.max > 0 ? lx(50) : lx(5))),
-            top: 0,
-            bottom: 0,
-            child: Align(
-              alignment: Alignment.centerRight,
-              child: Label(e.row.playersWithQueue, style: t.list, color: dimPlayers ? c.textMuted : textColor, raw: true, ellipsis: true),
-            ),
-          ),
-          if (f.max > 0)
-            Positioned(
-              left: pw - lx(43),
-              top: ((h - RehlswSize.heightCapacityBar) / 2).ceilToDouble(),
-              child: CapacityBar(humans: e.humans, bots: e.bots, max: f.max),
-            ),
-        ],
-      ),
-      'Map' => e.row.displayMap != f.map
-          ? HoverTip(
+          );
+        case 'Map':
+          if (e.row.displayMap != f.map) {
+            return HoverTip(
               message: () {
                 if (e.row.isL4d2Row) {
                   final info = l4d2MapInfo(f.map);
@@ -2777,69 +2836,142 @@ class _ServerRow extends StatelessWidget {
                 }
                 return f.map;
               },
-              child: left(e.row.displayMap),
-            )
-          : left(f.map),
-      // L0: pending "..." and no answer (10, muted) without a dot
-      // 05 L22c: no answer leaves it empty (old app)
-      'Latency' when classic => left(
-        e.pending ? '...' : (!e.online ? '' : (ping == null ? (e.asked ? '-' : '...') : '$ping')),
-        color: e.pending || !e.online ? c.textMuted : textColor,
-      ),
-      'Latency' when e.pending || !e.online => Padding(
-        padding: EdgeInsets.only(right: lx(6)),
-        child: Align(
-          alignment: Alignment.centerRight,
-          child: e.pending
-              ? Label('...', key: const ValueKey<String>('latency-pending'), style: t.list, color: c.textMuted, raw: true)
-              : Padding(
-                  padding: EdgeInsets.only(top: m.px(1)),
-                  child: Label('no answer', style: t.listSecondary, color: c.textMuted, ellipsis: true),
-                ),
-        ),
-      ),
-      'Latency' => Padding(
-        padding: EdgeInsets.only(right: lx(6)),
-        child: Row(
-          mainAxisAlignment: MainAxisAlignment.end,
-          children: <Widget>[
-            StatusDot(pingColor),
-            SizedBox(width: lx(4)),
-            Flexible(
-              child: Label(ping == null ? (e.asked ? '-' : '...') : '$ping ms', style: t.list, color: textColor, ellipsis: true, raw: true),
-            ),
-          ],
-        ),
-      ),
-      // 05 L22d: History shows the last join there, also for a row that does not answer
-      'Version' when model.tab == ServersTab.history => left(lastConnected),
-      'Version' => _versionCell(e, f, left),
-      'Country' => () {
-        if (countryCode.isEmpty && countryName.isEmpty) {
-          return const SizedBox.shrink();
-        }
-        return Padding(
-          padding: cellPadding,
-          child: Row(
-            children: <Widget>[
-              if (countryCode.isNotEmpty) ...<Widget>[
-                CountryFlag(code: countryCode, width: 18, height: 12, listen: false),
-                SizedBox(width: lx(5)),
-              ],
-              Flexible(
-                child: low(Label(countryName, style: t.list, color: textColor, ellipsis: true, raw: true, wholeWidth: false)),
+              child: _CellBox(
+                width: w,
+                height: h,
+                padLeft: leftPad,
+                padRight: rightPad,
+                yOffset: yOff,
+                child: Label(e.row.displayMap, style: t.list, color: textColor, ellipsis: true, raw: true, wholeWidth: false),
               ),
-            ],
-          ),
-        );
-      }(),
-      'Anti-Cheat' => left(antiCheat),
-      'AddOns' => left(addons),
-      'Limits' => left(limits),
-      // IP address column stays strictly clean without any flag.
-      _ => left(e.address),
-    };
-    Widget cells = Row(children: <Widget>[for (final col in cols) cell(col.id, content(col))]);
+            );
+          }
+          return textCell(w, f.map);
+        case 'Latency':
+          if (classic) {
+            return textCell(
+              w,
+              e.pending ? '...' : (!e.online ? '' : (ping == null ? (e.asked ? '-' : '...') : '$ping')),
+              color: e.pending || !e.online ? c.textMuted : textColor,
+            );
+          }
+          if (e.pending || !e.online) {
+            return _CellBox(
+              width: w,
+              height: h,
+              padRight: lx6,
+              alignRight: true,
+              yOffset: e.pending ? 0.0 : m.px(1) / 2,
+              minChildWidth: w < floorW ? floorW : null,
+              clip: w < floorW,
+              child: e.pending
+                  ? Label('...', key: const ValueKey<String>('latency-pending'), style: t.list, color: c.textMuted, raw: true)
+                  : Label('no answer', style: t.listSecondary, color: c.textMuted, ellipsis: true),
+            );
+          }
+          return _CellBox(
+            width: w,
+            height: h,
+            padRight: lx6,
+            expandWidth: true,
+            minChildWidth: w < floorW ? floorW : null,
+            clip: w < floorW,
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.end,
+              children: <Widget>[
+                StatusDot(pingColor),
+                SizedBox(width: lx4),
+                Flexible(
+                  child: Label(ping == null ? (e.asked ? '-' : '...') : '$ping ms', style: t.list, color: textColor, ellipsis: true, raw: true),
+                ),
+              ],
+            ),
+          );
+        case 'Version':
+          if (model.tab == ServersTab.history) {
+            return textCell(w, lastConnected);
+          }
+          final vText = e.pending ? '' : listVersionFor(f);
+          final rw = f.rehldsWon;
+          if (vText.isEmpty || rw == null || rw.isEmpty) {
+            return textCell(w, vText);
+          }
+          return HoverTip(
+            message: () => rehldsWonTooltip(rw),
+            child: _CellBox(
+              width: w,
+              height: h,
+              padLeft: leftPad,
+              padRight: rightPad,
+              yOffset: yOff,
+              child: Label(vText, style: t.list, color: textColor, ellipsis: true, raw: true, wholeWidth: false),
+            ),
+          );
+        case 'Country':
+          if (countryCode.isEmpty && countryName.isEmpty) {
+            return SizedBox(width: w, height: h);
+          }
+          final countryLabel = Label(countryName, style: t.list, color: textColor, ellipsis: true, raw: true, wholeWidth: false);
+          return _CellBox(
+            width: w,
+            height: h,
+            padLeft: leftPad,
+            padRight: rightPad,
+            expandWidth: true,
+            minChildWidth: w < floorW ? floorW : null,
+            clip: w < floorW,
+            child: Row(
+              children: <Widget>[
+                if (countryCode.isNotEmpty) ...<Widget>[
+                  CountryFlag(code: countryCode, width: 18, height: 12, listen: false),
+                  SizedBox(width: lx5),
+                ],
+                Flexible(
+                  child: kitClassic ? Transform.translate(offset: const Offset(0, 1), child: countryLabel) : countryLabel,
+                ),
+              ],
+            ),
+          );
+        case 'Anti-Cheat':
+          return textCell(w, antiCheat);
+        case 'AddOns':
+          return textCell(w, addons);
+        case 'Limits':
+          return textCell(w, limits);
+        default:
+          // IP address column stays strictly clean without any flag.
+          return textCell(w, e.address);
+      }
+    }
+
+    final List<Widget> cellWidgets;
+    if (overflowsX && viewWidth > 0) {
+      cellWidgets = <Widget>[];
+      var x = 0.0;
+      var skipped = 0.0;
+      final visLeft = scrollX;
+      final visRight = scrollX + viewWidth;
+      for (final col in cols) {
+        final w = widths[col.id]!;
+        final colEnd = x + w;
+        if (colEnd <= visLeft || x >= visRight) {
+          skipped += w;
+        } else {
+          if (skipped > 0) {
+            cellWidgets.add(SizedBox(width: skipped, height: h));
+            skipped = 0;
+          }
+          cellWidgets.add(buildCell(col));
+        }
+        x = colEnd;
+      }
+      if (skipped > 0) {
+        cellWidgets.add(SizedBox(width: skipped, height: h));
+      }
+    } else {
+      cellWidgets = <Widget>[for (final col in cols) buildCell(col)];
+    }
+    Widget cells = Row(children: cellWidgets);
     if (overflowsX) {
       if (scrollX != 0) {
         cells = Transform.translate(offset: Offset(-scrollX, 0), child: cells);
@@ -2953,37 +3085,53 @@ class _RowBandState extends State<_RowBand> {
 
 /// The number cell of a row (05 L0c), at the place of the # column and drawn as the row draws its cells.
 class _RowNumber extends StatelessWidget {
-  const _RowNumber({required this.entry, required this.number, required this.selected});
+  const _RowNumber({
+    required this.entry,
+    required this.number,
+    required this.selected,
+    required this.colors,
+    required this.metrics,
+    required this.text,
+    required this.listScale,
+    required this.width,
+    required this.height,
+  });
 
   final ListRow entry;
   final int number;
   final bool selected;
+  final RehlswColors colors;
+  final RehlswMetrics metrics;
+  final RehlswTextStyles text;
+  final double listScale;
+  final double width;
+  final double height;
 
   @override
   Widget build(BuildContext context) {
-    final c0 = RehlswTheme.of(context);
+    final c0 = colors;
     final kit = c0.kit;
     final c = strongSelection(c0) && selected ? onStrongSelection(c0) : c0;
-    final m = RehlswTheme.metricsOf(context);
-    final t = RehlswTheme.textOf(context);
-    final ls = RehlswTheme.listScaleOf(context);
-    final lx6 = (m.px(6) * ls).roundToDouble();
+    final m = metrics;
+    final t = text;
+    final lx6 = (m.px(6) * listScale).roundToDouble();
     final f = entry.rec;
     final (dimRow, _) = rowDim(online: entry.online, asked: entry.asked, players: entry.total, slots: f.max);
     final textColor = dimRow ? c.textMuted : c.text;
     final classic = kit != null;
-    final label = Label(
-      '$number',
-      style: classic ? t.list : t.listSecondary,
-      color: selected ? textColor : c.textSecondary,
-      raw: true,
-    );
     return IgnorePointer(
-      child: Padding(
-        padding: EdgeInsets.only(left: classic ? 4 : m.spaceCellPad, right: classic ? 2 : lx6),
-        child: Align(
-          alignment: classic ? Alignment.centerLeft : Alignment.centerRight,
-          child: classic ? Transform.translate(offset: const Offset(0, 1), child: label) : label,
+      child: _CellBox(
+        width: width,
+        height: height,
+        padLeft: classic ? 4.0 : m.spaceCellPad,
+        padRight: classic ? 2.0 : lx6,
+        alignRight: !classic,
+        yOffset: classic ? 1.0 : 0.0,
+        child: Label(
+          '$number',
+          style: classic ? t.list : t.listSecondary,
+          color: selected ? textColor : c.textSecondary,
+          raw: true,
         ),
       ),
     );
@@ -3031,6 +3179,7 @@ class ServerName extends StatelessWidget {
     this.tidy = false,
     this.ellipsis = false,
     this.caretCodes = true,
+    this.wholeWidth = true,
   });
 
   /// One line ending in "..." when long (the band title, 06 S0).
@@ -3041,6 +3190,9 @@ class ServerName extends StatelessWidget {
 
   /// Parse Quake-style caret color codes (`^1`..`^7`, `^xRGB`); false preserves literal `^` characters.
   final bool caretCodes;
+
+  /// Rounds width up to whole pixels for sibling alignment; false in fixed-width row cells.
+  final bool wholeWidth;
 
   final String raw;
   final TextStyle style;
@@ -3145,7 +3297,7 @@ class ServerName extends StatelessWidget {
       );
     }
     // 13 S95c: a whole number of pixels wide, as a Label
-    return pixel ? PixelSnap(down: PixelFont.halfLead(st), child: text) : WholeWidth(child: text);
+    return pixel ? PixelSnap(down: PixelFont.halfLead(st), child: text) : (wholeWidth ? WholeWidth(child: text) : text);
   }
 }
 
@@ -3226,16 +3378,6 @@ String listModeFor(ServerRecord f) {
     }
   }
   return f.mode;
-}
-
-Widget _versionCell(ListRow e, ServerRecord f, Widget Function(String) left) {
-  final text = e.pending ? '' : listVersionFor(f);
-  final child = left(text);
-  final rw = f.rehldsWon;
-  if (text.isEmpty || rw == null || rw.isEmpty) {
-    return child;
-  }
-  return HoverTip(message: () => rehldsWonTooltip(rw), child: child);
 }
 
 /// Splits a Q3 name into colour runs (`^N` starts a run, `^^` is not a code): text and colour digit (null = default).
@@ -3332,4 +3474,323 @@ class _AboveFoot extends CustomClipper<Rect> {
 
   @override
   bool shouldReclip(_AboveFoot old) => old.foot != foot;
+}
+
+/// Hosts [ServerList] and filters [ServersModel.rowsTick] so pure in-place [ServersModel.rowTouched]
+/// updates on off-screen rows do not rebuild the list, header, or visible rows.
+class _ServerListHost extends StatefulWidget {
+  const _ServerListHost({required this.controller, required this.builder});
+
+  final ServerListController controller;
+  final WidgetBuilder builder;
+
+  @override
+  State<_ServerListHost> createState() => _ServerListHostState();
+}
+
+class _ServerListHostState extends State<_ServerListHost> {
+  int _seenStructureGen = -1;
+  int _seenTouchGen = -1;
+
+  void _attach(ServerListController ctl) {
+    ctl.addListener(_onGeneral);
+    ctl.model.addListener(_onGeneral);
+    ctl.ui.addListener(_onGeneral);
+    GeoService.instance.addListener(_onGeneral);
+    ResizeWatch.instance.active.addListener(_onGeneral);
+    ctl.model.rowsTick.addListener(_onRowsTick);
+  }
+
+  void _detach(ServerListController ctl) {
+    ctl.removeListener(_onGeneral);
+    ctl.model.removeListener(_onGeneral);
+    ctl.ui.removeListener(_onGeneral);
+    GeoService.instance.removeListener(_onGeneral);
+    ResizeWatch.instance.active.removeListener(_onGeneral);
+    ctl.model.rowsTick.removeListener(_onRowsTick);
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _seenStructureGen = widget.controller.model.viewStructureGen;
+    _seenTouchGen = widget.controller.model.touchGen;
+    _attach(widget.controller);
+  }
+
+  @override
+  void didUpdateWidget(_ServerListHost oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.controller, widget.controller)) {
+      _detach(oldWidget.controller);
+      _attach(widget.controller);
+      _seenStructureGen = widget.controller.model.viewStructureGen;
+      _seenTouchGen = widget.controller.model.touchGen;
+    }
+  }
+
+  @override
+  void dispose() {
+    _detach(widget.controller);
+    super.dispose();
+  }
+
+  void _onGeneral() {
+    if (!mounted) return;
+    _seenStructureGen = widget.controller.model.viewStructureGen;
+    _seenTouchGen = widget.controller.model.touchGen;
+    setState(() {});
+  }
+
+  void _onRowsTick() {
+    if (!mounted) return;
+    final ctl = widget.controller;
+    final m = ctl.model;
+    final structGen = m.viewStructureGen;
+    if (structGen != _seenStructureGen) {
+      _seenStructureGen = structGen;
+      _seenTouchGen = m.touchGen;
+      setState(() {});
+      return;
+    }
+    final curTouchGen = m.touchGen;
+    if (curTouchGen == _seenTouchGen) {
+      // Direct rowsTick from viewport/quick refresh or cancel without rowTouched: always repaint.
+      setState(() {});
+      return;
+    }
+    final rows = ctl.rows;
+    final start = ctl.firstRow.clamp(0, rows.length);
+    final end = math.min(rows.length, start + ctl.visibleRows + 2);
+    var anyVisible = false;
+    for (var i = start; i < end; i++) {
+      if (rows[i].touchGen > _seenTouchGen) {
+        anyVisible = true;
+        break;
+      }
+    }
+    _seenTouchGen = curTouchGen;
+    if (anyVisible) {
+      setState(() {});
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    _seenStructureGen = widget.controller.model.viewStructureGen;
+    _seenTouchGen = widget.controller.model.touchGen;
+    return widget.builder(context);
+  }
+}
+
+/// Flattened single-RenderObject table cell combining fixed sizing, padding, alignment, vertical pixel offset,
+/// narrow-column minimum layout width, and optional clipping without 4-5 nested wrapper widgets.
+class _CellBox extends SingleChildRenderObjectWidget {
+  const _CellBox({
+    required this.width,
+    required this.height,
+    this.padLeft = 0.0,
+    this.padRight = 0.0,
+    this.padTop = 0.0,
+    this.alignRight = false,
+    this.alignTop = false,
+    this.expandWidth = false,
+    this.yOffset = 0.0,
+    this.minChildWidth,
+    this.clip = false,
+    super.child,
+  });
+
+  final double width;
+  final double height;
+  final double padLeft;
+  final double padRight;
+  final double padTop;
+  final bool alignRight;
+  final bool alignTop;
+  final bool expandWidth;
+  final double yOffset;
+  final double? minChildWidth;
+  final bool clip;
+
+  @override
+  _RenderCellBox createRenderObject(BuildContext context) => _RenderCellBox(
+    width,
+    height,
+    padLeft,
+    padRight,
+    padTop,
+    alignRight,
+    alignTop,
+    expandWidth,
+    yOffset,
+    minChildWidth,
+    clip,
+  );
+
+  @override
+  void updateRenderObject(BuildContext context, _RenderCellBox renderObject) {
+    renderObject
+      ..cellWidth = width
+      ..cellHeight = height
+      ..padLeft = padLeft
+      ..padRight = padRight
+      ..padTop = padTop
+      ..alignRight = alignRight
+      ..alignTop = alignTop
+      ..expandWidth = expandWidth
+      ..yOffset = yOffset
+      ..minChildWidth = minChildWidth
+      ..clip = clip;
+  }
+}
+
+class _RenderCellBox extends RenderShiftedBox {
+  _RenderCellBox(
+    this._width,
+    this._height,
+    this._padLeft,
+    this._padRight,
+    this._padTop,
+    this._alignRight,
+    this._alignTop,
+    this._expandWidth,
+    this._yOffset,
+    this._minChildWidth,
+    this._clip,
+  ) : super(null);
+
+  double _width;
+  double _height;
+  double _padLeft;
+  double _padRight;
+  double _padTop;
+  bool _alignRight;
+  bool _alignTop;
+  bool _expandWidth;
+  double _yOffset;
+  double? _minChildWidth;
+  bool _clip;
+
+  set cellWidth(double v) {
+    if (_width != v) {
+      _width = v;
+      markNeedsLayout();
+    }
+  }
+
+  set cellHeight(double v) {
+    if (_height != v) {
+      _height = v;
+      markNeedsLayout();
+    }
+  }
+
+  set padLeft(double v) {
+    if (_padLeft != v) {
+      _padLeft = v;
+      markNeedsLayout();
+    }
+  }
+
+  set padRight(double v) {
+    if (_padRight != v) {
+      _padRight = v;
+      markNeedsLayout();
+    }
+  }
+
+  set padTop(double v) {
+    if (_padTop != v) {
+      _padTop = v;
+      markNeedsLayout();
+    }
+  }
+
+  set alignRight(bool v) {
+    if (_alignRight != v) {
+      _alignRight = v;
+      markNeedsLayout();
+    }
+  }
+
+  set alignTop(bool v) {
+    if (_alignTop != v) {
+      _alignTop = v;
+      markNeedsLayout();
+    }
+  }
+
+  set expandWidth(bool v) {
+    if (_expandWidth != v) {
+      _expandWidth = v;
+      markNeedsLayout();
+    }
+  }
+
+  set yOffset(double v) {
+    if (_yOffset != v) {
+      _yOffset = v;
+      markNeedsLayout();
+    }
+  }
+
+  set minChildWidth(double? v) {
+    if (_minChildWidth != v) {
+      _minChildWidth = v;
+      markNeedsLayout();
+    }
+  }
+
+  set clip(bool v) {
+    if (_clip != v) {
+      _clip = v;
+      markNeedsPaint();
+    }
+  }
+
+  @override
+  Size computeDryLayout(BoxConstraints constraints) => constraints.constrain(Size(_width, _height));
+
+  @override
+  void performLayout() {
+    size = constraints.constrain(Size(_width, _height));
+    final c = child;
+    if (c == null) {
+      return;
+    }
+    final contentW = _minChildWidth != null && size.width < _minChildWidth! ? _minChildWidth! : size.width;
+    final innerW = math.max(0.0, contentW - _padLeft - _padRight);
+    final innerH = math.max(0.0, size.height - _padTop);
+    c.layout(
+      BoxConstraints(
+        minWidth: _expandWidth ? innerW : 0.0,
+        maxWidth: innerW,
+        minHeight: 0.0,
+        maxHeight: innerH,
+      ),
+      parentUsesSize: true,
+    );
+    final dx = _alignRight ? (contentW - _padRight - c.size.width) : _padLeft;
+    final dy = _alignTop ? _padTop : ((size.height - c.size.height) / 2.0 + _yOffset);
+    (c.parentData! as BoxParentData).offset = Offset(dx, dy);
+  }
+
+  @override
+  void paint(PaintingContext context, Offset offset) {
+    final c = child;
+    if (c == null) {
+      return;
+    }
+    if (_clip) {
+      context.pushClipRect(
+        needsCompositing,
+        offset,
+        Offset.zero & size,
+        (ctx, off) => ctx.paintChild(c, off + (c.parentData! as BoxParentData).offset),
+      );
+    } else {
+      context.paintChild(c, offset + (c.parentData! as BoxParentData).offset);
+    }
+  }
 }

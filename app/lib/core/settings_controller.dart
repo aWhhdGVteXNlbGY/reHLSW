@@ -85,6 +85,8 @@ class SettingsController extends ChangeNotifier {
     this.servers,
     this.saveProblem,
     this.onResetDefaults,
+    this.packageManaged = false,
+    this.linksManagedExternally = false,
     SettingsTab initialTab = SettingsTab.interfaceTab,
     String masterGame = '',
   }) : _tab = initialTab {
@@ -150,6 +152,12 @@ class SettingsController extends ChangeNotifier {
 
   /// Optional override for resetting browser storage and in-memory settings to defaults.
   final VoidCallback? onResetDefaults;
+
+  /// True when installed via a package manager or Microsoft Store (disables automatic GitHub self-updates).
+  final bool packageManaged;
+
+  /// True when the OS package manifest owns `rehlsw://` protocol registration (disables manual link toggle).
+  final bool linksManagedExternally;
 
   /// Web Lite hook registered at startup to clear `rehlsw:*` browser storage and reset in-memory state.
   static VoidCallback? webResetDefaults;
@@ -562,6 +570,9 @@ class SettingsController extends ChangeNotifier {
   }
 
   void setAutoUpdates(bool v) {
+    if (packageManaged) {
+      return;
+    }
     if (autoUpdates == v && settings.onUnless0('update.auto') == v) {
       return;
     }
@@ -575,6 +586,9 @@ class SettingsController extends ChangeNotifier {
   }
 
   void setRegisterLinks(bool v) {
+    if (linksManagedExternally) {
+      return;
+    }
     if (registerLinks == v && settings.onUnless0('links.register') == v) {
       return;
     }

@@ -29,9 +29,12 @@ Future<(Map<String, ui.Image>, IconAtlas?)> loadIcons(String dir) async {
         return;
       }
       final codec = await ui.instantiateImageCodec(await e.readAsBytes());
-      final frame = await codec.getNextFrame();
-      codec.dispose();
-      out[name.substring(0, name.length - 4)] = frame.image;
+      try {
+        final frame = await codec.getNextFrame();
+        out[name.substring(0, name.length - 4)] = frame.image;
+      } finally {
+        codec.dispose();
+      }
     } on Object {
       // a broken file is no icon
     }

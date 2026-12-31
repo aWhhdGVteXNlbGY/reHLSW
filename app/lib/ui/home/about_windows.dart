@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart' show TargetPlatform, defaultTargetPlatform, kIsWeb, kProfileMode, kReleaseMode;
 import 'package:flutter/gestures.dart' show TapGestureRecognizer;
 import 'package:flutter/widgets.dart';
 
@@ -13,9 +14,25 @@ import '../widgets/scroll_lane.dart';
 /// Opens an https address (links of Credits); tests replace it.
 void Function(String url) openAboutLink = (u) => DesktopPlatform.current.openHttpsUrl(u);
 
-/// Credits (13 S98k): 500 x 480, flat logo header at top,
+/// Builds runtime [AppBuildInfo] for the active platform and Flutter build mode (web-safe, no dart:io).
+AppBuildInfo currentBuildInfo({String version = appVersion}) {
+  final platform = kIsWeb
+      ? 'Web'
+      : switch (defaultTargetPlatform) {
+          TargetPlatform.windows => 'Windows',
+          TargetPlatform.linux => 'Linux',
+          TargetPlatform.macOS => 'macOS',
+          TargetPlatform.android => 'Android',
+          TargetPlatform.iOS => 'iOS',
+          TargetPlatform.fuchsia => 'Fuchsia',
+        };
+  const mode = kReleaseMode ? 'release' : (kProfileMode ? 'profile' : 'debug');
+  return AppBuildInfo(version: version, platform: platform, mode: mode);
+}
+
+/// Credits (13 S98k): 500 x 480, flat logo header and build metadata at top,
 /// scrollable text with underlined links opened by a click, bright headings, and Close.
-Future<void> showCredits(BuildContext context, {String version = appVersion}) => showWindowDialog<void>(
+Future<void> showCredits(BuildContext context, {String version = appVersion, AppBuildInfo? buildInfo}) => showWindowDialog<void>(
   context,
   name: 'credits',
   width: 500,
@@ -27,13 +44,14 @@ Future<void> showCredits(BuildContext context, {String version = appVersion}) =>
     final m = RehlswTheme.metricsOf(ctx);
     final t = RehlswTheme.textOf(ctx);
     final old = oldLook(ctx);
+    final info = buildInfo ?? currentBuildInfo(version: version);
     return Padding(
-      padding: EdgeInsets.fromLTRB(m.px(20), m.px(14), m.px(20), m.px(16)),
+      padding: EdgeInsets.fromLTRB(m.px(20), m.px(12), m.px(20), m.px(16)),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
-          _CreditsHeader(version: version),
-          SizedBox(height: m.px(14)),
+          _CreditsHeader(version: version, buildInfo: info),
+          SizedBox(height: m.px(10)),
           Expanded(child: CreditsText(lines: creditsLines(version))),
           SizedBox(height: m.px(12)),
           Row(
@@ -63,75 +81,104 @@ Future<void> showCredits(BuildContext context, {String version = appVersion}) =>
   },
 );
 
-/// Centered flat brand lockup: official flat mark beside crisp vector wordmark and version.
+/// Centered flat brand lockup: official flat mark beside crisp vector wordmark, version, build date, and build info.
 class _CreditsHeader extends StatelessWidget {
-  const _CreditsHeader({required this.version});
+  const _CreditsHeader({required this.version, required this.buildInfo});
   final String version;
+  final AppBuildInfo buildInfo;
 
   @override
   Widget build(BuildContext context) {
     final c = RehlswTheme.of(context);
     final m = RehlswTheme.metricsOf(context);
-    final iconSize = m.px(44);
+    final t = RehlswTheme.textOf(context);
+    final iconSize = m.px(40);
     final titleSize = (22 + m.textSize).clamp(18.0, 28.0).roundToDouble();
     final verSize = (11 + m.textSize).clamp(10.0, 14.0).roundToDouble();
-    return Center(
-      child: PixelSnap(
-        loose: false,
-        child: Row(
-          key: const ValueKey<String>('credits:logo'),
-          mainAxisSize: MainAxisSize.min,
-          children: <Widget>[
-            Image.asset(
-              'pixel/credits-logo.png',
-              width: iconSize,
-              height: iconSize,
-              fit: BoxFit.contain,
-              filterQuality: FilterQuality.medium,
-              excludeFromSemantics: true,
-            ),
-            SizedBox(width: m.px(12)),
-            Flexible(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: <Widget>[
-                  Text(
-                    'reHLSW',
-                    maxLines: 1,
-                    softWrap: false,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontFamily: 'Segoe UI',
-                      fontFamilyFallback: const <String>['Tahoma', 'DejaVu Sans', 'Arial', 'sans-serif'],
-                      fontSize: titleSize,
-                      fontWeight: FontWeight.w700,
-                      height: (titleSize + 2) / titleSize,
-                      letterSpacing: -0.3,
-                      color: c.text,
-                    ),
+    final metaStyle = t.secondary.copyWith(color: c.textMuted);
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.center,
+      children: <Widget>[
+        Center(
+          child: PixelSnap(
+            loose: false,
+            child: Row(
+              key: const ValueKey<String>('credits:logo'),
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                Image.asset(
+                  'pixel/credits-logo.png',
+                  width: iconSize,
+                  height: iconSize,
+                  fit: BoxFit.contain,
+                  filterQuality: FilterQuality.medium,
+                  excludeFromSemantics: true,
+                ),
+                SizedBox(width: m.px(12)),
+                Flexible(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      Text(
+                        'reHLSW',
+                        maxLines: 1,
+                        softWrap: false,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontFamily: 'Segoe UI',
+                          fontFamilyFallback: const <String>['Tahoma', 'DejaVu Sans', 'Arial', 'sans-serif'],
+                          fontSize: titleSize,
+                          fontWeight: FontWeight.w700,
+                          height: (titleSize + 2) / titleSize,
+                          letterSpacing: -0.3,
+                          color: c.text,
+                        ),
+                      ),
+                      SizedBox(height: m.px(2)),
+                      Text(
+                        'v$version',
+                        maxLines: 1,
+                        softWrap: false,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontFamily: 'Segoe UI',
+                          fontFamilyFallback: const <String>['Tahoma', 'DejaVu Sans', 'Arial', 'sans-serif'],
+                          fontSize: verSize,
+                          fontWeight: FontWeight.w400,
+                          height: (verSize + 3) / verSize,
+                          color: c.textSecondary,
+                        ),
+                      ),
+                    ],
                   ),
-                  SizedBox(height: m.px(2)),
-                  Text(
-                    'v$version',
-                    maxLines: 1,
-                    softWrap: false,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontFamily: 'Segoe UI',
-                      fontFamilyFallback: const <String>['Tahoma', 'DejaVu Sans', 'Arial', 'sans-serif'],
-                      fontSize: verSize,
-                      fontWeight: FontWeight.w400,
-                      height: (verSize + 3) / verSize,
-                      color: c.textSecondary,
-                    ),
-                  ),
-                ],
-              ),
+                ),
+              ],
             ),
-          ],
+          ),
         ),
-      ),
+        SizedBox(height: m.px(6)),
+        Text(
+          buildInfo.buildDateLine,
+          key: const ValueKey<String>('credits:build-date'),
+          maxLines: 1,
+          softWrap: false,
+          overflow: TextOverflow.ellipsis,
+          textAlign: TextAlign.center,
+          style: metaStyle,
+        ),
+        SizedBox(height: m.px(1)),
+        Text(
+          buildInfo.buildInfoLine,
+          key: const ValueKey<String>('credits:build-info'),
+          maxLines: 1,
+          softWrap: false,
+          overflow: TextOverflow.ellipsis,
+          textAlign: TextAlign.center,
+          style: metaStyle,
+        ),
+      ],
     );
   }
 }

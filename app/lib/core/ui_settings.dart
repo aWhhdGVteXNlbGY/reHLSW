@@ -746,7 +746,9 @@ class UiSettings extends ChangeNotifier {
     final w = p.length == 2 ? double.tryParse(p[0]) : null, h = p.length == 2 ? double.tryParse(p[1]) : null;
     // 2003 Original: the old window, 468 x 574 under its 31 px title bar (13 S97c)
     final first = px2003 ? const Size(468, 575) : const Size(468, 578);
-    return w == null || h == null || w < 400 || h < 400 || w > 10000 || h > 10000 ? first : Size(w, h);
+    return w == null || h == null || !w.isFinite || !h.isFinite || w < 400 || h < 400 || w > 10000 || h > 10000
+        ? first
+        : Size(w, h);
   }
 
   void setInfoSize(Size s) {

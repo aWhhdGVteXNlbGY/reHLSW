@@ -81,27 +81,36 @@ String mcMotd(Object? description) {
   return lines.join('  ');
 }
 
-/// Reads one varint from a TCP stream buffer.
+/// Reads varints and bounded payloads incrementally from a TCP stream without up-front allocation.
 class _Stream {
   _Stream(this.t, this.clock, this.until);
   final TcpLink t;
   final Clock clock;
   final int until;
-  final List<int> _buf = [];
+  Uint8List _chunk = Uint8List(0);
   int _p = 0;
   int total = 0;
+  int consumed = 0;
+
+  Future<bool> _fill(int want) async {
+    final left = until - clock.nowMs();
+    if (left <= 0) return false;
+    final cap = want > 65536 ? 65536 : (want < 1 ? 1 : want);
+    final n = await t.read(cap, left);
+    if (n == null || n.isEmpty) return false;
+    total += n.length;
+    if (total > mcMaxJson + 64) return false;
+    _chunk = n;
+    _p = 0;
+    return true;
+  }
 
   Future<int?> byte() async {
-    while (_p >= _buf.length) {
-      final left = until - clock.nowMs();
-      if (left <= 0) return null;
-      final n = await t.read(65536, left);
-      if (n == null || n.isEmpty) return null;
-      total += n.length;
-      if (total > mcMaxJson + 64) return null;
-      _buf.addAll(n);
+    while (_p >= _chunk.length) {
+      if (!await _fill(4096)) return null;
     }
-    return _buf[_p++];
+    consumed++;
+    return _chunk[_p++];
   }
 
   Future<int?> varInt() async {
@@ -116,13 +125,19 @@ class _Stream {
   }
 
   Future<Uint8List?> bytes(int n) async {
-    final out = Uint8List(n);
-    for (var i = 0; i < n; i++) {
-      final b = await byte();
-      if (b == null) return null;
-      out[i] = b;
+    final out = BytesBuilder(copy: false);
+    var rem = n;
+    while (rem > 0) {
+      if (_p >= _chunk.length) {
+        if (!await _fill(rem)) return null;
+      }
+      final avail = _chunk.length - _p;
+      final take = avail < rem ? avail : rem;
+      out.add(Uint8List.sublistView(_chunk, _p, _p + take));
+      _p += take;
+      rem -= take;
     }
-    return out;
+    return out.takeBytes();
   }
 }
 
@@ -137,10 +152,21 @@ Future<(ServerRecord, List<String>)?> mcJava(QueryEnv env, GameDef d, String ip,
     await t.write(mcRequest(hostName.isNotEmpty ? hostName : ip, port));
     final s = _Stream(t, env.clock, until);
     final len = await s.varInt();
+    final frameStart = s.consumed;
     final id = await s.varInt();
     final jl = await s.varInt();
+    final headerBytes = s.consumed - frameStart;
     final ping = sw.ms < 1 ? 1 : sw.ms;
-    if (len == null || id != 0 || jl == null || jl <= 0 || jl > mcMaxJson) return null;
+    if (len == null ||
+        len <= 0 ||
+        len > mcMaxJson + 16 ||
+        id != 0 ||
+        jl == null ||
+        jl <= 0 ||
+        jl > mcMaxJson ||
+        headerBytes + jl > len) {
+      return null;
+    }
     final buf = await s.bytes(jl);
     if (buf == null) return null;
     final r = boundedJson(utf8.decode(buf, allowMalformed: true), maxChars: mcMaxJson);

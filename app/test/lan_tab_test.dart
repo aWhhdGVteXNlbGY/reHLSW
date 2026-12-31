@@ -264,4 +264,412 @@ void main() {
     expect(m.lan.at, clock);
   });
 
+  group('LAN automatic rediscovery and lifecycle recovery', () {
+    testWidgets('empty LAN auto-rediscovers at 15 s without flicker, clears note, runs GoldSrc follow-up, then slows to 60 s', (t) async {
+      final start = t.binding.clock.now();
+      final csServer = rec(
+        'LAN CS 1.6',
+        '192.168.1.40',
+        27015,
+        game: 'Counter-Strike 1.6',
+        map: 'de_dust2',
+        ping: 3,
+      ).copyWith(folder: 'cstrike', proto: 48);
+      const rwMeta = RehldsWonInfo(engineVersion: '1.1', protocols: [48, 46], baseVersion: 'Counter-Strike 1.5');
+      final net = FakeNet(
+        lan: const [],
+        rehldsWon: {'192.168.1.40:27015': rwMeta},
+      );
+      final m = model(
+        net: net,
+        now: () => t.binding.clock.now(),
+        mono: () => t.binding.clock.now().difference(start),
+      );
+      addTearDown(m.dispose);
+      m.startAutoRefresh();
+      m.setTab(ServersTab.lan);
+      await t.pump();
+      expect(net.lanSearches, 1);
+      expect(m.lan.rows, isEmpty);
+      expect(m.lan.note, 'No servers found on the LAN.');
+      expect(m.canQuickRefresh, isFalse, reason: 'F6 stays disabled when LAN list is empty');
+
+      // Clicking already-active LAN tab stays a no-op.
+      m.setTab(ServersTab.lan);
+      await t.pump();
+      expect(net.lanSearches, 1);
+
+      var sawForegroundFlicker = false;
+      m.addListener(() {
+        if (m.scanning || m.lan.scanning) {
+          sawForegroundFlicker = true;
+        }
+      });
+
+      // 14 s: no rediscovery yet.
+      await t.pump(const Duration(seconds: 14));
+      expect(net.lanSearches, 1);
+
+      // Server starts on LAN; at 15 s lightweight rediscovery finds it silently.
+      net.lan = [csServer];
+      await t.pump(const Duration(seconds: 1));
+      expect(net.lanSearches, 2);
+      expect(net.lanSearchCalls.last, (includePingSweep: false, forcePingSweep: false));
+      expect(sawForegroundFlicker, isFalse, reason: 'background rediscovery must never flip foreground lan.scanning');
+      expect(m.lan.rows.length, 1);
+      expect(m.lan.note, '', reason: 'lan.note clears as soon as a server is found');
+      expect(m.canQuickRefresh, isTrue);
+      expect(m.lan.rows.single.rec.rehldsWon, rwMeta, reason: 'newly added GoldSrc row gets reHLDSWON follow-up');
+
+      // Now populated: cadence switches to 60 s (no scan at +45 s, scan fires at +60 s).
+      await t.pump(const Duration(seconds: 45));
+      expect(net.lanSearches, 2);
+      await t.pump(const Duration(seconds: 15));
+      expect(net.lanSearches, 3);
+      expect(sawForegroundFlicker, isFalse);
+    });
+
+    testWidgets('populated LAN auto-rediscovers at 60 s in-place without purging or toolbar flicker', (t) async {
+      final start = t.binding.clock.now();
+      final s1 = rec('LAN Q3 One', '192.168.1.20', 27960, players: 2, ping: 4);
+      final s2 = rec('LAN Q3 Two', '192.168.1.21', 27960, players: 5, ping: 6);
+      final net = FakeNet(lan: [s1]);
+      final m = model(
+        net: net,
+        now: () => t.binding.clock.now(),
+        mono: () => t.binding.clock.now().difference(start),
+      );
+      addTearDown(m.dispose);
+      m.startAutoRefresh();
+      m.setTab(ServersTab.lan);
+      await t.pump();
+      expect(net.lanSearches, 1);
+      expect(m.lan.rows.length, 1);
+      final originalRow = m.lan.rows.single;
+
+      var sawScanning = false;
+      m.addListener(() {
+        if (m.scanning || m.lan.scanning) {
+          sawScanning = true;
+        }
+      });
+
+      await t.pump(const Duration(seconds: 59));
+      expect(net.lanSearches, 1);
+
+      // Update s1 players and start s2; 60 s tick merges in place without purging.
+      net.lan = [s1.copyWith(players: 7), s2];
+      await t.pump(const Duration(seconds: 1));
+      expect(net.lanSearches, 2);
+      expect(net.lanSearchCalls.last, (includePingSweep: false, forcePingSweep: false));
+      expect(sawScanning, isFalse);
+      expect(m.lan.rows.length, 2);
+      expect(m.lan.rows.first, same(originalRow), reason: 'existing row updated in-place without purge');
+      expect(m.lan.rows.first.rec.players, 7);
+      expect(m.lan.rows[1].rec.name, 'LAN Q3 Two');
+    });
+
+    testWidgets('background ICMP pingSweep is throttled to at most once every 120 s', (t) async {
+      final start = t.binding.clock.now();
+      final net = FakeNet(lan: const []);
+      final m = model(
+        net: net,
+        now: () => t.binding.clock.now(),
+        mono: () => t.binding.clock.now().difference(start),
+      );
+      addTearDown(m.dispose);
+      m.startAutoRefresh();
+      m.setTab(ServersTab.lan);
+      await t.pump();
+      expect(net.lanSearchCalls, [(includePingSweep: true, forcePingSweep: false)]);
+
+      // 15, 30, 45, 60, 75, 90, 105 s: all lightweight (includePingSweep: false).
+      for (var i = 0; i < 7; i++) {
+        await t.pump(const Duration(seconds: 15));
+        expect(net.lanSearchCalls.last.includePingSweep, isFalse, reason: 'tick ${(i + 1) * 15}s must be lightweight');
+      }
+
+      // 120 s: background full pingSweep allowed once.
+      await t.pump(const Duration(seconds: 15));
+      expect(net.lanSearchCalls.last, (includePingSweep: true, forcePingSweep: false));
+
+      // 135 s: back to lightweight.
+      await t.pump(const Duration(seconds: 15));
+      expect(net.lanSearchCalls.last, (includePingSweep: false, forcePingSweep: false));
+    });
+
+    testWidgets('hidden -> inactive -> resumed recovers cancelled LAN scan immediately', (t) async {
+      final start = t.binding.clock.now();
+      final lateServer = rec('Late LAN Q3', '192.168.1.33', 27960, ping: 2);
+      final net = FakeNet(lan: const [])..lanHold = Completer<void>();
+      final m = model(
+        net: net,
+        now: () => t.binding.clock.now(),
+        mono: () => t.binding.clock.now().difference(start),
+      );
+      addTearDown(m.dispose);
+      m.startAutoRefresh();
+      m.setTab(ServersTab.lan);
+      await t.pump();
+      expect(m.lan.scanning, isTrue);
+      expect(net.lanSearches, 1);
+
+      // Minimize while initial LAN scan is in flight: cancels scan and marks discovery pending.
+      m.setAppLifecycle(hidden: true, inactive: false, stateName: 'hidden');
+      expect(m.lan.scanning, isFalse);
+      expect(net.lastLanCancelled?.call(), isTrue);
+      net.lanHold!.complete();
+      net.lanHold = null;
+      await t.pump();
+
+      // Server starts while minimized; Flutter desktop restores via inactive -> resumed.
+      net.lan = [lateServer];
+      m.setAppLifecycle(hidden: false, inactive: true, stateName: 'inactive');
+      await t.pump();
+      expect(net.lanSearches, 1, reason: 'inactive transition must not start LAN discovery');
+
+      m.setAppLifecycle(hidden: false, inactive: false, stateName: 'resumed');
+      await t.pump();
+      expect(net.lanSearches, 2, reason: 'resumed after hidden -> inactive recovers cancelled LAN scan');
+      expect(m.lan.rows.map((r) => r.rec.name), ['Late LAN Q3']);
+      expect(m.lan.note, '');
+    });
+
+    testWidgets('duplicate restore callbacks within 3 s cooldown do not trigger duplicate LAN rediscovery', (t) async {
+      final start = t.binding.clock.now();
+      final net = FakeNet(lan: const []);
+      final m = model(
+        net: net,
+        now: () => t.binding.clock.now(),
+        mono: () => t.binding.clock.now().difference(start),
+      );
+      addTearDown(m.dispose);
+      m.startAutoRefresh();
+      m.setTab(ServersTab.lan);
+      await t.pump();
+      expect(net.lanSearches, 1);
+
+      // Hide for 20 s (stale for empty LAN >= 15 s).
+      m.setAppLifecycle(hidden: true, inactive: false, stateName: 'hidden');
+      await t.pump(const Duration(seconds: 20));
+      expect(net.lanSearches, 1);
+
+      // First restore triggers recovery.
+      m.setAppLifecycle(hidden: false, inactive: true, stateName: 'inactive');
+      m.setAppLifecycle(hidden: false, inactive: false, stateName: 'resumed');
+      await t.pump();
+      expect(net.lanSearches, 2);
+
+      // Duplicate restore callback 500 ms later (even after a quick hidden blip) is ignored by 3 s cooldown.
+      await t.pump(const Duration(milliseconds: 500));
+      m.setAppLifecycle(hidden: true, inactive: false, stateName: 'hidden');
+      m.setAppLifecycle(hidden: false, inactive: false, stateName: 'window_restored');
+      await t.pump();
+      expect(net.lanSearches, 2, reason: 'duplicate restore within 3 s cooldown must be ignored');
+    });
+
+    testWidgets('paused, minimized, unfocused, tab switch away, and stopAutoRefresh stop LAN timer cleanly', (t) async {
+      final start = t.binding.clock.now();
+      final net = FakeNet(lan: const []);
+      final m = model(
+        net: net,
+        now: () => t.binding.clock.now(),
+        mono: () => t.binding.clock.now().difference(start),
+      );
+      addTearDown(m.dispose);
+      m.startAutoRefresh();
+      m.setTab(ServersTab.lan);
+      await t.pump();
+      expect(net.lanSearches, 1);
+
+      // Minimized (no traffic) stops timer.
+      m.setMinimizedNoTraffic(true);
+      await t.pump(const Duration(seconds: 40));
+      expect(net.lanSearches, 1);
+
+      // Restoring from minimized triggers stale recovery immediately.
+      m.setMinimizedNoTraffic(false);
+      await t.pump();
+      expect(net.lanSearches, 2);
+
+      // Unfocused timeout (15 s inactive) pauses viewport/LAN timer.
+      m.setAppLifecycle(hidden: false, inactive: true, stateName: 'inactive');
+      await t.pump(const Duration(seconds: 45));
+      expect(m.isViewportRefreshPaused, isTrue);
+      // At most 1 tick could fire at the 15 s boundary before or as unfocus pauses; after 15 s no further ticks run.
+      final afterPause = net.lanSearches;
+      await t.pump(const Duration(seconds: 45));
+      expect(net.lanSearches, afterPause, reason: 'no LAN rediscovery while unfocused-paused');
+
+      // Resume then switch away from LAN tab: timer cancelled.
+      m.setAppLifecycle(hidden: false, inactive: false, stateName: 'resumed');
+      await t.pump();
+      final beforeTabAway = net.lanSearches;
+      m.setTab(ServersTab.internet);
+      await t.pump(const Duration(seconds: 45));
+      expect(net.lanSearches, beforeTabAway);
+
+      // Switch back to LAN then stopAutoRefresh(): timer cancelled.
+      m.setTab(ServersTab.lan);
+      await t.pump();
+      final beforeStopAuto = net.lanSearches;
+      m.stopAutoRefresh();
+      await t.pump(const Duration(seconds: 45));
+      expect(net.lanSearches, beforeStopAuto);
+    });
+
+    testWidgets('manual Refresh all cancels in-flight background scan and strictly serializes net.lanSearch', (t) async {
+      final start = t.binding.clock.now();
+      final freshServer = rec('Fresh Manual Q3', '192.168.1.90', 27960, ping: 1);
+      final net = FakeNet(lan: const [], answers: <String, ServerRecord>{});
+      final m = model(
+        net: net,
+        now: () => t.binding.clock.now(),
+        mono: () => t.binding.clock.now().difference(start),
+      );
+      addTearDown(m.dispose);
+      m.startAutoRefresh();
+      m.setTab(ServersTab.lan);
+      await t.pump();
+      expect(net.lanSearches, 1);
+
+      // Hold the 15 s background rediscovery inside net.lanSearch.
+      final bgHold = Completer<void>();
+      net.lanHold = bgHold;
+      await t.pump(const Duration(seconds: 15));
+      expect(m.lanBackgroundScanning, isTrue);
+      expect(m.scanning, isFalse);
+      expect(net.lanSearches, 2);
+      final bgCancelled = net.lastLanCancelled!;
+
+      // Manual Refresh all cancels the background scan and waits for _lanSearchInFlight before calling net.lanSearch.
+      net.lan = [freshServer];
+      final manualRun = m.refreshAll();
+      await t.pump();
+      expect(m.scanning, isTrue);
+      expect(bgCancelled(), isTrue, reason: 'manual Refresh all must cancel in-flight background scan');
+      expect(net.lanSearches, 2, reason: 'manual Refresh all must await in-flight lanSearch before starting');
+
+      // Release the cancelled background scan: manual scan proceeds sequentially with forcePingSweep: true.
+      net.lanHold = null;
+      bgHold.complete();
+      await manualRun;
+      await t.pump();
+      expect(net.lanSearches, 3);
+      expect(net.maxConcurrentLanSearches, 1, reason: 'net.lanSearch calls must never overlap');
+      expect(net.lanSearchCalls.last, (includePingSweep: true, forcePingSweep: true));
+      expect(m.scanning, isFalse);
+      expect(m.lan.rows.map((r) => r.rec.name), ['Fresh Manual Q3']);
+
+      // Manual Quick refresh also cancels an in-flight background scan and waits for _lanSearchInFlight before probing.
+      net.answers['192.168.1.90:27960'] = freshServer.copyWith(players: 9);
+      final bgHold2 = Completer<void>();
+      net.lanHold = bgHold2;
+      await t.pump(const Duration(seconds: 60));
+      expect(m.lanBackgroundScanning, isTrue);
+      expect(m.scanning, isFalse);
+      final bgCancelled2 = net.lastLanCancelled!;
+      net.probed.clear();
+
+      final quickRun = m.quickRefresh();
+      await t.pump();
+      expect(m.scanning, isTrue);
+      expect(bgCancelled2(), isTrue, reason: 'Quick refresh must cancel in-flight background scan');
+      expect(net.probed, isEmpty, reason: 'Quick refresh must await _lanSearchInFlight before probing rows');
+
+      net.lanHold = null;
+      bgHold2.complete();
+      await quickRun;
+      await t.pump();
+      expect(net.probed, contains('192.168.1.90:27960'));
+      expect(m.lan.rows.single.rec.players, 9);
+      expect(m.scanning, isFalse);
+    });
+
+    testWidgets('manual Stop refresh rearms LAN rediscovery, while stopAutoRefresh suppresses resume discovery', (t) async {
+      final start = t.binding.clock.now();
+      final net = FakeNet(lan: const []);
+      final m = model(
+        net: net,
+        now: () => t.binding.clock.now(),
+        mono: () => t.binding.clock.now().difference(start),
+      );
+      addTearDown(m.dispose);
+      m.startAutoRefresh();
+      m.setTab(ServersTab.lan);
+      await t.pump();
+      expect(net.lanSearches, 1);
+
+      // Start Refresh all, then manually press Stop refresh.
+      final hold = Completer<void>();
+      net.lanHold = hold;
+      final run = m.refreshAll();
+      await t.pump();
+      expect(m.scanning, isTrue);
+      m.stopRefresh();
+      expect(m.scanning, isFalse);
+      net.lanHold = null;
+      hold.complete();
+      await run;
+
+      // Automatic rediscovery must still fire at 15 s after manual Stop refresh.
+      await t.pump(const Duration(seconds: 15));
+      expect(net.lanSearches, 3, reason: 'manual Stop refresh must rearm LAN rediscovery timer');
+
+      // After stopAutoRefresh(), minimize + stale restore must NOT trigger background discovery.
+      m.stopAutoRefresh();
+      m.setAppLifecycle(hidden: true, inactive: false, stateName: 'hidden');
+      await t.pump(const Duration(seconds: 30));
+      m.setAppLifecycle(hidden: false, inactive: false, stateName: 'resumed');
+      await t.pump();
+      expect(net.lanSearches, 3, reason: 'stopAutoRefresh must suppress resume background discovery');
+    });
+
+    testWidgets('interrupted recovery inside 3 s cooldown retries when cooldown ends, and network recovery gets a full sweep', (t) async {
+      final start = t.binding.clock.now();
+      final net = FakeNet(lan: const [])..lanDown = true;
+      final m = model(
+        net: net,
+        now: () => t.binding.clock.now(),
+        mono: () => t.binding.clock.now().difference(start),
+      );
+      addTearDown(m.dispose);
+      m.startAutoRefresh();
+      m.setTab(ServersTab.lan);
+      await t.pump();
+      expect(net.lanSearches, 1);
+      expect(m.lan.note, 'No network here.');
+
+      // Network comes up before 120 s: next rediscovery pass must run a full pingSweep because the offline pass did not sweep.
+      net.lanDown = false;
+      await t.pump(const Duration(seconds: 15));
+      expect(net.lanSearches, 2);
+      expect(net.lanSearchCalls.last, (includePingSweep: true, forcePingSweep: false));
+
+      // Hide for 20 s (stale), restore with held background scan, then blip hidden -> resumed within 1 s.
+      m.setAppLifecycle(hidden: true, inactive: false, stateName: 'hidden');
+      await t.pump(const Duration(seconds: 20));
+      final hold = Completer<void>();
+      net.lanHold = hold;
+      m.setAppLifecycle(hidden: false, inactive: false, stateName: 'resumed');
+      await t.pump();
+      expect(net.lanSearches, 3);
+      expect(m.lanBackgroundScanning, isTrue);
+
+      // Blip at +1 s cancels the in-flight recovery scan (marks pending) inside the 3 s cooldown.
+      await t.pump(const Duration(seconds: 1));
+      m.setAppLifecycle(hidden: true, inactive: false, stateName: 'hidden');
+      net.lanHold = null;
+      hold.complete();
+      await t.pump();
+      m.setAppLifecycle(hidden: false, inactive: false, stateName: 'resumed');
+      await t.pump();
+      expect(net.lanSearches, 3, reason: 'still inside 3 s cooldown');
+
+      // After remaining 2 s of cooldown (NOT 15 s), pending recovery runs automatically.
+      await t.pump(const Duration(seconds: 2));
+      expect(net.lanSearches, 4, reason: 'pending recovery retries when 3 s cooldown expires');
+    });
+  });
+
 }

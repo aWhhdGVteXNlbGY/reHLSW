@@ -63,7 +63,7 @@ void main() {
       for (final d in catalog.games)
         if (isListedGame(d) && freshLibrary(MemLibFs()).freeToGet(d.key)) d,
     ];
-    expect(free.map((d) => d.key), containsAll(<String>['q3rally', 'openarena', 'doom', 'urbanterror', 'smokinguns', 'quakeworld']));
+    expect(free.map((d) => d.key), containsAll(<String>['q3rally', 'openarena', 'doom', 'urbanterror', 'quakeworld']));
     expect(free.map((d) => d.key), isNot(contains('quake3')), reason: 'Quake 3 Arena requires original pak0.pk3');
     expect(free.map((d) => d.key), isNot(contains('quakelive')), reason: 'G24d, G25a: Quake Live is not free');
     var cases = 0;

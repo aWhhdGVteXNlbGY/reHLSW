@@ -8,7 +8,8 @@ import 'dart:typed_data' show BytesBuilder;
 import 'package:ffi/ffi.dart';
 import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:rehlsw_core/io.dart' show windowsTool;
-import 'package:rehlsw_core/rehlsw_core.dart' show JobObject;
+import 'package:rehlsw_core/rehlsw_core.dart'
+    show JobObject, matchesProcessName, ownBaseModBySteamApp, sharedSteamProcessNames;
 
 import '../ui/window/native_window.dart' show NativeFileDialogUnsupported, NativeWindow;
 import 'desktop_platform.dart';
@@ -74,11 +75,47 @@ class WinDesktopPlatform extends DesktopPlatform {
   @override
   bool reduceMotion() => Win32.animationsOff();
 
-  @override
-  Future<void> registerDeepLink(String exePath) => Win32.registerScheme(exePath, userAction: isExplicitDeepLink);
+  /// True when the Windows install carries a `.packaged` marker beside [exePath] (such as an MSIX Store package
+  /// declaring `windows.protocol` in `AppxManifest.xml`), so the app must not overwrite HKCU directly.
+  static bool isWindowsDeepLinkManagedExternally(
+    String exePath, {
+    bool Function(String path)? fileExists,
+  }) {
+    final p = exePath.trim();
+    if (p.isEmpty) {
+      return false;
+    }
+    final norm = p.replaceAll(r'\', '/');
+    final slash = norm.lastIndexOf('/');
+    if (slash <= 0) {
+      return false;
+    }
+    final dir = p.substring(0, slash);
+    final sep = p.contains(r'\') ? r'\' : '/';
+    final marker = '$dir$sep.packaged';
+    final exists = fileExists ?? (String path) => File(path).existsSync();
+    try {
+      return exists(marker);
+    } on Object {
+      return false;
+    }
+  }
 
   @override
-  Future<void> unregisterDeepLink(String exePath) => Win32.unregisterScheme(exePath, userAction: isExplicitDeepLink);
+  Future<void> registerDeepLink(String exePath) async {
+    if (isWindowsDeepLinkManagedExternally(exePath)) {
+      return;
+    }
+    await Win32.registerScheme(exePath, userAction: isExplicitDeepLink);
+  }
+
+  @override
+  Future<void> unregisterDeepLink(String exePath) async {
+    if (isWindowsDeepLinkManagedExternally(exePath)) {
+      return;
+    }
+    await Win32.unregisterScheme(exePath, userAction: isExplicitDeepLink);
+  }
 
   static T _runWinComDialog<T>(T Function() fn) {
     final ole = DynamicLibrary.open('ole32.dll');
@@ -180,6 +217,10 @@ class WinDesktopPlatform extends DesktopPlatform {
 
   @override
   Set<String> runningNames() => Win32.runningNames();
+
+  @override
+  bool? isSteamAppRunning(int appId, {String exePath = '', String modFolder = ''}) =>
+      Win32.isSteamAppRunning(appId, exePath: exePath);
 
   @override
   Future<List<String>> fontFamilies() async {
@@ -1059,6 +1100,293 @@ class LinuxDesktopPlatform extends DesktopPlatform {
   @override
   Set<String> runningNames() => readProcComm(Directory('/proc'));
 
+  @override
+  bool? isSteamAppRunning(int appId, {String exePath = '', String modFolder = ''}) =>
+      isLinuxSteamAppRunning(Directory('/proc'), appId, exePath: exePath, modFolder: modFolder);
+
+  static const Set<String> _steamHelperComms = <String>{
+    'reaper',
+    'steam',
+    'steamwebhelper',
+    'steam-launch-wr',
+    'srt-bwrap',
+    'bwrap',
+    'pv-adverb',
+    'pressure-vessel',
+    'crashpad_handler',
+    'crashpad_handle',
+    'fossilize_replay',
+    'fossilize_repla',
+    'gamemoderun',
+    'gamescope',
+    'wineserver',
+    'wine',
+    'wine64',
+    'wine-preloader',
+    'wine64-preloade',
+    'wineboot.exe',
+    'rundll32.exe',
+    'services.exe',
+    'winedevice.exe',
+    'plugplay.exe',
+    'svchost.exe',
+    'rpcss.exe',
+    'explorer.exe',
+    'tabtip.exe',
+    'conhost.exe',
+    'start.exe',
+    'sh',
+    'bash',
+    'dash',
+    'python',
+    'python3',
+    'proton',
+  };
+
+  static const Set<String> _genericExeDirs = <String>{
+    'bin',
+    'bin64',
+    'bin32',
+    'win64',
+    'win32',
+    'x64',
+    'x86',
+    'linux',
+    'linux64',
+    'linuxsteamrt64',
+    'game',
+    'binaries',
+    'system',
+    'release',
+  };
+
+  static bool _isSteamHelperComm(String lowComm) =>
+      _steamHelperComms.contains(lowComm) || lowComm.startsWith('steam-runtime-');
+
+  /// True when [name] is a shared engine or wrapper process name that must never match without AppID or cmdline verification.
+  static bool isSharedSourceExeName(String name) {
+    final base = name.trim().replaceAll(r'\', '/').split('/').last.toLowerCase();
+    if (base.isEmpty) return false;
+    final stem = base.endsWith('.exe') ? base.substring(0, base.length - 4) : base;
+    return sharedSteamProcessNames.contains(base) || sharedSteamProcessNames.contains(stem);
+  }
+
+  static bool _isGoldSrcSharedComm(String lowComm) =>
+      lowComm == 'hl' || lowComm == 'hl.exe' || lowComm == 'hl_linux';
+
+  static List<int>? _readBoundedProcBytes(File file, int maxBytes) {
+    RandomAccessFile? raf;
+    try {
+      raf = file.openSync();
+      return raf.readSync(maxBytes);
+    } on FileSystemException {
+      return null;
+    } finally {
+      try {
+        raf?.closeSync();
+      } on FileSystemException {
+        // best effort close
+      }
+    }
+  }
+
+  static bool? _environMatchesSteamApp(String pidPath, int appId) {
+    final bytes = _readBoundedProcBytes(File('$pidPath/environ'), 65536);
+    if (bytes == null || bytes.isEmpty) {
+      return null;
+    }
+    final text = const Utf8Decoder(allowMalformed: true).convert(bytes);
+    final want = '$appId';
+    var sawOther = false;
+    for (final entry in text.split('\u0000')) {
+      final eq = entry.indexOf('=');
+      if (eq <= 0) continue;
+      final k = entry.substring(0, eq);
+      if (k != 'SteamAppId' && k != 'SteamGameId') continue;
+      final v = entry.substring(eq + 1).trim();
+      if (v == want) {
+        return true;
+      }
+      if (v.isNotEmpty) {
+        sawOther = true;
+      }
+    }
+    return sawOther ? false : null;
+  }
+
+  static bool _cmdlineMatchesApp(
+    String pidPath, {
+    required String modFolder,
+    required String exePath,
+    required String installDir,
+    bool isGoldSrcShared = false,
+  }) {
+    final bytes = _readBoundedProcBytes(File('$pidPath/cmdline'), 16384);
+    if (bytes == null || bytes.isEmpty) {
+      return false;
+    }
+    final raw = const Utf8Decoder(allowMalformed: true).convert(bytes);
+    final args = raw.split('\u0000').where((s) => s.isNotEmpty).toList();
+    if (args.isEmpty) {
+      return false;
+    }
+    final wantMod = modFolder.trim().toLowerCase();
+    String? cmdMod;
+    for (var i = 0; i + 1 < args.length; i++) {
+      if (args[i].toLowerCase() == '-game') {
+        cmdMod = args[i + 1].trim().toLowerCase();
+      }
+    }
+    if (cmdMod != null && cmdMod.isNotEmpty) {
+      if (wantMod.isNotEmpty) {
+        return cmdMod == wantMod;
+      }
+    } else if (isGoldSrcShared && wantMod.isNotEmpty && wantMod != 'valve') {
+      // Bare hl_linux / hl.exe without -game runs vanilla Half-Life (valve), never a mod AppID.
+      return false;
+    }
+    final joined = args.join(' ').replaceAll(r'\', '/').toLowerCase();
+    final normExe = exePath.trim().replaceAll(r'\', '/').toLowerCase();
+    if (normExe.isNotEmpty && normExe.contains('/')) {
+      if (joined.contains(normExe)) {
+        return true;
+      }
+      const commonMarker = '/steamapps/common/';
+      final idx = normExe.indexOf(commonMarker);
+      if (idx >= 0) {
+        final rest = normExe.substring(idx + commonMarker.length);
+        final slash = rest.indexOf('/');
+        final gameDir = slash > 0 ? rest.substring(0, slash) : rest;
+        if (gameDir.isNotEmpty && !_genericExeDirs.contains(gameDir)) {
+          if (joined.contains('$commonMarker$gameDir/')) {
+            return true;
+          }
+        }
+      }
+    }
+    final wantDir = installDir.trim().replaceAll(r'\', '/').toLowerCase().replaceAll(RegExp(r'^/+|/+$'), '');
+    if (wantDir.isNotEmpty && !_genericExeDirs.contains(wantDir)) {
+      if (joined.contains('/$wantDir/') || joined.endsWith('/$wantDir')) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /// Exact Linux per-AppID running check over `/proc`: handles 15-char `/proc/<pid>/comm` truncation and
+  /// disambiguates shared GoldSrc/Source (`hl_linux`, `hl.exe`, `hl2_linux`, `hl2.exe`) processes via
+  /// `/proc/<pid>/environ` (`SteamAppId=`) or `cmdline`.
+  static bool? isLinuxSteamAppRunning(
+    Directory proc,
+    int appId, {
+    String exePath = '',
+    String modFolder = '',
+    String installDir = '',
+    @visibleForTesting int maxPids = 4096,
+  }) {
+    if (appId <= 0) {
+      return false;
+    }
+    if (!proc.existsSync()) {
+      return null;
+    }
+    final List<FileSystemEntity> entries;
+    try {
+      entries = proc.listSync(followLinks: false);
+    } on FileSystemException {
+      return null;
+    }
+    final effectiveMod = modFolder.trim().isNotEmpty ? modFolder.trim() : (ownBaseModBySteamApp[appId] ?? '');
+    var effectiveDir = installDir.trim();
+    if (effectiveDir.isEmpty && exePath.trim().isNotEmpty) {
+      final normExe = exePath.trim().replaceAll(r'\', '/');
+      final lowerExe = normExe.toLowerCase();
+      const commonMarker = '/steamapps/common/';
+      final idx = lowerExe.indexOf(commonMarker);
+      if (idx >= 0) {
+        final rest = normExe.substring(idx + commonMarker.length);
+        final slash = rest.indexOf('/');
+        final cand = slash > 0 ? rest.substring(0, slash) : rest;
+        if (cand.isNotEmpty && !_genericExeDirs.contains(cand.toLowerCase())) {
+          effectiveDir = cand;
+        }
+      } else {
+        final segs = normExe.split('/').where((s) => s.isNotEmpty).toList();
+        if (segs.length >= 2) {
+          final parent = segs[segs.length - 2];
+          if (!_genericExeDirs.contains(parent.toLowerCase())) {
+            effectiveDir = parent;
+          }
+        }
+      }
+    }
+    final hasExePath = exePath.trim().isNotEmpty;
+    final hasUniqueExe = hasExePath && !isSharedSourceExeName(exePath);
+    var pidCount = 0;
+    var hitCap = false;
+    for (final e in entries) {
+      final seg = e.uri.pathSegments.where((s) => s.isNotEmpty).lastOrNull ?? '';
+      if (int.tryParse(seg) == null) {
+        continue;
+      }
+      if (++pidCount > maxPids) {
+        hitCap = true;
+        break;
+      }
+      final String comm;
+      try {
+        final f = File('${e.path}/comm');
+        if (!f.existsSync()) continue;
+        comm = f.readAsStringSync().trim();
+      } on FileSystemException {
+        continue;
+      }
+      if (comm.isEmpty) {
+        continue;
+      }
+      final lowComm = comm.toLowerCase();
+      if (_isSteamHelperComm(lowComm)) {
+        continue;
+      }
+      if (hasUniqueExe) {
+        if (!matchesProcessName(lowComm, exePath)) {
+          continue;
+        }
+        final envMatch = _environMatchesSteamApp(e.path, appId);
+        if (envMatch != false) {
+          return true;
+        }
+        continue;
+      }
+      if (isSharedSourceExeName(lowComm)) {
+        final envMatch = _environMatchesSteamApp(e.path, appId);
+        if (envMatch == true) {
+          return true;
+        }
+        if (envMatch == false) {
+          continue;
+        }
+        if (_cmdlineMatchesApp(
+          e.path,
+          modFolder: effectiveMod,
+          exePath: exePath,
+          installDir: effectiveDir,
+          isGoldSrcShared: _isGoldSrcSharedComm(lowComm),
+        )) {
+          return true;
+        }
+        continue;
+      }
+      if (!hasExePath) {
+        final envMatch = _environMatchesSteamApp(e.path, appId);
+        if (envMatch == true) {
+          return true;
+        }
+      }
+    }
+    return hitCap ? null : false;
+  }
+
   static const int _maxFcListBytes = 2 * 1024 * 1024;
 
   /// Runs `fc-list : family` with bounded stdout reading and SIGKILL on timeout so the child is never orphaned.
@@ -1126,14 +1454,14 @@ class LinuxDesktopPlatform extends DesktopPlatform {
     } on FileSystemException {
       return out;
     }
-    var seen = 0;
+    var pidCount = 0;
     for (final e in entries) {
-      if (++seen > 4096) {
-        break;
-      }
       final seg = e.uri.pathSegments.where((s) => s.isNotEmpty).lastOrNull ?? '';
       if (int.tryParse(seg) == null) {
         continue;
+      }
+      if (++pidCount > 4096) {
+        break;
       }
       try {
         final f = File('${e.path}/comm');

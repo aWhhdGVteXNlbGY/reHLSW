@@ -77,10 +77,12 @@ class MinecraftBedrockFamily extends QueryFamily {
   Future<void> live(LiveContext c) async {
     await c.udp.send(bedrockPing(c.env.clock.nowMs()));
     final fa = [0];
-    final pk = await collect(c.udp, 300, sw: c.sw, first: fa);
+    final pk = await collect(c.udp, 300, sw: c.sw, first: fa, cancel: c.cancel);
     for (final b in pk) {
-      if (b.length > 40 && b[0] == 0x1C) {
-        c.res.info = parseSafe(this, c.d, b, c.ep, fa[0]);
+      if (b.length >= 40 && b[0] == 0x1C) {
+        final info = parseSafe(this, c.d, b, c.ep, fa[0]);
+        if (info == null) continue;
+        c.res.info = info;
         c.res.rules.addAll(bedrockRules(b));
         return;
       }

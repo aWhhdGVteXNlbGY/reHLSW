@@ -58,7 +58,7 @@ void main() {
       }
     }
     expect(marker.existsSync(), isFalse);
-  });
+  }, tags: const <String>['win-only']);
 
   test('16 X60b audit S-43: system tools are started from the system folder, never by a bare name', () {
     if (!Platform.isWindows) return;
@@ -68,12 +68,12 @@ void main() {
       expect(RegExp(r'^[A-Za-z]:\\').hasMatch(p), isTrue, reason: p);
       expect(File(p).existsSync(), isTrue, reason: p);
     }
-  });
+  }, tags: const <String>['win-only']);
 
   test('16 X60b audit S-54: Open game folder starts Explorer by its full path too (game_actions.dart takes folderOpener)', () {
     if (!Platform.isWindows) return;
     expect(RegExp('^[A-Za-z]:').hasMatch(DesktopPlatform.current.folderOpener), isTrue, reason: DesktopPlatform.current.folderOpener);
-  });
+  }, tags: const <String>['win-only']);
 
   test('16 X62a audit S-33: the app holds the installer of an update: the checked file or nothing (14 U22b)', () {
     if (!Platform.isWindows) return;
@@ -91,7 +91,7 @@ void main() {
     held.release();
     f.deleteSync();
     expect(AppServices.defaultSetupHold, isNotNull, reason: 'wired by default on Windows');
-  });
+  }, tags: const <String>['win-only']);
 
   test('16 X60b audit S-44 (08 G4): the start never looks for lost games on another computer (a share as install folder)', () {
     final fs = _DirFs();

@@ -132,4 +132,18 @@ void main() {
     }
     expect(GameIcon.cachedExistCount, 2048);
   });
+
+  test('GameIcon.exists rejects path traversal and separator characters in built-in icon names', () {
+    GameIcon.clearExistCache();
+    final prevDir = GameIcon.dir;
+    GameIcon.dir = '/icons';
+    addTearDown(() {
+      GameIcon.dir = prevDir;
+      GameIcon.clearExistCache();
+    });
+    for (final bad in const ['../secret', r'..\..\win', 'a/b', 'a:b', '.', '..', '']) {
+      expect(GameIcon.exists(bad), isFalse, reason: bad);
+    }
+    expect(GameIcon.cachedExistCount, 0);
+  });
 }

@@ -46,7 +46,7 @@ void main() {
         28900,
         FakeTcpServer(greeting: latin1Bytes(r'\basic\\secure\ABCDEF'), answer: (_) => latin1Bytes(r'\final\'), closeAfterAnswer: true),
       );
-      net.web['https://master.333networks.com/json/armedass'] = (_, _) => HttpAnswer(404, Uint8List(0));
+      net.web['https://master.333networks.com/json/armedass?r=1000'] = (_, _) => HttpAnswer(404, Uint8List(0));
       final env = QueryEnv(catalog: cat, net: net, clock: clock);
       final r = await clock.run(() => internetList(env, gsGame));
       expect(r.rows, isEmpty);
@@ -56,7 +56,7 @@ void main() {
     test('333networks JSON answers HTTP 200 [] while GameSpy master is silent -> No servers listed', () async {
       final clock = FakeClock();
       final net = FakeNetwork(clock);
-      net.web['https://master.333networks.com/json/armedass'] = (_, _) => HttpAnswer(200, Uint8List.fromList(utf8.encode('[]')));
+      net.web['https://master.333networks.com/json/armedass?r=1000'] = (_, _) => HttpAnswer(200, Uint8List.fromList(utf8.encode('[]')));
       final env = QueryEnv(catalog: cat, net: net, clock: clock);
       final r = await clock.run(() => internetList(env, gsGame));
       expect(r.rows, isEmpty);
@@ -66,7 +66,7 @@ void main() {
     test('333networks JSON answers HTTP 200 [[],{"total":0}] while GameSpy master is silent -> No servers listed', () async {
       final clock = FakeClock();
       final net = FakeNetwork(clock);
-      net.web['https://master.333networks.com/json/armedass'] =
+      net.web['https://master.333networks.com/json/armedass?r=1000'] =
           (_, _) => HttpAnswer(200, Uint8List.fromList(utf8.encode('[[],{"total":0,"players":0}]')));
       final env = QueryEnv(catalog: cat, net: net, clock: clock);
       final r = await clock.run(() => internetList(env, gsGame));
@@ -95,7 +95,7 @@ void main() {
     test('master silent and 333networks fails -> No master server answered', () async {
       final clock = FakeClock();
       final net = FakeNetwork(clock);
-      net.web['https://master.333networks.com/json/armedass'] = (_, _) => HttpAnswer(503, Uint8List(0));
+      net.web['https://master.333networks.com/json/armedass?r=1000'] = (_, _) => HttpAnswer(503, Uint8List(0));
       final env = QueryEnv(catalog: cat, net: net, clock: clock);
       final r = await clock.run(() => internetList(env, gsGame));
       expect(r.rows, isEmpty);
@@ -140,7 +140,7 @@ void main() {
         28900,
         FakeTcpServer(greeting: latin1Bytes(r'\basic\\secure\ABCDEF'), answer: (_) => latin1Bytes(r'\final\'), closeAfterAnswer: true),
       );
-      net.web['https://master.333networks.com/json/armedass'] = (_, _) => HttpAnswer(200, Uint8List.fromList(utf8.encode('[]')));
+      net.web['https://master.333networks.com/json/armedass?r=1000'] = (_, _) => HttpAnswer(200, Uint8List.fromList(utf8.encode('[]')));
       final env = QueryEnv(catalog: cat, net: net, clock: clock);
       final r = await clock.run(() => internetList(env, gsGame, off: {'198.51.100.10', 'master.333networks.com'}));
       expect(r.rows, isEmpty);
@@ -241,7 +241,7 @@ void main() {
         FakeTcpServer(greeting: latin1Bytes(r'\basic\\secure\ABCDEF'), answer: (_) => latin1Bytes(r'\final\'), closeAfterAnswer: true),
       );
       net.tcpServer('198.51.100.20', 28902, _utMaster(() => _utPk(le32(0))));
-      net.web['https://master.333networks.com/json/armedass'] = (_, _) => HttpAnswer(200, Uint8List.fromList(utf8.encode('[]')));
+      net.web['https://master.333networks.com/json/armedass?r=1000'] = (_, _) => HttpAnswer(200, Uint8List.fromList(utf8.encode('[]')));
       final env = QueryEnv(catalog: cat, net: net, clock: clock);
       expect(await clock.run(() => gamespyList(env, '198.51.100.10:28900', 'armedass', 'peprUy')), isEmpty);
       expect(await clock.run(() => ut2004List(env, '198.51.100.20', 28902)), isEmpty);

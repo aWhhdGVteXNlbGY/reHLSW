@@ -138,8 +138,10 @@ void main() {
       expect(l4d2ModeFromRules('shootzones'), 'Shoot Zones');
       expect(l4d2ModeFromRules('tankrun'), 'Tank Run');
       expect(l4d2ModeFromRules('rocketdude'), 'RocketDude');
-      expect(l4d2ModeFromRules('mutation4'), 'Mutation');
-      expect(l4d2ModeFromRules('community5'), 'Mutation');
+      expect(l4d2ModeFromRules('mutation4'), 'Hard Eight');
+      expect(l4d2ModeFromRules('community5'), "Death's Door");
+      expect(l4d2ModeFromRules('mutation6'), 'Mutation');
+      expect(l4d2ModeFromRules('mutation99'), 'Mutation');
       expect(l4d2ModeFromRules('teammutation9'), 'Mutation');
       expect(l4d2ModeFromRules('teamcommunity2'), 'Mutation');
       expect(l4d2ModeFromRules('communityserver'), '');
@@ -148,9 +150,63 @@ void main() {
 
       expect(l4d2ModeFromKeywords('secure,empty,coop,increased_maxplayers'), 'Coop');
       expect(l4d2ModeFromKeywords('versus,mutation12,secure'), 'Realism Versus');
-      expect(l4d2ModeFromKeywords('coop,community2,empty'), 'Mutation');
+      expect(l4d2ModeFromKeywords('coop,community2,empty'), 'Flu Season');
       expect(l4d2ModeFromKeywords('coop,communityserver,empty'), 'Coop');
       expect(l4d2ModeFromKeywords('empty,secure,increased_maxplayers,no-steam,community_mod'), '');
+    });
+
+    test('maps every official Valve numbered and community mutation and team variant, and round-trips canonical labels', () {
+      const expected = <String, String>{
+        'mutation1': 'Last Man on Earth',
+        'mutation2': 'Headshot!',
+        'mutation3': 'Bleed Out',
+        'mutation4': 'Hard Eight',
+        'mutation5': 'Four Swordsmen',
+        'mutation7': 'Chainsaw Massacre',
+        'mutation8': 'Iron Man',
+        'mutation9': 'Last Gnome on Earth',
+        'mutation10': 'Room for One',
+        'mutation11': 'Healthpackalypse!',
+        'mutation12': 'Realism Versus',
+        'mutation13': 'Follow the Liter',
+        'mutation14': 'Gib Fest',
+        'mutation15': 'Versus Survival',
+        'mutation16': 'Hunting Party',
+        'mutation17': 'Lone Gunman',
+        'mutation18': 'Bleed Out Versus',
+        'mutation19': 'Taaannnk!!',
+        'mutation20': 'Healing Gnome',
+        'community1': 'Special Delivery',
+        'community2': 'Flu Season',
+        'community3': 'Riding My Survivor',
+        'community4': 'Nightmare',
+        'community5': "Death's Door",
+        'community6': 'Confogl',
+      };
+      expect(l4d2OfficialMutations.length, expected.length);
+      expect(l4d2OfficialMutations.containsKey('mutation6'), isFalse);
+      for (final e in expected.entries) {
+        expect(l4d2ModeFromRules(e.key), e.value, reason: e.key);
+        expect(l4d2ModeFromKeywords('coop,${e.key},secure'), e.value, reason: 'keyword ${e.key}');
+        expect(l4d2CanonicalMode(e.value), e.value, reason: 'round-trip ${e.value}');
+      }
+      expect(l4d2CanonicalMode('Taaannnkk!'), 'Taaannnk!!');
+
+      const expectedTeam = <String, String>{
+        'teammutation11': 'Team Healthpackalypse!',
+        'teammutation12': 'Team Realism Versus',
+        'teammutation13': 'Team Follow the Liter',
+        'teammutation15': 'Team Versus Survival',
+        'teammutation18': 'Team Bleed Out Versus',
+        'teammutation19': 'Team Taaannnk!!',
+        'teamcommunity3': 'Team Riding My Survivor',
+        'teamcommunity6': 'Team Confogl',
+      };
+      for (final e in expectedTeam.entries) {
+        expect(l4d2ModeFromRules(e.key), e.value, reason: e.key);
+        expect(l4d2ModeFromKeywords('versus,${e.key},secure'), e.value, reason: 'keyword ${e.key}');
+        expect(l4d2CanonicalMode(e.value), e.value, reason: 'round-trip ${e.value}');
+      }
     });
 
     test('steamRow and decodeFeedRow canonicalize L4D2 mode while preserving unknown custom feed modes', () {
@@ -277,6 +333,145 @@ void main() {
         ..onPrefix([...ff, 0x56, ...chal], [rulesVersus]);
       final liveOverride = await r.clock.run(() => r.q.live(d, host, 27016));
       expect(liveOverride.info?.mode, 'Versus');
+
+      // Named mutation keeps raw mp_gamemode visible in rules while mapping mode label
+      final rulesMut = _a2sRulesPacket({'mp_gamemode': 'mutation4', 'z_difficulty': 'Impossible'});
+      r.fake.udpServer(host, 27017)
+        ..onPrefix([...ff, 0x54], [
+          _a2sInfoPacket(
+            name: 'Valve Left4Dead 2 Frankfurt Server (srcds1003-fra-dpkt.429.9)',
+            map: 'c2m1_highway',
+            folder: 'left4dead2',
+            desc: 'Left 4 Dead 2',
+            appId: 550,
+            players: 2,
+            maxPlayers: 4,
+            keywords: 'coop,mutation4,secure',
+          ),
+        ])
+        ..onPrefix([...ff, 0x55, ...ff], [
+          [...ff, 0x41, ...chal]
+        ])
+        ..onPrefix([...ff, 0x55, ...chal], [
+          [...ff, 0x44, 0]
+        ])
+        ..onPrefix([...ff, 0x56, ...ff], [
+          [...ff, 0x41, ...chal]
+        ])
+        ..onPrefix([...ff, 0x56, ...chal], [rulesMut]);
+      final liveMut = await r.clock.run(() => r.q.live(d, host, 27017));
+      expect(liveMut.info?.mode, 'Hard Eight');
+      expect(liveMut.rule('mp_gamemode'), 'mutation4');
+      expect(liveMut.info?.raw?['z_difficulty'], 'Impossible');
+
+      final linesMut = detailLines(Rig.catalog, d, liveMut);
+      expect(linesMut, contains(('Difficulty', 'Expert')));
+      expect(linesMut, contains(('Server', l4d2OfficialServerHint)));
+
+      // Cached/baseline LiveResult with empty rules still maps stored wire z_difficulty cleanly.
+      final cachedMut = LiveResult()..info = liveMut.info;
+      expect(detailLines(Rig.catalog, d, cachedMut), contains(('Difficulty', 'Expert')));
+    });
+
+    test('normalizes explicit z_difficulty and never fabricates difficulty when absent', () async {
+      expect(l4dDifficultyFromRules('Easy'), 'Easy');
+      expect(l4dDifficultyFromRules('  easy  '), 'Easy');
+      expect(l4dDifficultyFromRules('Normal'), 'Normal');
+      expect(l4dDifficultyFromRules('Hard'), 'Advanced');
+      expect(l4dDifficultyFromRules('Impossible'), 'Expert');
+      expect(l4dDifficultyFromRules('IMPOSSIBLE'), 'Expert');
+      expect(l4dDifficultyFromRules('Advanced'), 'Advanced');
+      expect(l4dDifficultyFromRules('Expert'), 'Expert');
+      expect(l4dDifficultyFromRules(''), '');
+      expect(l4dDifficultyFromRules(null), '');
+      expect(l4dDifficultyFromRules('Custom'), '');
+
+      final r = Rig();
+      final d = Rig.catalog.byKey('left4dead2')!;
+      const host = '198.51.100.77';
+      const chal = [5, 6, 7, 8];
+      const ff = [0xFF, 0xFF, 0xFF, 0xFF];
+      r.fake.udpServer(host, 27015)
+        ..onPrefix([...ff, 0x54], [
+          _a2sInfoPacket(
+            name: 'Community L4D2 Server',
+            map: 'c1m1_hotel',
+            folder: 'left4dead2',
+            desc: 'Left 4 Dead 2',
+            appId: 550,
+            players: 3,
+            maxPlayers: 8,
+            keywords: 'coop,secure',
+          ),
+        ])
+        ..onPrefix([...ff, 0x55, ...ff], [
+          [...ff, 0x41, ...chal]
+        ])
+        ..onPrefix([...ff, 0x55, ...chal], [
+          [...ff, 0x44, 0]
+        ])
+        ..onPrefix([...ff, 0x56, ...ff], [
+          [...ff, 0x41, ...chal]
+        ])
+        ..onPrefix([...ff, 0x56, ...chal], [_a2sRulesPacket({'mp_gamemode': 'coop'})]);
+      final liveNoDiff = await r.clock.run(() => r.q.live(d, host, 27015));
+      expect(liveNoDiff.info?.raw?.containsKey('z_difficulty') ?? false, isFalse);
+      final linesNoDiff = detailLines(Rig.catalog, d, liveNoDiff);
+      expect(linesNoDiff.where((x) => x.$1 == 'Difficulty'), isEmpty);
+      expect(linesNoDiff.where((x) => x.$1 == 'Server'), isEmpty);
+
+      // L4D1 live query with z_difficulty Hard stores wire 'Hard' and maps to Advanced in live and cached details.
+      final d1 = Rig.catalog.byKey('left4dead')!;
+      r.fake.udpServer(host, 27018)
+        ..onPrefix([...ff, 0x54], [
+          _a2sInfoPacket(
+            name: 'L4D1 Hard Coop',
+            map: 'l4d_hospital01_apartment',
+            folder: 'left4dead',
+            desc: 'Left 4 Dead',
+            appId: 500,
+            players: 2,
+            maxPlayers: 4,
+            keywords: 'coop',
+          ),
+        ])
+        ..onPrefix([...ff, 0x55, ...ff], [
+          [...ff, 0x41, ...chal]
+        ])
+        ..onPrefix([...ff, 0x55, ...chal], [
+          [...ff, 0x44, 0]
+        ])
+        ..onPrefix([...ff, 0x56, ...ff], [
+          [...ff, 0x41, ...chal]
+        ])
+        ..onPrefix([...ff, 0x56, ...chal], [_a2sRulesPacket({'z_difficulty': 'Hard'})]);
+      final l4d1Live = await r.clock.run(() => r.q.live(d1, host, 27018));
+      expect(l4d1Live.info?.raw?['z_difficulty'], 'Hard');
+      expect(detailLines(Rig.catalog, d1, l4d1Live), contains(('Difficulty', 'Advanced')));
+      expect(detailLines(Rig.catalog, d1, LiveResult()..info = l4d1Live.info), contains(('Difficulty', 'Advanced')));
+
+      // Official Valve L4D2 server on future partner cluster IP gets hint, spoofed IP does not
+      final clusterLive = LiveResult()
+        ..info = const ServerRecord(
+          name: 'Valve Left4Dead 2 Warsaw Server (srcds2001-waw1.10.2)',
+          game: 'Left 4 Dead 2',
+          players: 4,
+          max: 8,
+          map: 'c2m1_highway',
+          pingMs: 25,
+          host: '198.51.100.42',
+          port: 27015,
+          folder: 'left4dead2',
+          appId: 550,
+        );
+      expect(
+        detailLines(Rig.catalog, d, clusterLive, valveIpClusterCount: 0).where((x) => x.$1 == 'Server'),
+        isEmpty,
+      );
+      expect(
+        detailLines(Rig.catalog, d, clusterLive, valveIpClusterCount: l4d2ValveClusterMinCount),
+        contains(('Server', l4d2OfficialServerHint)),
+      );
     });
   });
 

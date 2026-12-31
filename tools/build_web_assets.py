@@ -29,7 +29,19 @@ LANG_NAME = re.compile(r"^@name\s*=\s*(.+)$")
 LANG_KEY = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 # remote consoles do not run in a browser
 SKIPPED_GAME_FILES = frozenset({"_rcon.yml"})
-LICENSE_FILES = ("THIRD-PARTY-NOTICES.md", "Apache-2.0.txt")
+ROOT_LEGAL_FILES = ("LICENSE.txt", "TRADEMARKS.md")
+REQUIRED_LICENSE_FILES = (
+    "LICENSE.txt",
+    "TRADEMARKS.md",
+    "THIRD-PARTY-NOTICES.md",
+    "Apache-2.0.txt",
+    "Bitstream-Vera.txt",
+    "GPL-2.0.txt",
+    "GPL-3.0.txt",
+    "LGPL-2.1.txt",
+    "LGPL-3.0.txt",
+    "MIT.txt",
+)
 # without one of these a folder is no web build, and nothing in it is removed
 BUILD_MARKS = ("index.html", "flutter_bootstrap.js", "canvaskit")
 # symbol tables, the two renderers no build of this app names, and a source map
@@ -135,10 +147,24 @@ def copy_geoip(data_dir: Path, out_dir: Path) -> int:
     return dst.stat().st_size
 
 
-def copy_licenses(licenses_dir: Path, out_dir: Path) -> int:
+def copy_licenses(repo_root: Path, out_dir: Path) -> tuple[list[str], int]:
     dst = out_dir / "licenses"
     dst.mkdir(exist_ok=True)
-    return sum(write_text(dst / name, (licenses_dir / name).read_text(encoding="utf-8")) for name in LICENSE_FILES)
+    sources: dict[str, Path] = {}
+    for name in ROOT_LEGAL_FILES:
+        src = repo_root / name
+        if not src.is_file():
+            raise RuntimeError(f"Missing required legal file: {src}")
+        sources[name] = src
+    licenses_dir = repo_root / "LICENSES"
+    for src in sorted((p for p in licenses_dir.iterdir() if p.is_file()), key=by_name):
+        sources[src.name] = src
+    missing = [name for name in REQUIRED_LICENSE_FILES if name not in sources]
+    if missing:
+        raise RuntimeError(f"Missing required license files: {', '.join(missing)}")
+    names = sorted(sources, key=lambda n: (n.lower(), n))
+    total = sum(write_text(dst / name, sources[name].read_text(encoding="utf-8")) for name in names)
+    return names, total
 
 
 def parse_lang_name(text: str, fallback: str) -> str:
@@ -171,7 +197,7 @@ def build_languages(data_dir: Path, out_dir: Path) -> tuple[int, int, int]:
     return len(index), write_text(out_dir / "lang_index.json", compact_json(index)), total_txt_bytes
 
 
-def made_files(out_dir: Path) -> set[Path]:
+def made_files(out_dir: Path, license_names: list[str]) -> set[Path]:
     """Every file this run stands for, below out_dir."""
     index = json.loads((out_dir / "lang_index.json").read_text(encoding="utf-8"))
     names = [
@@ -183,7 +209,7 @@ def made_files(out_dir: Path) -> set[Path]:
         "geoip.rgeo.gz",
         "lang_index.json",
     ]
-    names += [f"licenses/{name}" for name in LICENSE_FILES]
+    names += [f"licenses/{name}" for name in license_names]
     names += [f"lang/{key}.txt" for key in index]
     return {out_dir / name for name in names}
 
@@ -211,11 +237,11 @@ def remove_empty_dirs(root: Path) -> None:
             folder.rmdir()
 
 
-def clean_stale(out_dir: Path) -> list[str]:
+def clean_stale(out_dir: Path, license_names: list[str]) -> list[str]:
     """Removes what earlier runs left behind."""
     if out_dir.is_symlink():
         raise SystemExit(f"refusing to clean symlinked output directory: {out_dir}")
-    made = made_files(out_dir)
+    made = made_files(out_dir, license_names)
     stale = sorted(
         p for p in out_dir.rglob("*") if p.is_file() and _within_without_symlinks(p, out_dir) and p not in made
     )
@@ -297,8 +323,8 @@ def main() -> None:
     flags_png_sz, flags_json_sz = copy_flags_atlas(icons_dir, out_dir)
     geoip_sz = copy_geoip(data_dir, out_dir)
     lang_count, lang_idx_sz, lang_txt_sz = build_languages(data_dir, out_dir)
-    licenses_sz = copy_licenses(repo_root / "LICENSES", out_dir)
-    stale = clean_stale(out_dir)
+    license_names, licenses_sz = copy_licenses(repo_root, out_dir)
+    stale = clean_stale(out_dir, license_names)
 
     print(f"Output: {out_dir}")
     print(f"  games_atlas.png:      {games_png_sz:>9,} bytes ({icon_count} icons)")
@@ -309,7 +335,7 @@ def main() -> None:
     print(f"  geoip.rgeo.gz:        {geoip_sz:>9,} bytes")
     print(f"  lang_index.json:      {lang_idx_sz:>9,} bytes ({lang_count} languages)")
     print(f"  lang/*.txt total:     {lang_txt_sz:>9,} bytes ({lang_count} files)")
-    print(f"  licenses total:       {licenses_sz:>9,} bytes ({len(LICENSE_FILES)} files)")
+    print(f"  licenses total:       {licenses_sz:>9,} bytes ({len(license_names)} files)")
     for name in stale:
         print(f"  removed stale:        {name}")
 

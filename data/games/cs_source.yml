@@ -9,7 +9,7 @@ games:
     masters: valve:appid=240
     join:
       args: +connect <ADDRPORT>
-    folders: cstrike, cspromod
+    folders: cstrike, cspromod, csso
     identify:
       priority: 5
       match:

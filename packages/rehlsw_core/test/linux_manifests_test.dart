@@ -163,7 +163,6 @@ void main() {
       'jediknight2': ('JK2MV (64 bit)', 'jk2mvmp.exe'),
       'quake2': ('Yamagi Quake II', 'yquake2.exe'),
       'crysis': ('CryMP', 'CryMP-Client64.exe'),
-      'smokinguns': ("Smokin' Guns 1.1", 'smokinguns.exe'),
     };
     portableGames.forEach((key, expected) {
       final list = clientsFor(linux, key).where((m) => m.steamApp == 0).toList();

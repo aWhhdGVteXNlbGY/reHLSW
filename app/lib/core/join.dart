@@ -22,6 +22,7 @@ abstract class JoinSystem {
   Future<String?> pickExe(String title);
   JobObject? jobFor(int pid);
   Set<String> runningNames();
+  bool? isSteamAppRunning(int appId, {String exePath = '', String modFolder = ''});
 }
 
 class WinJoinSystem implements JoinSystem {
@@ -31,6 +32,9 @@ class WinJoinSystem implements JoinSystem {
   JobObject? jobFor(int pid) => DesktopPlatform.current.jobFor(pid);
   @override
   Set<String> runningNames() => DesktopPlatform.current.runningNames();
+  @override
+  bool? isSteamAppRunning(int appId, {String exePath = '', String modFolder = ''}) =>
+      DesktopPlatform.current.isSteamAppRunning(appId, exePath: exePath, modFolder: modFolder);
 }
 
 /// A launcher that knows the process id of its last start (process tracking, J12).
@@ -320,17 +324,32 @@ class IoProcessLauncher implements PidLauncher {
         parentEnv: parentEnvironment,
         isLinux: _isLinux,
       );
-      await _startProcess(
+      final isSteamInstall = u.scheme.toLowerCase() == 'steam' && u.host.toLowerCase() == 'install';
+      final p = await _startProcess(
         posixTool('xdg-open', candidates: const <String>['/usr/bin/xdg-open', '/bin/xdg-open']),
         [url],
         environment: childEnv.environment,
         includeParentEnvironment: childEnv.includeParentEnvironment,
         runInShell: false,
-        mode: ProcessStartMode.detached,
+        mode: isSteamInstall ? ProcessStartMode.normal : ProcessStartMode.detached,
       );
+      if (isSteamInstall) {
+        try {
+          unawaited(p.stdout.drain<void>().catchError((Object _) {}));
+          unawaited(p.stderr.drain<void>().catchError((Object _) {}));
+          final code = await p.exitCode.timeout(const Duration(milliseconds: 500));
+          if (code != 0) {
+            return steamNotOpenText;
+          }
+        } on TimeoutException {
+          // xdg-open handed off and is still waiting on the handler.
+        } on Object {
+          // Stub or detached process without exitCode/pipes.
+        }
+      }
       return null;
     } on ProcessException catch (e) {
-      return e.message;
+      return u.scheme.toLowerCase() == 'steam' ? steamNotOpenText : e.message;
     }
   }
 
@@ -351,6 +370,91 @@ class IoProcessLauncher implements PidLauncher {
         ..free(p)
         ..free(d);
     }
+  }
+}
+
+/// Unified Steam Workshop and Arma 3 Creator DLC inventory resolver shared by details lines and join checks.
+class SteamModResolver {
+  SteamModResolver(this.library, {this.entriesProvider, int Function()? nowMs})
+      : _nowMs = nowMs ?? (() => DateTime.now().millisecondsSinceEpoch);
+
+  final AppLibrary library;
+  final List<JoinEntry> Function()? entriesProvider;
+  final int Function() _nowMs;
+
+  static const int _cacheTtlMs = 5000;
+  final Map<int, ({int atMs, SteamWorkshopInventory inv})> _cache = <int, ({int atMs, SteamWorkshopInventory inv})>{};
+
+  SteamWorkshopInventory workshopInventory(int appId, {bool refresh = false}) {
+    final now = _nowMs();
+    final cached = _cache[appId];
+    if (!refresh && cached != null && now - cached.atMs < _cacheTtlMs) {
+      return cached.inv;
+    }
+    final inv = library.steam.workshopInventory(appId);
+    _cache[appId] = (atMs: now, inv: inv);
+    return inv;
+  }
+
+  String _arma3InstallDir() {
+    final fromSteam = library.steam.appInstallDir(107410, verifyDir: true);
+    if (fromSteam != null && fromSteam.isNotEmpty) return fromSteam;
+    final currentEntries = entriesProvider?.call();
+    if (currentEntries != null) {
+      for (final e in currentEntries) {
+        if (e.gameKey == 'arma3' && e.exe.trim().isNotEmpty) {
+          final dir = pdir(e.exe);
+          if (dir.isNotEmpty && library.fs.dirExists(dir)) return dir;
+        }
+      }
+    }
+    for (final e in library.lib.entries) {
+      if (e.gameKey == 'arma3' && e.exePath.trim().isNotEmpty) {
+        final dir = pdir(e.exePath);
+        if (dir.isNotEmpty && library.fs.dirExists(dir)) return dir;
+      }
+    }
+    return '';
+  }
+
+  /// Returns the Creator DLC `-mod=` folder name (`GM`, `SPE`, `VN`, `CSLA`, `WS`, `RF`, `EF`) when present
+  /// inside the Arma 3 install folder, or null when not installed or unknown.
+  String? arma3CreatorDlcFolder(int appId) {
+    final name = arma3CreatorDlcFolders[appId];
+    if (name == null) return null;
+    final arma3Dir = _arma3InstallDir();
+    if (arma3Dir.isEmpty) return null;
+    if (library.fs.dirExists(pjoin(arma3Dir, name))) return name;
+    final lower = name.toLowerCase();
+    if (lower != name && library.fs.dirExists(pjoin(arma3Dir, lower))) return lower;
+    return null;
+  }
+
+  bool? haveArma3Mod(Arma3Mod m) {
+    if (m.dlc) return arma3CreatorDlcFolder(m.id) != null;
+    if (m.isLocal) return false;
+    final item = workshopInventory(107410).lookup(m.id);
+    if (item.state == WorkshopItemState.unknown) return null;
+    return item.isReady;
+  }
+
+  bool? haveDayzMod(Arma3Mod m) {
+    if (m.dlc || m.isLocal) return false;
+    final item = workshopInventory(221100).lookup(m.id);
+    if (item.state == WorkshopItemState.unknown) return null;
+    return item.isReady;
+  }
+
+  Arma3ModPlan evaluate(Arma3Info? info, {required bool isDayz, bool refresh = true, bool windows = true}) {
+    final appId = isDayz ? 221100 : 107410;
+    final inv = workshopInventory(appId, refresh: refresh);
+    return evaluateArma3Mods(
+      info,
+      workshopLookup: inv.lookup,
+      dlcFolder: isDayz ? null : arma3CreatorDlcFolder,
+      isDayz: isDayz,
+      windows: windows,
+    );
   }
 }
 
@@ -376,12 +480,9 @@ class JoinController {
     if (library != null) {
       _prevArma3Have = arma3Have;
       _prevDayzHave = dayzHave;
-      _ownArma3Have = (Arma3Mod m) => m.dlc
-          ? (library!.steamInstalled(m.id) || _arma3DlcFolder(m.id) != null)
-          : (m.id > 0 && library!.steam.workshopItem(107410, m.id) != null);
-      _ownDayzHave = (Arma3Mod m) => m.dlc
-          ? library!.steamInstalled(m.id)
-          : (m.id > 0 && library!.steam.workshopItem(221100, m.id) != null);
+      _modResolver = SteamModResolver(library!, entriesProvider: () => entries);
+      _ownArma3Have = _modResolver!.haveArma3Mod;
+      _ownDayzHave = _modResolver!.haveDayzMod;
       arma3Have = _ownArma3Have;
       dayzHave = _ownDayzHave;
     }
@@ -397,6 +498,14 @@ class JoinController {
 
   /// Opens the install window of the free client of a game and ends when it closes (J13a); null: there is none.
   Future<void> Function(GameDef game, {String client})? installClient;
+
+  /// Pre-Join Mod Dialog callback for Arma 3 and DayZ when mods/CDLCs have issues; null falls back to [ui.ask].
+  Future<Arma3JoinDecision> Function(
+    JoinRow row,
+    Arma3ModPlan plan, {
+    required bool nonStandardQport,
+    required bool windows,
+  })? armaModDialog;
 
   /// The Doom carrier (odamex, zandronum) that answered an address, '' when not known (J13b).
   String Function(String host, int port)? carrierOf;
@@ -451,6 +560,61 @@ class JoinController {
   void Function(String game, String address, String serverName)? onPlayingChanged;
   final JoinLog log = JoinLog();
   String _said = '';
+  bool _hasSteamClient() {
+    final lib = library;
+    if (lib == null) return false;
+    final isWin = windows ?? Platform.isWindows;
+    if (isWin) {
+      return lib.steam.root() != null || lib.steam.steamExecutable() != null;
+    }
+    if (lib.steam.steamExecutable() != null) {
+      return true;
+    }
+    final fs = lib.fs;
+    for (final r in lib.steam.roots()) {
+      final norm = r.replaceAll(r'\', '/');
+      if (norm.contains('/.var/app/com.valvesoftware.Steam/')) {
+        if (fs.exists('/usr/bin/flatpak') ||
+            fs.exists('/bin/flatpak') ||
+            fs.exists(pjoin(r, 'steam.sh')) ||
+            fs.exists(pjoin(r, 'ubuntu12_32/steam'))) {
+          return true;
+        }
+        continue;
+      }
+      if (norm.contains('/snap/steam/')) {
+        if (fs.exists('/snap/bin/steam') ||
+            fs.exists(pjoin(r, 'steam.sh')) ||
+            fs.exists(pjoin(r, 'ubuntu12_32/steam'))) {
+          return true;
+        }
+        continue;
+      }
+      if (fs.exists(pjoin(r, 'steam.sh')) ||
+          fs.exists(pjoin(r, 'steam')) ||
+          fs.exists(pjoin(r, 'ubuntu12_32/steam'))) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  bool? _isSteamAppRunning(int appId, JoinEntry e, GameDef? d) {
+    final modFolder = modOfLaunch(e.launchOptions).isNotEmpty
+        ? modOfLaunch(e.launchOptions)
+        : (ownBaseModBySteamApp[appId] ?? '');
+    final exact = system.isSteamAppRunning(appId, exePath: e.exe, modFolder: modFolder);
+    if (exact != null) return exact;
+    final cleanExe = e.exe.trim();
+    if (cleanExe.isEmpty) return null;
+    final base = cleanExe.replaceAll(r'\', '/').split('/').last.toLowerCase();
+    final stem = base.endsWith('.exe') ? base.substring(0, base.length - 4) : base;
+    if (sharedSteamProcessNames.contains(base) || sharedSteamProcessNames.contains(stem)) {
+      return null;
+    }
+    return isUniqueSteamExeRunning(cleanExe, system.runningNames());
+  }
+
   late final JoinFlow flow = JoinFlow(
     catalog: model.catalog,
     clock: clock,
@@ -462,10 +626,12 @@ class JoinController {
     log: log,
     entries: entries,
     steamInstalled: library == null ? null : (app) => library!.steamInstalled(app),
+    hasSteamClient: library == null ? null : _hasSteamClient,
     exeVersion: library?.exeVersion,
     findSteamHlExe: library == null ? null : _findSteamHlExe,
     findSteamExe: library == null ? null : () => library!.steam.steamExecutable(),
     runningProcesses: system.runningNames,
+    isSteamAppRunning: _isSteamAppRunning,
     vrisingPersistenceVersion: library == null ? null : _vrisingPersistenceVersion,
     dirExists: dirExists ??
         (library == null
@@ -500,14 +666,17 @@ class JoinController {
       );
     },
     resolve: (h, ms) async => model.queryResolve?.call(h, ms),
-    // 07 J7b: the server's mods, 4 s; -mod= with the installed ones, a question when some are missing
-    armaMods: library == null ? null : _armaMods,
+    // 07 J7b: Arma 3 / DayZ Smart Join mod evaluation and Pre-Join Mod Dialog
+    armaJoin: library == null ? null : _armaJoin,
     windows: windows ?? Platform.isWindows,
   )..notice = (text) => _said = text;
 
-  /// 07 J7b: the server's mods, 4 s; -mod= with the installed ones (incl. Creator DLCs for Arma 3), a question when some are missing.
-  Future<String?> _armaMods(JoinRow r) async {
-    final isDayz = model.catalog.byName(r.game)?.key == 'dayz';
+  /// 07 J7b: queries server mods (4 s), evaluates batch Workshop inventory and Creator DLC folders, and either
+  /// authorizes direct launch or invokes the Pre-Join Mod Dialog.
+  Future<Arma3JoinDecision> _armaJoin(JoinRow r, {required bool isDayz}) async {
+    final joinGen = _joinGen;
+    bool stale() => _disposed || joinGen != _joinGen;
+    if (stale()) return const Arma3JoinDecision.cancel();
     final d = model.catalog.byKey(isDayz ? 'dayz' : 'arma3');
     Arma3Info? info;
     if (d != null) {
@@ -517,55 +686,155 @@ class JoinController {
         info = null;
       }
     }
-    if (isDayz) {
-      return arma3JoinArg(
-        info?.mods,
-        folder: (id) => library!.steam.workshopItem(221100, id),
-        owned: (app) => library!.steamInstalled(app),
-        cut: info?.cut ?? false,
-        missingTail: 'Without them you cannot join this server.',
-        onNotice: (msg) {
-          log.log('DayZ: $msg');
-          flow.notice?.call(msg);
-        },
-        ask: _Ui(this).ask,
-      );
-    }
-
-    return arma3JoinArg(
-      info?.mods,
-      folder: (id) => library!.steam.workshopItem(107410, id),
-      owned: (app) => library!.steamInstalled(app) || _arma3DlcFolder(app) != null,
-      dlcFolder: _arma3DlcFolder,
-      cut: info?.cut ?? false,
-      onNotice: (msg) {
-        log.log('Arma 3: $msg');
-        flow.notice?.call(msg);
-      },
-      ask: _Ui(this).ask,
-    );
-  }
-
-  String? _arma3DlcFolder(int app) {
-    final name = arma3CreatorDlcFolders[app];
-    if (name == null) return null;
-    final arma3Dir = _findArma3Dir();
-    if (arma3Dir.isNotEmpty && library!.fs.dirExists(pjoin(arma3Dir, name))) return name;
-    return library!.steamInstalled(app) ? name : null;
-  }
-
-  String _findArma3Dir() {
-    for (final e in entries) {
-      if (e.gameKey == 'arma3' && e.exe.trim().isNotEmpty) {
-        return pdir(e.exe);
+    if (stale()) return const Arma3JoinDecision.cancel();
+    final isWin = windows ?? Platform.isWindows;
+    var plan = _modResolver!.evaluate(info, isDayz: isDayz, refresh: true, windows: isWin);
+    JoinEntry? targetEntry;
+    if (d != null) {
+      final cands = flow.entriesFor(d);
+      if (cands.length == 1) {
+        targetEntry = cands.single;
+      } else if (cands.length > 1) {
+        final remembered = model.settings.ini['join.pick.${d.name}'];
+        targetEntry = cands.where((e) => e.id == remembered).firstOrNull ??
+            preferredEntry(model.catalog, cands, folder: r.folder, proto: r.proto, version: r.version, exeVersion: library?.exeVersion) ??
+            cands.first;
       }
     }
-    final steamRoot = library?.steam.root();
-    if (steamRoot == null || steamRoot.isEmpty) return '';
-    for (final app in library!.steam.installed()) {
-      if (app.id == 107410) return app.dir;
+    final appId = isDayz ? 221100 : 107410;
+    final userOpts = targetEntry == null ? const <String>[] : steamOptions(appId, targetEntry.launchOptions);
+    final hasManualMod = userOpts.any((a) => a.toLowerCase().startsWith('-mod='));
+    if (hasManualMod && (plan.directModArg.isNotEmpty || plan.joinAnywayModArg.isNotEmpty)) {
+      plan = plan.withAdvisory(steamManualModReplacedText);
     }
-    return '';
+    final steamBin = library!.steam.steamExecutable()?.trim() ?? '';
+    if (d != null) {
+      const maxWinCmdLen = 32767;
+      final pwReserve = r.locked ? 'p' * 64 : '';
+      bool exceedsTransport(String modArg) {
+        if (modArg.isEmpty) return false;
+        final joinArgs = joinArgsFor(
+          flow.templates,
+          d,
+          r.host,
+          r.port,
+          password: pwReserve,
+          extra: targetEntry?.joinExtra ?? '',
+          connectArgs: targetEntry?.connectArgs ?? '',
+          armaMods: modArg,
+          qport: r.qport,
+        );
+        final effOpts = <String>[
+          for (final a in userOpts)
+            if (!a.toLowerCase().startsWith('-mod=')) a,
+        ];
+        if (steamBin.isNotEmpty) {
+          if (!isWin) return false;
+          final spec = steamAppLaunchSpec(steamBin, appId, [...effOpts, ...joinArgs]);
+          return quoteArgs([spec.file, ...spec.args]).length >= maxWinCmdLen;
+        }
+        final viaSteam = targetEntry == null || joinsBySteam(targetEntry, launcherDirect: true, def: d);
+        if (viaSteam) {
+          return steamRunUrl(appId, [...effOpts, ...joinArgs]) == null;
+        }
+        if (!isWin) return false;
+        final spec = launchSpec(targetEntry, joinArgs, windows: isWin);
+        return quoteArgs([spec.file, ...spec.args]).length >= maxWinCmdLen;
+      }
+
+      final directTooLong = exceedsTransport(plan.directModArg);
+      final anywayTooLong = plan.joinAnywayModArg == plan.directModArg
+          ? directTooLong
+          : exceedsTransport(plan.joinAnywayModArg);
+      if (directTooLong || anywayTooLong) {
+        plan = plan.withTransportTooLong(true, joinAnywayTooLong: anywayTooLong);
+      }
+    }
+    if (plan.canAutoDirect) {
+      if (stale()) return const Arma3JoinDecision.cancel();
+      final notes = <String>[
+        if (hasManualMod && plan.directModArg.isNotEmpty) steamManualModReplacedText,
+        for (final note in plan.advisories)
+          if (note != steamManualModReplacedText) note,
+      ];
+      if (notes.isNotEmpty) {
+        final msg = notes.join(' ');
+        log.log('${isDayz ? 'DayZ' : 'Arma 3'}: $msg');
+        flow.notice?.call(msg);
+      }
+      return Arma3JoinDecision.direct(plan.directModArg);
+    }
+    if (stale() || _armaDialogOpen) return const Arma3JoinDecision.cancel();
+    final nonStandardQport = !isDayz && isNonStandardArma3QueryPort(r.port, r.qport);
+    _armaDialogOpen = true;
+    final Arma3JoinDecision decision;
+    try {
+      final dialog = armaModDialog;
+      if (dialog != null) {
+        decision = await dialog(r, plan, nonStandardQport: nonStandardQport, windows: isWin);
+      } else {
+        decision = await _armaFallbackAsk(plan, isDayz: isDayz, windows: isWin);
+      }
+    } finally {
+      _armaDialogOpen = false;
+    }
+    if (stale()) return const Arma3JoinDecision.cancel();
+    if (decision.action == Arma3JoinAction.direct) {
+      if (plan.modsCut) {
+        log.log('${isDayz ? 'DayZ' : 'Arma 3'}: $arma3CutModsNotice');
+        flow.notice?.call(arma3CutModsNotice);
+      } else if (hasManualMod && decision.modArg.isNotEmpty) {
+        log.log('${isDayz ? 'DayZ' : 'Arma 3'}: $steamManualModReplacedText');
+        flow.notice?.call(steamManualModReplacedText);
+      }
+    }
+    return decision;
+  }
+
+  Future<Arma3JoinDecision> _armaFallbackAsk(Arma3ModPlan plan, {required bool isDayz, required bool windows}) async {
+    final launcherLabel = isDayz ? 'Open in DayZ Launcher' : 'Open in Arma 3 Launcher';
+    final title = plan.queryFailed
+        ? 'Could not check server mods'
+        : plan.parseUncertain
+            ? 'Could not verify server mods'
+            : 'Mods required';
+    final parts = <String>[];
+    if (plan.queryFailed) {
+      parts.add('The server did not return its mod list.');
+    } else if (plan.parseUncertain) {
+      parts.add('The server mod list could not be read reliably.');
+    }
+    if (plan.modsCut) parts.add(arma3CutModsNotice);
+    if (plan.transportTooLong) parts.add(steamModsTooLongText);
+    if (plan.missingDlcs.isNotEmpty) {
+      parts.add('Missing Creator DLCs: ${plan.missingDlcs.take(4).map((m) => m.name).join(', ')}.');
+    }
+    if (plan.missingWorkshop.isNotEmpty) {
+      final names = plan.missingWorkshop.take(4).map((m) => m.name).join(', ');
+      parts.add('${plan.missingWorkshop.length} missing Workshop mods: $names.');
+    }
+    if (plan.downloadingWorkshop.isNotEmpty) {
+      parts.add('${plan.downloadingWorkshop.length} mods currently downloading.');
+    }
+    if (plan.outdatedWorkshop.isNotEmpty) {
+      parts.add('${plan.outdatedWorkshop.length} mods outdated or updating.');
+    }
+    if (plan.unknownWorkshop.isNotEmpty) {
+      parts.add('${plan.unknownWorkshop.length} unverified Workshop mods.');
+    }
+    if (plan.localMods.isNotEmpty) {
+      parts.add('${plan.localMods.length} local or non-Workshop mods required.');
+    }
+    parts.addAll(plan.advisories);
+    final allowAnyway = !plan.joinAnywayTooLong;
+    final buttons = windows
+        ? <String>[launcherLabel, 'Retry', if (allowAnyway) 'Join anyway', 'Cancel']
+        : <String>['Retry', if (allowAnyway) 'Join anyway', launcherLabel, 'Cancel'];
+    final picked = await _Ui(this).ask(title, parts.join(' '), buttons);
+    if (picked == launcherLabel) return const Arma3JoinDecision.launcher();
+    if (picked == 'Retry') return const Arma3JoinDecision.retry();
+    if (allowAnyway && picked == 'Join anyway') return Arma3JoinDecision.direct(plan.joinAnywayModArg);
+    return const Arma3JoinDecision.cancel();
   }
 
   int _vrisingPersistenceVersion(String? entryDir) {
@@ -606,6 +875,12 @@ class JoinController {
   /// Counts the starts and stops of Auto-retry: an answer asked for under an older number is not used.
   int _retryGen = 0;
 
+  /// Counts user-initiated join attempts so a stale post-install continuation cannot hijack a newer join.
+  int _joinGen = 0;
+
+  /// Guards against stacking a second Pre-Join Mod Dialog while one is already open.
+  bool _armaDialogOpen = false;
+
   /// Auto-retry details for the details band (S12): the band shows them instead of asking itself.
   void Function(ListRow row, LiveResult live)? onRetryDetail;
 
@@ -625,7 +900,7 @@ class JoinController {
     return JoinRow(
       host: r.rec.host,
       port: r.rec.port,
-      qport: r.rec.queryPort,
+      qport: r.rec.queryPort > 0 ? r.rec.queryPort : r.query.port,
       game: r.rec.game,
       title: plainText(r.rec.name),
       online: r.online,
@@ -636,6 +911,7 @@ class JoinController {
       bots: occ.bots,
       botsByServer: botsCertain(r.rec) || r.rec.bots > r.rec.players,
       invite: r.rec.invite,
+      joinCode: r.rec.joinCode,
       folder: r.rec.folder,
       proto: r.rec.proto,
       version: r.rec.version,
@@ -686,6 +962,12 @@ class JoinController {
   /// Connect, double click, Enter (J16). The outcome as a short note for the status line.
   /// [pick]: the entry of a program file chosen for this join (J14a).
   Future<JoinOutcome> connect(ListRow r, {bool force = false, String pick = ''}) async {
+    final joinRow = rowOf(r);
+    if (!force && pick.isEmpty && flow.isAsking(joinRow.at)) {
+      return const JoinOutcome('ignored');
+    }
+    final joinGen = ++_joinGen;
+    _said = '';
     // 07 J16b: a Connect on another server ends the wait for a slot: the user moved on
     if (retrying != null && retrying!.key != r.key) {
       stopRetry();
@@ -703,18 +985,30 @@ class JoinController {
     if (carriers.isNotEmpty) {
       flow.entries = _carrierEntries(r, carriers);
     }
+    final gKey = _gameKeyOf(r);
+    final isArmaOrDayz = gKey == 'arma3' || gKey == 'dayz';
+    bool stale() => joinGen != _joinGen || (_disposed && isArmaOrDayz);
     _fresh = r;
     final JoinOutcome out;
     try {
-      out = await flow.connect(rowOf(r), force: force, asked: force, pick: pick);
+      out = await flow.connect(
+        joinRow,
+        force: force,
+        asked: force,
+        pick: pick,
+        isStale: stale,
+      );
     } finally {
       _fresh = null;
     }
     if (_disposed) {
-      return out;
+      return isArmaOrDayz ? const JoinOutcome('cancel') : out;
+    }
+    if (joinGen != _joinGen) {
+      return const JoinOutcome('cancel');
     }
     if (out.kind == 'missing' && pick.isEmpty) {
-      return _required(r, pickDirectly: out.detail == 'pickExe');
+      return _required(r, pickDirectly: out.detail == 'pickExe', joinGen: joinGen);
     }
     _after(r, out);
     return out;
@@ -726,6 +1020,13 @@ class JoinController {
   /// The outcomes that hand the server to a game or a launcher.
   static const Set<String> _handedOver = <String>{'started', 'steam', 'url', 'launcher'};
 
+  static bool _isSteamNonLaunch(JoinOutcome o) =>
+      o.kind == 'steam' &&
+      (o.detail == 'store' ||
+          o.detail.startsWith('steam://store') ||
+          o.detail == 'install' ||
+          o.detail.startsWith('steam://install'));
+
   void _after(ListRow r, JoinOutcome out, {JoinEntry? chosenEntry}) {
     if (_disposed) {
       return;
@@ -734,31 +1035,27 @@ class JoinController {
       final d = model.catalog.byName(r.rec.game);
       final action = switch (out.kind) {
         'started' => 'direct_exe',
-        'steam' => out.detail == 'store' || out.detail.startsWith('steam://store')
-            ? 'store'
-            : (out.detail.startsWith('steam://run')
-                ? 'steam_run'
-                : (out.detail.startsWith('steam://connect') ? 'steam_connect' : 'steam_launch')),
+        'steam' => out.detail == 'install' || out.detail.startsWith('steam://install')
+            ? 'install'
+            : (out.detail == 'store' || out.detail.startsWith('steam://store')
+                ? 'store'
+                : (out.detail.startsWith('steam://run')
+                    ? 'steam_run'
+                    : (out.detail.startsWith('steam://connect') ? 'steam_connect' : 'steam_launch'))),
         'autoRetry' => 'auto_retry',
         _ => out.kind,
       };
+      final startedEntry = chosenEntry ??
+          (out.entryId.isNotEmpty ? entries.where((e) => e.id == out.entryId).firstOrNull : null);
       String exePath = out.exe;
-      if (exePath.isEmpty && chosenEntry != null) {
-        exePath = chosenEntry.exe;
-      }
-      if (exePath.isEmpty && out.kind == 'started' && out.detail.isNotEmpty) {
-        for (final e in entries) {
-          if (e.title == out.detail && e.exe.isNotEmpty) {
-            exePath = e.exe;
-            break;
-          }
-        }
+      if (exePath.isEmpty && startedEntry != null) {
+        exePath = startedEntry.exe;
       }
       final exeBase = _exeBaseName(exePath);
       final mod = r.rec.folder.isNotEmpty
           ? r.rec.folder
-          : (chosenEntry != null ? modOfLaunch(chosenEntry.launchOptions) : '');
-      final appId = chosenEntry != null && chosenEntry.steamAppId > 0 ? chosenEntry.steamAppId : (d?.steamApp ?? 0);
+          : (startedEntry != null ? modOfLaunch(startedEntry.launchOptions) : '');
+      final appId = startedEntry != null && startedEntry.steamAppId > 0 ? startedEntry.steamAppId : (d?.steamApp ?? 0);
       final metaParts = <String>[
         if (exeBase.isNotEmpty) 'exe=${DebugLog.safeVal('exe', exeBase, maxLen: 48)}',
         if (mod.isNotEmpty) 'mod=${DebugLog.safeVal('mod', mod, maxLen: 32)}',
@@ -791,12 +1088,20 @@ class JoinController {
       _watch(r, chosenEntry: chosenEntry);
     }
     if (out.kind == 'started') {
-      _follow(r, out.detail);
-    } else if (out.kind == 'steam' && out.exe.isNotEmpty) {
-      _follow(r, '', steamExe: out.exe);
+      _follow(r, out.detail, startedExe: out.exe, entryId: out.entryId.isNotEmpty ? out.entryId : (chosenEntry?.id ?? ''));
+    } else if (out.kind == 'steam' && out.exe.isNotEmpty && !_isSteamNonLaunch(out)) {
+      _follow(r, '', steamExe: out.exe, entryId: out.entryId.isNotEmpty ? out.entryId : (chosenEntry?.id ?? ''));
     }
-    // 07 J16c: the Steam store page is no start
-    if (_handedOver.contains(out.kind) && !(out.kind == 'steam' && out.detail == 'store')) {
+    if (out.kind == 'steam' && (out.detail == 'install' || out.detail.startsWith('steam://install'))) {
+      final d = model.catalog.byName(r.rec.game);
+      if (d != null && d.steamApp > 0) {
+        library?.steamInstalled.invalidate(d.steamApp);
+      } else {
+        library?.steamInstalled.clear();
+      }
+    }
+    // 07 J16c: Steam store and install pages are not game starts
+    if (_handedOver.contains(out.kind) && !_isSteamNonLaunch(out)) {
       _quietUntil[r.key] = model.mono() + const Duration(seconds: quietAfterJoinSeconds);
       if (_quietUntil.length > 50) {
         _quietUntil.removeWhere((_, t) => t < model.mono());
@@ -806,10 +1111,12 @@ class JoinController {
       model.settingsChanged();
       onGameLaunched?.call();
     }
-    // 07 J10d: what the flow had to say about a start it made (the launch options did not fit the Steam link)
+    // 07 J10d: what the flow had to say about a start it made (e.g. launch options dropped or non-standard qport)
     final said = _said;
     _said = '';
-    model.note = said.isNotEmpty && const {'started', 'steam'}.contains(out.kind) ? said : noteOf(out, r);
+    model.note = said.isNotEmpty && const {'started', 'steam', 'launcher'}.contains(out.kind) && !_isSteamNonLaunch(out)
+        ? said
+        : noteOf(out, r);
     model.touched();
   }
 
@@ -881,6 +1188,9 @@ class JoinController {
         }
         stopRetry(logCancel: false);
         final joining = _retryGen;
+        final joinGen = ++_joinGen;
+        _said = '';
+        bool joinStale() => _disposed || joinGen != _joinGen;
         model.note = _auto.toast;
         model.touched();
         _readEntries();
@@ -893,7 +1203,7 @@ class JoinController {
           }
           flow.entries = [for (final e in all) if (e.id != chosen.id) e, chosen];
           try {
-            out = await flow.connect(rowOf(r), force: true, asked: true, chosen: chosen.id);
+            out = await flow.connect(rowOf(r), force: true, asked: true, chosen: chosen.id, isStale: joinStale);
           } finally {
             flow.entries = all;
           }
@@ -902,14 +1212,15 @@ class JoinController {
           if (carriers.isNotEmpty) {
             flow.entries = _carrierEntries(r, carriers);
           }
-          out = await flow.connect(rowOf(r), force: true, asked: true);
+          out = await flow.connect(rowOf(r), force: true, asked: true, isStale: joinStale);
         }
-        // a newer Auto-retry goes on over a join that came to nothing, a game that started is always followed
-        if (_disposed || (joining != _retryGen && !_handedOver.contains(out.kind))) {
+        final launched = _handedOver.contains(out.kind) && !_isSteamNonLaunch(out);
+        // a newer join or Auto-retry goes on over a join that came to nothing, a game that started is always followed
+        if (_disposed || ((joinGen != _joinGen || joining != _retryGen) && !launched)) {
           return;
         }
         if (out.kind == 'missing' && chosenEntry == null) {
-          unawaited(_required(r, pickDirectly: out.detail == 'pickExe'));
+          unawaited(_required(r, pickDirectly: out.detail == 'pickExe', joinGen: joinGen));
           return;
         }
         _after(r, out, chosenEntry: chosenEntry);
@@ -919,7 +1230,7 @@ class JoinController {
   }
 
   /// J12: the started game is followed (job object, else by its program names); the window shows it while it runs.
-  void _follow(ListRow r, String title, {String steamExe = ''}) {
+  void _follow(ListRow r, String title, {String steamExe = '', String startedExe = '', String entryId = ''}) {
     if (_disposed) {
       return;
     }
@@ -931,10 +1242,20 @@ class JoinController {
     final pid = !bySteam && launcher is PidLauncher ? (launcher as PidLauncher).lastPid : null;
     final job = pid == null ? null : system.jobFor(pid);
     final names = watchNames(<String>[
-      if (bySteam) steamExe else for (final e in entries) if (e.title == title) e.exe,
+      if (bySteam)
+        steamExe
+      else if (startedExe.isNotEmpty)
+        startedExe
+      else if (entryId.isNotEmpty) ...<String>[
+        for (final e in entries)
+          if (e.id == entryId && e.exe.isNotEmpty) e.exe,
+      ] else ...<String>[
+        for (final e in entries)
+          if (e.title == title && e.exe.isNotEmpty) e.exe,
+      ],
       if (r.rec.game.toLowerCase() == "garry's mod") ...const <String>['gmod.exe', 'hl2.exe'],
     ]);
-    bool running(String n) => system.runningNames().contains(n.toLowerCase());
+    bool running(String n) => system.runningNames().any((p) => matchesProcessName(p, n));
     final stop = _StopJob(job);
     _tracks.add(stop);
     bool watched(String n) => !stop.stopped && running(n);
@@ -1003,7 +1324,7 @@ class JoinController {
     if (title.isEmpty || (bySteam && names.isEmpty)) {
       return;
     }
-    bool running(String n) => system.runningNames().contains(n.toLowerCase());
+    bool running(String n) => system.runningNames().any((p) => matchesProcessName(p, n));
     final pid = !bySteam && launcher is PidLauncher ? (launcher as PidLauncher).lastPid : null;
     final stop = _StopJob(pid == null ? null : system.jobFor(pid));
     _tracks.add(stop);
@@ -1041,11 +1362,14 @@ class JoinController {
   }
 
   /// J13: no install of the game: "Game required" with Add Game to Library and the free client or the game's page (J8).
-  Future<JoinOutcome> _required(ListRow r, {bool pickDirectly = false}) async {
+  Future<JoinOutcome> _required(ListRow r, {bool pickDirectly = false, required int joinGen}) async {
+    if (_disposed || joinGen != _joinGen) {
+      return const JoinOutcome('cancel');
+    }
     final d = model.catalog.byName(r.rec.game);
     final game = d?.name ?? (r.rec.game.isEmpty ? 'This game' : r.rec.game);
     if (pickDirectly && d != null) {
-      return _pickAndJoin(r, d, game);
+      return _pickAndJoin(r, d, game, joinGen: joinGen);
     }
     // J13b: a Doom server needs the client of its carrier
     final carriers = _carriers(r);
@@ -1055,7 +1379,7 @@ class JoinController {
     final hasClient = library == null || (d != null && library!.clientsOf(d.key).any((m) => m.name.toLowerCase() == client.toLowerCase()));
     final isOdamex = client.toLowerCase() == 'odamex';
     final need = carriers.isEmpty
-        ? gameRequired(game, d, clients: library?.clients ?? const [])
+        ? gameRequired(game, d, clients: library?.clients ?? const [], hasSteam: _hasSteamClient())
         : GameRequired(
             lines: ['This server runs on $carrier.', 'Install $carrier to join it.'],
             addGame: GameRequired.addExecutableLabel,
@@ -1064,14 +1388,41 @@ class JoinController {
           );
     final buttons = [?need.addGame, ?need.second, 'Cancel'];
     final b = await ui.ask(carriers.isEmpty ? 'Game required' : 'Client required', need.lines.join(String.fromCharCode(10)), buttons);
+    if (_disposed || joinGen != _joinGen) {
+      return const JoinOutcome('cancel');
+    }
     if (b == need.addGame && d != null) {
-      return _pickAndJoin(r, d, game);
+      return _pickAndJoin(r, d, game, joinGen: joinGen);
     }
     if (b == need.second && need.secondUrl != null) {
+      final isSteamInstall = need.secondUrl!.startsWith('steam://install/');
+      final isSteamStore = need.secondUrl!.startsWith('https://store.steampowered.com/app/') ||
+          need.secondUrl!.startsWith('steam://store/');
       final e = await launcher.open(need.secondUrl!);
-      model.note = e ?? 'Opened ${need.secondUrl}';
+      if (isSteamInstall && e == null) {
+        if (d != null && d.steamApp > 0) {
+          library?.steamInstalled.invalidate(d.steamApp);
+        } else {
+          library?.steamInstalled.clear();
+        }
+      }
+      if (DebugLog.enabled && (isSteamInstall || isSteamStore)) {
+        final action = isSteamInstall ? 'install' : 'store';
+        final appMeta = d != null && d.steamApp > 0 ? ' appId=${d.steamApp}' : '';
+        final detailPart = e != null ? ' detail=${DebugLog.safeVal('detail', log.redact(e), maxLen: 64)}' : '';
+        DebugLog.log(
+          'join',
+          'result ${r.rec.host}:${r.rec.port} game=${_gameKeyOf(r)} action=$action$appMeta$detailPart',
+        );
+      }
+      if (_disposed || joinGen != _joinGen) {
+        return const JoinOutcome('cancel');
+      }
+      model.note = e ?? (isSteamInstall ? 'Opened in Steam.' : 'Opened ${need.secondUrl}');
       model.touched();
-      return JoinOutcome(e == null ? 'url' : 'failed', e ?? need.secondUrl!);
+      return isSteamInstall
+          ? JoinOutcome(e == null ? 'steam' : 'failed', e ?? 'install')
+          : JoinOutcome(e == null ? 'url' : 'failed', e ?? need.secondUrl!);
     }
     if (b == need.second && d != null) {
       // J13a: the install window of the free client; once the game is installed this join goes on
@@ -1081,6 +1432,9 @@ class JoinController {
         model.touched();
       } else {
         await install(d, client: carriers.isEmpty ? '' : client);
+        if (_disposed || joinGen != _joinGen || playingKey.isNotEmpty || model.playing.isNotEmpty) {
+          return const JoinOutcome('cancel');
+        }
         _readEntries();
         if (carriers.isEmpty ? (library?.installed.contains(d.name) ?? false) : _carrierEntries(r, carriers).any((e) => e.gameKey == d.key)) {
           return connect(r);
@@ -1091,9 +1445,9 @@ class JoinController {
     return out;
   }
 
-  Future<JoinOutcome> _pickAndJoin(ListRow r, GameDef d, String game) async {
+  Future<JoinOutcome> _pickAndJoin(ListRow r, GameDef d, String game, {required int joinGen}) async {
     final path = await system.pickExe('Choose the program of $game');
-    if (path == null) {
+    if (path == null || _disposed || joinGen != _joinGen) {
       return const JoinOutcome('cancel');
     }
     if (!exeOk(path, windows: windows ?? Platform.isWindows)) {
@@ -1200,7 +1554,7 @@ class JoinController {
         final lowNote = note.toLowerCase();
         final strippedNote = lowNote.replaceFirst(RegExp(r'^won\s+'), '');
         if (!lowBase.contains(lowNote) && (strippedNote.isEmpty || !lowBase.contains(strippedNote))) {
-          return '$base ($note)';
+          return note.contains('(') ? '$base $note' : '$base ($note)';
         }
       }
       return base;
@@ -1270,6 +1624,8 @@ class JoinController {
 
   /// Directly connects to [r] using a specific locally configured client [entry] (e.g. from the Crossplay `Join with` submenu).
   Future<JoinOutcome> connectWithEntry(ListRow r, JoinEntry entry) async {
+    final joinGen = ++_joinGen;
+    _said = '';
     if (retrying != null && retrying!.key != r.key) {
       stopRetry();
     }
@@ -1287,9 +1643,22 @@ class JoinController {
     if (chosen.incompatible) {
       return const JoinOutcome('cancel');
     }
+    final gKey = _gameKeyOf(r);
+    final isArmaOrDayz = gKey == 'arma3' || gKey == 'dayz';
+    bool stale() => joinGen != _joinGen || (_disposed && isArmaOrDayz);
     flow.entries = [for (final e in all) if (e.id != chosen.id) e, chosen];
     try {
-      final out = await flow.connect(rowOf(r), chosen: chosen.id);
+      final out = await flow.connect(
+        rowOf(r),
+        chosen: chosen.id,
+        isStale: stale,
+      );
+      if (_disposed) {
+        return isArmaOrDayz ? const JoinOutcome('cancel') : out;
+      }
+      if (joinGen != _joinGen) {
+        return const JoinOutcome('cancel');
+      }
       _after(r, out, chosenEntry: entry);
       return out;
     } finally {
@@ -1299,13 +1668,15 @@ class JoinController {
 
   /// "Connect using other client" (J14): the fitting entries, AVAILABLE GAMES, every other entry; the pick starts.
   Future<JoinOutcome> otherClient(ListRow r) async {
+    final joinGen = ++_joinGen;
+    _said = '';
     if (retrying != null && retrying!.key != r.key) {
       stopRetry();
     }
     _readEntries();
     final fit = fitting(r);
     final pick = await ui.choose(r.rec.game.isEmpty ? 'this game' : r.rec.game, chooseRows(fit, entries));
-    if (pick == null || pick.$1.incompatible) {
+    if (pick == null || pick.$1.incompatible || _disposed || joinGen != _joinGen) {
       return const JoinOutcome('cancel');
     }
     if (DebugLog.enabled) {
@@ -1319,10 +1690,23 @@ class JoinController {
     final all = entries;
     // the pick joins as the row's game; every other part of the entry stays (07 J10b)
     final chosen = _prepareChosenEntry(pick.$1, r, all);
+    final gKey = _gameKeyOf(r);
+    final isArmaOrDayz = gKey == 'arma3' || gKey == 'dayz';
+    bool stale() => joinGen != _joinGen || (_disposed && isArmaOrDayz);
     flow.entries = [for (final e in all) if (e.id != chosen.id) e, chosen];
     try {
       // A pick from there is never remembered (J14); one that does not speak the server's version asks (J13f).
-      final out = await flow.connect(rowOf(r), chosen: chosen.id);
+      final out = await flow.connect(
+        rowOf(r),
+        chosen: chosen.id,
+        isStale: stale,
+      );
+      if (_disposed) {
+        return isArmaOrDayz ? const JoinOutcome('cancel') : out;
+      }
+      if (joinGen != _joinGen) {
+        return const JoinOutcome('cancel');
+      }
       _after(r, out, chosenEntry: pick.$1);
       return out;
     } finally {
@@ -1382,7 +1766,9 @@ class JoinController {
 
   static String noteOf(JoinOutcome o, ListRow r) => switch (o.kind) {
     'started' => 'Started ${o.detail} on ${r.address}',
-    'steam' || 'url' => 'Opened ${o.detail == 'store' || o.detail.startsWith('steam://store') ? 'the Steam store' : (r.rec.game.isEmpty ? 'the game' : r.rec.game)} for ${r.address}',
+    'steam' || 'url' => (o.detail == 'install' || o.detail.startsWith('steam://install'))
+        ? 'Opened in Steam.'
+        : 'Opened ${o.detail == 'store' || o.detail.startsWith('steam://store') ? 'the Steam store' : (r.rec.game.isEmpty ? 'the game' : r.rec.game)} for ${r.address}',
     'launcher' => 'Launcher opened, ${r.address} is in the clipboard',
     'autoRetry' => 'Server is full - joining when a slot is free',
     'missing' => '${r.rec.game.isEmpty ? 'This game' : r.rec.game} is not in your games yet.',
@@ -1396,6 +1782,7 @@ class JoinController {
   final List<_StopJob> _tracks = <_StopJob>[];
   bool _disposed = false;
   void Function()? _unregisterShutdown;
+  SteamModResolver? _modResolver;
   bool? Function(Arma3Mod m)? _prevArma3Have;
   bool? Function(Arma3Mod m)? _prevDayzHave;
   bool? Function(Arma3Mod m)? _ownArma3Have;

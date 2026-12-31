@@ -101,6 +101,19 @@ class SteamInstalled {
   Set<int>? _ids;
   int _at = 0;
 
+  /// Clears cached install state so the next lookup reads Steam manifests fresh.
+  void clear() {
+    _ids = null;
+    _at = 0;
+  }
+
+  /// Invalidates cached install state after installing or removing [appId].
+  void invalidate(int appId) {
+    if (appId <= 0) return;
+    _ids = null;
+    _at = 0;
+  }
+
   bool call(int app) {
     final now = nowMs();
     if (_ids == null || now - _at >= everyMs) {
@@ -136,11 +149,11 @@ class GameRequired {
   bool get installClient => second == installClientLabel;
 }
 
-GameRequired gameRequired(String game, GameDef? d, {List<ClientManifest> clients = const []}) {
+GameRequired gameRequired(String game, GameDef? d, {List<ClientManifest> clients = const [], bool hasSteam = false}) {
   final client = d == null ? null : clientFor(clients, d.key);
   final canInstall = client != null &&
       (validFetchSpec(client.source) || ((client.client?.manual ?? false) && client.extras.any((e) => !e.manual)));
-  final link = canInstall ? null : getGameLink(d);
+  final link = canInstall ? null : getGameLink(d, hasSteam: hasSteam);
   return GameRequired(
     lines: ['$game is not in your games yet.', 'Add the game executable to join this server.'],
     addGame: d != null ? GameRequired.addExecutableLabel : null,

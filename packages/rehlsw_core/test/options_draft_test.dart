@@ -187,4 +187,38 @@ void main() {
     d4.apply();
     expect(nq.clientName, 'nQuake');
   });
+
+  test('Xash3D CS 1.6 resolves all 14 Xash3D params including FastDL User-Agent and updates live on exe change', () {
+    final fs = MemLibFs();
+    final jt = JoinTemplates(cat);
+    final csXash = LibraryEntry(id: '00000000-0000-0000-0000-000000000010')
+      ..title = 'Counter-Strike 1.6'
+      ..gameKey = 'counterstrike16'
+      ..exePath = 'C:/Games/CounterStrike16/xash3d.exe'
+      ..launchOptions = '-game cstrike -nointro -console +http_useragent Half-Life';
+    final lib = Library(fs, 'C:/d')..entries.add(csXash);
+    final opts = GameOptions(cat, fs, csXash);
+
+    final params = opts.params(jt);
+    expect(params.length, 14);
+    final fastDl = params.firstWhere((p) => p.name == 'FastDL User-Agent');
+    expect(fastDl.values, ['+http_useragent', 'Half-Life']);
+    expect(GameOptions.paramOn(fastDl, csXash.launchOptions), isTrue);
+
+    final draft = OptionsDraft(opts, lib);
+    expect(draft.params(jt).length, 14);
+    expect(draft.params(jt).map((p) => p.name), contains('FastDL User-Agent'));
+
+    // Switching exe away from xash3d.exe updates params live; switching back restores Xash3D params.
+    draft.exe = 'C:/Steam/steamapps/common/Half-Life/hl.exe';
+    expect(draft.params(jt), isEmpty);
+    draft.exe = '/opt/cs16/xash3d';
+    expect(draft.params(jt).length, 14);
+    draft.exe = '/opt/cs16/xash3d.sh';
+    expect(draft.params(jt).length, 14);
+
+    // Unassigned preset stays empty even with xash3d.exe.
+    draft.gameKey = '';
+    expect(draft.params(jt), isEmpty);
+  });
 }

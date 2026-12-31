@@ -45,6 +45,12 @@ class JoinController {
   void Function(ListRow row)? onAutoRetryStart;
   void Function()? onRetryChanged;
   void Function()? onGameLaunched;
+  Future<Arma3JoinDecision> Function(
+    JoinRow row,
+    Arma3ModPlan plan, {
+    required bool nonStandardQport,
+    required bool windows,
+  })? armaModDialog;
 
   bool get autoRetry => false;
   set autoRetry(bool v) {}
@@ -63,8 +69,16 @@ class JoinController {
   Future<JoinOutcome> connectWithEntry(ListRow r, JoinEntry entry) => connect(r);
   Future<JoinOutcome> otherClient(ListRow r) => connect(r);
 
-  static JoinRow rowOf(ListRow r) =>
-      JoinRow(host: r.rec.host, port: r.rec.port, qport: r.rec.queryPort, game: r.rec.game, title: plainText(r.rec.name), locked: r.rec.password, invite: r.rec.invite);
+  static JoinRow rowOf(ListRow r) => JoinRow(
+    host: r.rec.host,
+    port: r.rec.port,
+    qport: r.rec.queryPort,
+    game: r.rec.game,
+    title: plainText(r.rec.name),
+    locked: r.rec.password,
+    invite: r.rec.invite,
+    joinCode: r.rec.joinCode,
+  );
 
   Future<JoinOutcome> connect(ListRow r) async {
     final link = webJoinOf(model.catalog, r.rec);
@@ -180,6 +194,17 @@ class JoinController {
     final rec = r.rec;
     if (link.kind != WebJoinKind.page) {
       model.history.record(rec.game, rec.host, rec.port, rec.queryPort, plainText(rec.name));
+      model.saveHistory();
+    } else if (validWardogsJoinUrl(rec.invite)) {
+      model.history.record(
+        rec.game.isEmpty ? 'WARDOGS' : rec.game,
+        '',
+        0,
+        0,
+        plainText(rec.name),
+        invite: rec.invite,
+        joinCode: rec.joinCode,
+      );
       model.saveHistory();
     }
     model

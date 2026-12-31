@@ -344,7 +344,24 @@ List<(String, String)> parseRconMapFiles(String text) {
 final RegExp _gBan = RegExp(r'"g_banIPs"\s+is:"([^"]*)"');
 /// A SteamID64 (Rust `banlistex`) is 17 digits starting with 7656 and stands alone.
 final RegExp _idBan = RegExp(r'(STEAM_\d+:\d+:\d+|\[U:\d+:\d+\]|[0-9a-fA-F]{32}|\b7656\d{13}\b)\s*:?\s*(.*)$');
-final RegExp _ipBan = RegExp(r'(\d{1,3}(?:\.\d{1,3}){3})\s*:?\s*(.*)$');
+/// Matches both compact IPv4 (`198.51.100.77`) and GoldSrc `SV_ListIP_f` `%3i.%3i.%3i.%3i` padded IPv4 (`198. 51.100. 77`).
+final RegExp _ipBan = RegExp(r'(?:^|[ \t:])(\d{1,3}(?:\.[ \t]{0,2}\d{1,3}){3})(?=[ \t:]|$)[ \t]*:?[ \t]*(.*)$');
+
+bool _isQ3BanIpOrWildcard(String ip) {
+  if (parseIPv4(ip) != null) return true;
+  final parts = ip.split('.');
+  if (parts.length != 4) return false;
+  var hasStar = false;
+  for (final p in parts) {
+    if (p == '*') {
+      hasStar = true;
+      continue;
+    }
+    final v = int.tryParse(p);
+    if (v == null || v < 0 || v > 255 || (p.length > 1 && p.startsWith('0'))) return false;
+  }
+  return hasStar;
+}
 
 /// Frostbite `banList.list`: six words per ban (id type, id, ban type, seconds left, rounds left, reason), one per line;
 /// null = not this layout. Only guid bans are listed: a name or address ban cannot be lifted by guid.
@@ -388,14 +405,23 @@ List<RconBan> parseRconBans(String text, String kind) {
   if (g != null) {
     return [
       for (final ip in g.group(1)!.replaceAll(RegExp(r'\^\d'), '').split(' ').where((x) => x.isNotEmpty).take(1000))
-        if (parseIPv4(ip) != null || ip.contains('*')) RconBan('IP', ip, '')
+        if (_isQ3BanIpOrWildcard(ip)) RconBan('IP', ip, '')
     ];
   }
   final out = <RconBan>[];
   for (final ln in t.split('\n').take(20000)) {
     if (ln.length > 1024) continue;
-    final m = (kind == 'ID' ? _idBan : _ipBan).firstMatch(ln);
-    if (m != null) out.add(RconBan(kind, m.group(1)!, m.group(2)!.trim()));
+    if (kind == 'ID') {
+      final m = _idBan.firstMatch(ln);
+      if (m != null) out.add(RconBan(kind, m.group(1)!, m.group(2)!.trim()));
+    } else {
+      final m = _ipBan.firstMatch(ln);
+      if (m != null) {
+        final rawIp = m.group(1)!.replaceAll(RegExp(r'[ \t]'), '');
+        final octets = parseIPv4(rawIp);
+        if (octets != null) out.add(RconBan(kind, octets.join('.'), m.group(2)!.trim()));
+      }
+    }
   }
   return out;
 }
@@ -421,6 +447,22 @@ String parseRconVersion(String text) {
       .where((x) => x.isNotEmpty && !x.toLowerCase().startsWith('print') && !x.toLowerCase().contains('unknown command') && !x.toLowerCase().contains('bad rcon'))
       .firstOrNull;
   return TextSafe.clean(first ?? (pv != null ? 'Protocol ${pv.group(1)}' : ''), 80);
+}
+
+final RegExp _statusIpRx = RegExp(
+  r'^\s*(?:tcp|udp)/ip\s*:\s*(\d{1,3}(?:\.\d{1,3}){3})(?::\d{1,5})?(?:\s|$)',
+  caseSensitive: false,
+  multiLine: true,
+);
+
+/// Extracts the server's self-reported IPv4 address from a GoldSrc/Source `status` reply (`tcp/ip` or `udp/ip`).
+String parseRconStatusIp(String text) {
+  if (text.trim().isEmpty) return '';
+  final t = _cap(text).replaceAll('\r', '');
+  final m = _statusIpRx.firstMatch(t);
+  if (m == null) return '';
+  final ip = m.group(1)!;
+  return parseIPv4(ip) != null ? ip : '';
 }
 
 final RegExp _logStamp = RegExp(r'L \d\d/\d\d/\d{4} - \d\d:\d\d:\d\d:.*', dotAll: true);

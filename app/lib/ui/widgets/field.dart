@@ -28,10 +28,40 @@ class SkinField extends StatefulWidget {
     this.showEnd = false,
     this.lines = false,
     this.enabled = true,
+    this.prefix,
+    this.monospace = false,
+    this.fillColor,
+    this.focusFillColor,
+    this.borderColor,
+    this.hoverBorderColor,
+    this.focusBorderColor,
+    this.placeholderColor,
+    this.placeholderEllipsis = false,
+    this.disabledOpacity,
   });
 
   /// Off: no click, focus or typing; the look's disabled field (12 R18b).
   final bool enabled;
+
+  /// Optional leading prefix widget drawn inside the left edge of the field (e.g. a console `>` prompt).
+  final Widget? prefix;
+
+  /// Draws typed input text in the theme's monospace face while keeping the placeholder in the UI face.
+  final bool monospace;
+
+  /// Optional recessed fill and explicit border overrides (leave null for default skin tokens).
+  final Color? fillColor;
+  final Color? focusFillColor;
+  final Color? borderColor;
+  final Color? hoverBorderColor;
+  final Color? focusBorderColor;
+  final Color? placeholderColor;
+
+  /// Clips an overflowing placeholder with an ellipsis when opted in.
+  final bool placeholderEllipsis;
+
+  /// Opacity when [enabled] is false on non-kit skins (defaults to 0.5).
+  final double? disabledOpacity;
 
   /// Address fields (05 L17 "one or many"): a pasted list keeps its line breaks as blanks; a one line field drops them,
   /// so two lines ran together into one bad address.
@@ -243,21 +273,66 @@ class _SkinFieldState extends State<SkinField> {
     final t = RehlswTheme.textOf(context);
     final on = widget.enabled;
     final hover = on && _hover;
-    final border = _focus.hasFocus ? c.inputBorderFocus : (hover ? c.inputBorderHover : c.inputBorder);
+    final restBorder = widget.borderColor ?? c.inputBorder;
+    final hovBorder = widget.hoverBorderColor ?? c.inputBorderHover;
+    final focBorder = widget.focusBorderColor ?? c.inputBorderFocus;
+    final border = _focus.hasFocus ? focBorder : (hover ? hovBorder : restBorder);
+    final fill = (_focus.hasFocus ? widget.focusFillColor : null) ?? widget.fillColor ?? c.input;
     // a kit skin: the Field part of the state (13 S87)
     final kit = c.kit?.pick('Field', <String, String>{'State': !on ? 'Disabled' : (_focus.hasFocus ? 'Focus' : (hover ? 'Hover' : 'Rest'))});
     final value = kit?.text(c, 'Value');
     Widget wrap(Widget w) => kit == null ? w : KitBox(set: 'Field', pick: kit, skip: const <String>{'caret'}, child: w);
     // Original theme: the pixel face at its own size on whole pixels (13 S22); 2003: the old field, text 5 px in on
     // the baseline 16, a 1 px white caret (13 S97b)
-    final kitStyle = value == null ? t.body : kitTextStyle(context, value, t.body);
+    final kitStyle = value == null ? (widget.monospace ? t.mono : t.body) : kitTextStyle(context, value, t.body);
     final pixel = PixelFont.isPixel(kitStyle);
     final px2003 = pixel && c.kit?.classic == '2003';
-    final editStyle = pixel ? PixelFont.resolve(px2003 ? kitStyle.copyWith(fontSize: 13, height: 15 / 13) : kitStyle) : t.body;
+    final editStyle = pixel
+        ? PixelFont.resolve(px2003 ? kitStyle.copyWith(fontSize: 13, height: 15 / 13) : kitStyle)
+        : (widget.monospace ? t.mono : t.body);
     Widget snap(Widget w) => pixel ? PixelSnap(loose: false, child: w) : w;
-    // off: the plain field faded as the kit's disabled field (opacity 0.5)
-    Widget fade(Widget w) => on || kit != null ? w : Opacity(opacity: 0.5, child: w);
+    final offOpacity = widget.disabledOpacity ?? 0.5;
+    // off: the plain field faded as the kit's disabled field (opacity 0.5 unless overridden)
+    Widget fade(Widget w) => on || kit != null || offOpacity >= 1.0 ? w : Opacity(opacity: offOpacity, child: w);
     final ink = !on ? c.textDisabled : (px2003 ? (c.role('text/white') ?? c.text) : c.text);
+    final fieldStack = Stack(
+      alignment: px2003 ? Alignment.topLeft : Alignment.centerLeft,
+      children: <Widget>[
+        if (widget.controller.text.isEmpty)
+          IgnorePointer(
+            child: Label(
+              widget.placeholder,
+              style: value == null ? t.body : kitTextStyle(context, value, t.body),
+              color: widget.placeholderColor ?? c.textMuted,
+              ellipsis: widget.placeholderEllipsis,
+            ),
+          ),
+        ExcludeFocus(
+          excluding: !on,
+          child: _withLinePaste(
+            EditableText(
+              key: _edit,
+              rendererIgnoresPointer: true,
+              controller: widget.controller,
+              focusNode: _focus,
+              style: editStyle.copyWith(color: ink),
+              readOnly: !on,
+              cursorColor: px2003 ? (c.role('text/white') ?? c.text) : c.text,
+              cursorWidth: px2003 ? 1 : 2,
+              cursorHeight: px2003 ? 14 : null,
+              backgroundCursorColor: c.textMuted,
+              selectionColor: c.selection,
+              maxLines: 1,
+              obscureText: widget.obscure,
+              obscuringCharacter: '\u2022',
+              inputFormatters: _formatters,
+              onChanged: widget.onChanged,
+              onSubmitted: widget.onSubmitted,
+            ),
+          ),
+        ),
+      ],
+    );
     return MouseRegion(
       cursor: on ? SystemMouseCursors.text : MouseCursor.defer,
       onEnter: (_) => setState(() => _hover = true),
@@ -276,49 +351,36 @@ class _SkinFieldState extends State<SkinField> {
               ? null
               : (c.isBevel3d
                   ? BoxDecoration(
-                      color: c.input,
-                      border: _focus.hasFocus ? Border.all(color: c.inputBorderFocus) : c.bevelBorder(raised: false),
+                      color: fill,
+                      border: _focus.hasFocus
+                          ? Border.all(
+                              color: widget.focusBorderColor != null
+                                  ? (focBorder.a > 0 ? focBorder : c.focus)
+                                  : c.inputBorderFocus,
+                            )
+                          : c.bevelBorder(raised: false),
                     )
                   : c.themedBox(
-                      color: c.input,
+                      color: fill,
                       radius: m.radiusField,
-                      borderColor: _focus.hasFocus ? c.inputBorderFocus : (c.isWireframe1px ? c.edge : border),
+                      borderColor: _focus.hasFocus
+                          ? focBorder
+                          : (c.isWireframe1px ? (widget.borderColor ?? c.edge) : border),
                       raised: false,
                     )),
           alignment: px2003 ? Alignment.topLeft : Alignment.centerLeft,
-          child: snap(Stack(
-            alignment: px2003 ? Alignment.topLeft : Alignment.centerLeft,
-            children: <Widget>[
-              if (widget.controller.text.isEmpty)
-                IgnorePointer(
-                  child: Label(widget.placeholder, style: value == null ? t.body : kitTextStyle(context, value, t.body), color: c.textMuted),
-                ),
-              ExcludeFocus(
-                excluding: !on,
-                child: _withLinePaste(
-                  EditableText(
-                    key: _edit,
-                    rendererIgnoresPointer: true,
-                    controller: widget.controller,
-                    focusNode: _focus,
-                    style: editStyle.copyWith(color: ink),
-                    readOnly: !on,
-                    cursorColor: px2003 ? (c.role('text/white') ?? c.text) : c.text,
-                    cursorWidth: px2003 ? 1 : 2,
-                    cursorHeight: px2003 ? 14 : null,
-                    backgroundCursorColor: c.textMuted,
-                    selectionColor: c.selection,
-                    maxLines: 1,
-                    obscureText: widget.obscure,
-                    obscuringCharacter: '\u2022',
-                    inputFormatters: _formatters,
-                    onChanged: widget.onChanged,
-                    onSubmitted: widget.onSubmitted,
+          child: snap(
+            widget.prefix == null
+                ? fieldStack
+                : Row(
+                    crossAxisAlignment: CrossAxisAlignment.center,
+                    children: <Widget>[
+                      widget.prefix!,
+                      SizedBox(width: m.px(6)),
+                      Expanded(child: fieldStack),
+                    ],
                   ),
-                ),
-              ),
-            ],
-          )),
+          ),
         ))),
       ),
     );

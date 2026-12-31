@@ -232,11 +232,37 @@ List<int> visiblePings(List<int> pings, double width) {
 
 final RegExp _p0TailRx = RegExp(r'\s*\(P0\)$');
 
-/// Baseline detail lines (Version, Clients, Anticheat) rendered immediately from a list-answered row
-/// before the first live query completes.
-List<(String, String)> baselineDetailLines(Catalog c, GameDef? d, ServerRecord f) {
+/// Baseline detail lines (Difficulty, Server, Version, Clients, Anticheat) rendered immediately
+/// from a list-answered row before the first live query completes.
+List<(String, String)> baselineDetailLines(
+  Catalog c,
+  GameDef? d,
+  ServerRecord f, {
+  bool answered = false,
+  int valveIpClusterCount = 0,
+}) {
   final out = <(String, String)>[];
   final def = d ?? (f.gameKey.isNotEmpty ? c.byKey(f.gameKey) : null) ?? (f.game.isNotEmpty ? c.byName(f.game) : null);
+  final gKey = def?.key ?? f.gameKey;
+  final gApp = f.appId > 0 ? f.appId : (def?.steamApp ?? 0);
+  final isL4d2 = isL4d2Server(game: gKey.isNotEmpty ? gKey : f.game, folder: f.folder, appId: gApp);
+  final isL4d1 = isL4d1Server(game: gKey.isNotEmpty ? gKey : f.game, folder: f.folder, appId: gApp);
+  if (isL4d1 || isL4d2) {
+    final diff = l4dDifficultyFromRules(f.raw?['z_difficulty']);
+    if (diff.isNotEmpty) {
+      out.add(('Difficulty', diff));
+    }
+  }
+  if (isL4d2 &&
+      isL4d2OfficialServer(
+        name: f.name,
+        host: f.host,
+        maxPlayers: f.max,
+        answered: answered,
+        valveIpClusterCount: valveIpClusterCount,
+      )) {
+    out.add(('Server', l4d2OfficialServerHint));
+  }
   String ver = '';
   if (def != null && def.family == 'goldsrc') {
     final base = LiveResult()

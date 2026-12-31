@@ -591,7 +591,17 @@ String trLimits(String limits) {
 
 /// A server info value (06): only our own fixed words and Limits units are translated, everything else is the server's.
 String trValue(String v) {
-  if (const <String>{'None', 'Yes', 'No', 'Not set'}.contains(v)) {
+  if (const <String>{
+    'None',
+    'Yes',
+    'No',
+    'Not set',
+    'Easy',
+    'Normal',
+    'Advanced',
+    'Expert',
+    'Official Valve server (may be lobby-reserved)',
+  }.contains(v)) {
     return Lang.tr(v);
   }
   return trLimits(v);

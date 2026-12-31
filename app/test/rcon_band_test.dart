@@ -666,7 +666,7 @@ void main() {
       return c;
     }
 
-    Future<void> pumpBand(WidgetTester tester, RconController c, {VoidCallback? onConnectServer}) async {
+    Future<void> pumpBand(WidgetTester tester, RconController c, {void Function(ListRow row)? onConnectServer}) async {
       tester.view.physicalSize = const Size(1000, 640);
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.reset);
@@ -835,7 +835,7 @@ void main() {
         await tester.pumpAndSettle();
       }
 
-      await pumpBand(tester, c, onConnectServer: () => own++);
+      await pumpBand(tester, c, onConnectServer: (_) => own++);
       await kickFromMenu();
       expect(links.last.sent, contains('clientkick 0'));
       expect(own, 1);

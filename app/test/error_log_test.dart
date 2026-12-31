@@ -59,6 +59,18 @@ void main() {
     expect(logRedactors, isEmpty);
   });
 
+  test('M12: redactAll and JoinLog hide urlQuery password= and ServerPassword= values including stripped forms', () {
+    expect(
+      redactAll('join 198.51.100.8:7777?password=abc123 and unreal://1.2.3.4:7777?a=1&ServerPassword=topSecret'),
+      'join 198.51.100.8:7777?password=**** and unreal://1.2.3.4:7777?a=1&ServerPassword=****',
+    );
+    final jc = JoinController(model: model(), ui: _Ui(), launcher: FakeLauncher(), store: MemStore(), system: FakeSystem());
+    jc.log.hide('abc&123');
+    expect(redactAll('log line with stripped abc123 token'), 'log line with stripped **** token');
+    jc.dispose();
+    expect(logRedactors, isEmpty);
+  });
+
   test('errors.log refuses writing or deleting when target file or parent dir is a symlink', () {
     final dir = Directory.systemTemp.createTempSync('rehlsw-errlog-link');
     addTearDown(() => dir.deleteSync(recursive: true));
@@ -92,5 +104,23 @@ void main() {
       log.add('should not be written through parent symlink');
       expect(File('${realSub.path}${Platform.pathSeparator}errors.log').existsSync(), isFalse);
     }
+  });
+
+  test('errors.log rotates to errors.prev.log at maxBytes instead of deleting all history', () {
+    final dir = Directory.systemTemp.createTempSync('rehlsw-errlog-rotate');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    final logPath = '${dir.path}${Platform.pathSeparator}errors.log';
+    final prevPath = '${dir.path}${Platform.pathSeparator}errors.prev.log';
+    final log = ErrorLog(maxBytes: 120)..path = logPath;
+
+    log.add('first entry ${'a' * 130}');
+    expect(File(logPath).existsSync(), isTrue);
+    expect(File(prevPath).existsSync(), isFalse);
+
+    log.add('second entry after rotation');
+    expect(File(prevPath).existsSync(), isTrue);
+    expect(File(prevPath).readAsStringSync(), contains('first entry'));
+    expect(File(logPath).readAsStringSync(), contains('second entry after rotation'));
+    expect(File(logPath).readAsStringSync(), isNot(contains('first entry')));
   });
 }

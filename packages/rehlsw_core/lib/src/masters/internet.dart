@@ -52,6 +52,7 @@ class InternetResult {
     this.playerSnaps = const [],
     this.feedUsed = false,
     this.unprobedKeys = const {},
+    this.incomplete = false,
   });
 
   /// 02 rule 11: the follow ups of the pass, started when it ended: [rows] with their results, same order; null = none.
@@ -80,6 +81,9 @@ class InternetResult {
 
   /// Lowercased `host:port` keys of mega-feed rows intentionally skipped during the initial probe pass.
   final Set<String> unprobedKeys;
+
+  /// True when a fallback master source was skipped or failed without cached endpoints (partial list).
+  final bool incomplete;
 }
 
 /// The source kinds [internetList] reads.
@@ -109,14 +113,28 @@ Future<InternetResult> internetList(QueryEnv env, GameDef d,
     String feedUrl = defaultSteamFeedUrl,
     StaticFeed? feed,
     Set<String> feedGames = const {},
+    bool allowJson333Fallback = true,
+    int json333FallbackCooldownMs = 0,
     void Function(String)? status,
     ProbeProgress? progress,
     void Function(int target)? probeTarget,
     SourcesSink? sources,
     Set<String> off = const {},
     bool Function(String host)? probeHost,
-    bool Function()? cancelled}) {
-  return InternetLists(env, cache: cache, blacklists: blacklists, steamKey: steamKey, feedUrl: feedUrl, feed: feed, feedGames: feedGames)
+    bool Function()? cancelled,
+    DateTime Function()? wallNow}) {
+  return InternetLists(
+    env,
+    cache: cache,
+    blacklists: blacklists,
+    steamKey: steamKey,
+    feedUrl: feedUrl,
+    feed: feed,
+    feedGames: feedGames,
+    allowJson333Fallback: allowJson333Fallback,
+    json333FallbackCooldownMs: json333FallbackCooldownMs,
+    wallNow: wallNow,
+  )
       .list(d,
           status: status,
           progress: progress,
@@ -142,12 +160,20 @@ class InternetLists {
     this.feedUrl = defaultSteamFeedUrl,
     this.feed,
     this.feedGames = const {},
+    this.allowJson333Fallback = true,
+    this.json333FallbackCooldownMs = 0,
     DateTime Function()? wallNow,
   })  : cache = cache ?? MasterCache(env.clock),
         wallNow = wallNow ?? (() => DateTime.now().toUtc());
   final SteamApi? steam;
   final StaticFeed? feed;
   final Set<String> feedGames;
+
+  /// Whether GameSpy TCP scans may fall back to the 333networks HTTPS JSON API when TCP 28900 fails.
+  final bool allowJson333Fallback;
+
+  /// Optional per-gamename cooldown in ms on the 333networks JSON fallback (0 = no cooldown).
+  final int json333FallbackCooldownMs;
 
   /// The wall clock used for follow-up timestamps.
   final DateTime Function() wallNow;
@@ -437,7 +463,8 @@ class InternetLists {
         steamPlayers: steamPlayers,
         playerSnaps: snaps,
         feedUsed: feedUsed,
-        unprobedKeys: unprobedKeys);
+        unprobedKeys: unprobedKeys,
+        incomplete: results.any((r) => r.incomplete));
   }
 
   static bool _isHttpsJsonSource(List<String> parts) => parts.any((p) {
@@ -729,7 +756,13 @@ class InternetLists {
   static List<List<String>> _entries(String arg) => [for (final e in arg.split(',')) if (e.trim().isNotEmpty) e.trim().split('/')];
   static int _port(List<String> e, int dflt) => e.length > 1 ? int.tryParse(e[1].split('+').first) ?? dflt : dflt;
   /// A reader that the cache does not hold (https and TCP lists): skipped when switched off, its count noted as direct.
-  static Future<List<T>> _direct<T>(_ScanCache c, String name, Future<List<T>> Function() ask, {String? logSource}) async {
+  static Future<List<T>> _direct<T>(
+    _ScanCache c,
+    String name,
+    Future<List<T>> Function() ask, {
+    String? logSource,
+    bool Function()? didAnswer,
+  }) async {
     if (c.book.isOff(name)) {
       c.book.note(name, 0, 'off');
       return <T>[];
@@ -740,7 +773,7 @@ class InternetLists {
       final r = await ask();
       c.book.recordTargets(name, r);
       final prov = c.direct(name, r.length);
-      c.book.note(name, r.length, prov);
+      c.book.note(name, r.length, prov, answered: didAnswer?.call() ?? false);
       if (DebugLog.enabled) {
         DebugLog.log(
           'master',
@@ -1173,21 +1206,60 @@ class InternetLists {
         final ue2 = pairs.any((p) => const {'ut2', 'ut2d', 'unreal2', 'unreal2d', 'unreal2demo'}.contains(p[0]));
         const host333 = 'master.333networks.com';
         final hasTcp333 = ms.any((m) => m.split('/').first.toLowerCase() == host333);
+        var jsonFallbackIncomplete = false;
         Future<void> runJson333(void Function(List<Endpoint>) emit) async {
+          if (!allowJson333Fallback) return;
+          if (scan.book.isOff(host333)) {
+            scan.book.note(host333, 0, 'off');
+            return;
+          }
           for (final pr in pairs) {
             if (run.cancelled?.call() ?? false) break;
+            final cached333 = env.masters.takeJson333Slot(pr[0], json333FallbackCooldownMs);
+            if (cached333 != null) {
+              if (cached333.answered) {
+                answered = true;
+              } else {
+                jsonFallbackIncomplete = true;
+              }
+              if (cached333.eps.isNotEmpty) {
+                scan.book.recordTargets(host333, cached333.eps);
+                scan.book.note(host333, cached333.eps.length, 'cache', answered: cached333.answered);
+                emit(cached333.eps);
+              }
+              continue;
+            }
             asking(host333);
+            var jsonAnswered = false;
             final eps = await _direct(
               scan,
               host333,
               () async {
                 final r = await json333Query(env, d, pr[0], MasterRun(collect: true, cancelled: run.cancelled));
-                if (r.answered) answered = true;
-                return [for (final f in r.rows) Endpoint(f.host, f.queryPort > 0 ? f.queryPort : f.port + 1)];
+                if (r.answered) {
+                  answered = true;
+                  jsonAnswered = true;
+                }
+                final out = [for (final f in r.rows) Endpoint(f.host, f.queryPort > 0 ? f.queryPort : f.port + 1)];
+                env.masters.saveJson333Result(pr[0], out, answered: r.answered);
+                return out;
               },
               logSource: '$host333(json)',
+              didAnswer: () => jsonAnswered,
             ).catchError((Object _) => <Endpoint>[]);
-            emit(eps);
+            if (jsonAnswered) {
+              emit(eps);
+            } else {
+              final preserved = env.masters.cachedJson333Endpoints(pr[0]);
+              if (preserved != null && preserved.isNotEmpty) {
+                answered = true;
+                scan.book.recordTargets(host333, preserved);
+                scan.book.note(host333, preserved.length, 'cache', answered: true);
+                emit(preserved);
+              } else {
+                jsonFallbackIncomplete = true;
+              }
+            }
           }
         }
 
@@ -1215,13 +1287,28 @@ class InternetLists {
                 if (isTcp333) tcp333Rows += got.length;
                 emit(ue2 ? [for (final e in got) if (e.port <= 65525) Endpoint(e.host, e.port + 10)] : got);
               }
-              if (isTcp333 && tcp333Rows == 0 && !scan.book.isOff(host333) && !(run.cancelled?.call() ?? false)) {
+              if (allowJson333Fallback && isTcp333 && tcp333Rows == 0 && !scan.book.isOff(host333) && !(run.cancelled?.call() ?? false)) {
                 await runJson333(emit);
               }
             },
-          if (!hasTcp333) runJson333,
+          if (allowJson333Fallback && !hasTcp333) runJson333,
         ];
-        return _streamFed(d, producers, () => answered ? noServersListedNote(d.name) : 'No master server answered.', status, run, probeHost: probeHost);
+        final gsRes = await _streamFed(d, producers, () => answered ? noServersListedNote(d.name) : 'No master server answered.', status, run, probeHost: probeHost);
+        return jsonFallbackIncomplete
+            ? InternetResult(
+                gsRes.rows,
+                note: gsRes.note,
+                leftOut: gsRes.leftOut,
+                fakeLog: gsRes.fakeLog,
+                sources: gsRes.sources,
+                later: gsRes.later,
+                steamPlayers: gsRes.steamPlayers,
+                playerSnaps: gsRes.playerSnaps,
+                feedUsed: gsRes.feedUsed,
+                unprobedKeys: gsRes.unprobedKeys,
+                incomplete: true,
+              )
+            : gsRes;
       case 'gs2':
         final g2 = arg.split(':');
         final bool hasHost = g2.length == 3 && g2[0].isNotEmpty && g2[1].isNotEmpty && g2[2].isNotEmpty;
@@ -1425,6 +1512,7 @@ class InternetLists {
           steam: steam,
           feedUrl: useFeed ? normFeed : '',
           feed: feed,
+          wallNow: wallNow,
           mirrors: env.mirrors,
           onFakes: (name, n) {
             notedFakes += n;
@@ -1467,6 +1555,10 @@ class InternetLists {
       case 'steam':
         return InternetResult(const [], note: 'Steam lists no servers of this game.');
       case '333':
+        final g333 = sourceArg(src).split(':').first;
+        if (env.masters.takeJson333Slot(g333, json333FallbackCooldownMs) != null) {
+          return InternetResult(const [], note: '333networks cooldown active.', incomplete: true);
+        }
         asking('master.333networks.com');
         final r = await _directRows(scan, 'master.333networks.com', run, (wr) => networks333Master(env, d, src, wr));
         return InternetResult(r.rows, note: r.note);
@@ -1564,12 +1656,19 @@ Future<MasterResult> mta05Master(QueryEnv env, GameDef d, String source, [Master
   if (a == null || a.status < 200 || a.status > 299) return const MasterResult([], 'The MTA 0.5 master server did not answer.');
   final list = parseMta05(utf8.decode(a.body, allowMalformed: true));
   if (list.isEmpty) return const MasterResult([], 'The MTA 0.5 master list is empty.');
-  final asked = await probeListed(env, d, [for (final x in list) if (x.port + 123 < 65536) Endpoint(x.host, x.port + 123)], run);
+  final seen = <String>{};
+  final validList = [
+    for (final x in list)
+      if (x.port + 123 < 65536 && seen.add('${x.host}:${x.port}')) x,
+  ].take(run.limit).toList();
+  if (validList.isEmpty) return const MasterResult([], 'The MTA 0.5 master list is empty.');
+  final asked = await probeListed(env, d, [for (final x in validList) Endpoint(x.host, x.port + 123)], run);
   final have = {for (final f in asked) '${f.host}:${f.port}'};
+  final haveQp = {for (final f in asked) '${f.host}:${f.queryPort > 0 ? f.queryPort : f.port}'};
   return MasterResult([
     ...asked,
-    for (final x in list)
-      if (!have.contains('${x.host}:${x.port}'))
+    for (final x in validList)
+      if (!have.contains('${x.host}:${x.port}') && !haveQp.contains('${x.host}:${x.port + 123}'))
         ServerRecord(
             name: x.name, game: d.name, players: x.players, max: x.max, map: x.map, pingMs: 0, host: x.host, port: x.port, queryPort: x.port + 123, version: '0.5'),
   ], '');

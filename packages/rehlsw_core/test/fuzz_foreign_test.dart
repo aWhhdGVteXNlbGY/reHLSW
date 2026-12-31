@@ -231,6 +231,9 @@ void main() {
         readRefList(b, cat);
         readHlFavorites(t, cat);
         readSteamFavorites(t, cat);
+        readSteamHistory(t, cat);
+        readSteamBrowserLists(t, cat);
+        importSteamHistory(b, cat);
         for (final name in const ['x.sslf', 'x.json', 'x.txt', 'x.sl33', 'x.sl32', 'favsvrs.dat', 'x.vdf']) {
           importList(name, b, cat);
         }

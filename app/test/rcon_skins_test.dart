@@ -13,6 +13,7 @@ import 'package:rehlsw/ui/servers/rcon_band.dart';
 import 'package:rehlsw/ui/servers/server_list.dart';
 import 'package:rehlsw/ui/widgets/controls.dart';
 import 'package:rehlsw/ui/widgets/field.dart';
+import 'package:rehlsw/ui/window/native_window.dart' show NativeWindow;
 import 'package:rehlsw/ui/window/window_frame.dart' show shadowMargins;
 import 'package:rehlsw_core/rehlsw_core.dart';
 
@@ -337,7 +338,8 @@ void main() {
         await start(t, size: view);
         await signIn(t, 'secret');
         await openTab(t, tab);
-        final win = Rect.fromLTRB(shadowMargins.left, shadowMargins.top, view.width - shadowMargins.right, view.height - shadowMargins.bottom);
+        final margins = NativeWindow.custom ? shadowMargins : EdgeInsets.zero;
+        final win = Rect.fromLTRB(margins.left, margins.top, view.width - margins.right, view.height - margins.bottom);
         final band = t.getRect(find.byType(RconBand));
         final boxes = <(String, Rect)>[];
         final problems = <String>[];

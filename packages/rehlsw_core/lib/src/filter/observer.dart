@@ -390,7 +390,7 @@ Future<(Uint8List?, int)> _packet(UdpLink u, int kind, int answer) async {
       }
       final joined = reassemble(frags);
       final hit = joined.where((x) => x.length >= 6 && x[0] == 0xFF && x[1] == 0xFF && x[2] == 0xFF && x[3] == 0xFF && x[4] == answer).firstOrNull;
-      if (hit != null) return (hit, 0);
+      return hit != null ? (hit, 0) : (null, 0);
     }
     final at = _header(d);
     if (at < 0 || d.length < at + 6) return (null, 0);

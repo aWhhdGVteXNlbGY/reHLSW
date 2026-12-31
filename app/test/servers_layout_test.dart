@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:rehlsw/core/ui_settings.dart';
 import 'package:rehlsw/theme/classic_skins.g.dart';
 import 'package:rehlsw/ui/widgets/controls.dart';
+import 'package:rehlsw/ui/window/native_window.dart' show NativeWindow;
 import 'package:rehlsw/ui/window/window_frame.dart' show frameMinSize, shadowMargins;
 
 import 'skins_support.dart';
@@ -36,7 +37,8 @@ String nameOf(Element e) {
 
 /// Problems at this size and state: a control out of the window, covered, or overlapping another.
 List<String> problems(WidgetTester t, Size view) {
-  final win = Rect.fromLTRB(shadowMargins.left, shadowMargins.top, view.width - shadowMargins.right, view.height - shadowMargins.bottom);
+  final margins = NativeWindow.custom ? shadowMargins : EdgeInsets.zero;
+  final win = Rect.fromLTRB(margins.left, margins.top, view.width - margins.right, view.height - margins.bottom);
   final out = <String>[];
   final boxes = <(String, Rect)>[];
   for (final e in controls(t)) {

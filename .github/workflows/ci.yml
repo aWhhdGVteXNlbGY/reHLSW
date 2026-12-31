@@ -11,8 +11,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   guard:
@@ -23,7 +23,7 @@ jobs:
     outputs:
       run_builds: ${{ steps.changes.outputs.run_builds }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -66,9 +66,9 @@ jobs:
               && git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null \
               && git cat-file -e "${HEAD_SHA}^{commit}" 2>/dev/null; then
               if [ "$EVENT_NAME" = "push" ]; then
-                git diff --name-only -z "$BASE_SHA" "$HEAD_SHA" > "$RUNNER_TEMP/changed_files.nul"
+                git diff --name-only -z --no-renames "$BASE_SHA" "$HEAD_SHA" > "$RUNNER_TEMP/changed_files.nul"
               else
-                git diff --name-only -z "${BASE_SHA}...${HEAD_SHA}" > "$RUNNER_TEMP/changed_files.nul"
+                git diff --name-only -z --no-renames "${BASE_SHA}...${HEAD_SHA}" > "$RUNNER_TEMP/changed_files.nul"
               fi
               changed_count=0
               all_docs_only=true
@@ -95,6 +95,46 @@ jobs:
           echo "run_builds=$run_builds"
           echo "run_builds=$run_builds" >> "$GITHUB_OUTPUT"
 
+  static:
+    needs: [guard]
+    if: needs.guard.outputs.run_builds == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2
+        with:
+          flutter-version: '3.50.1'
+          channel: stable
+          cache: true
+
+      - name: Dependencies
+        run: |
+          for p in app packages/rehlsw_core packages/rehlsw_platform; do
+            (cd "$p" && if [ "$p" = "app" ]; then flutter pub get --enforce-lockfile; else dart pub get --enforce-lockfile; fi)
+          done
+
+      - name: Analyze core, platform, and app
+        run: |
+          (cd packages/rehlsw_core && dart analyze)
+          (cd packages/rehlsw_platform && dart analyze)
+          (cd app && flutter analyze --no-fatal-infos)
+
+      - name: Language file check
+        run: |
+          python3 -I tools/qa/lang_check.py .
+
+      - name: Check web compile
+        run: |
+          BUILD_DATE="$(date -u +%Y-%m-%d)"
+          BUILD_COMMIT="$(git rev-parse --short=7 HEAD)"
+          (cd app && flutter build web --no-pub --no-wasm-dry-run -O0 --dart-define="REHLSW_BUILD_DATE=$BUILD_DATE" --dart-define="REHLSW_BUILD_COMMIT=$BUILD_COMMIT" --dart-define=REHLSW_BUILD_ARCH=web --target lib/main_web.dart)
+
   windows-build:
     needs: [guard]
     if: needs.guard.outputs.run_builds == 'true'
@@ -103,7 +143,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
 
@@ -121,12 +161,6 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit 1 }
           Pop-Location
 
-      - name: Language file check
-        shell: pwsh
-        run: |
-          python -I tools/qa/lang_check.py .
-          if ($LASTEXITCODE -ne 0) { exit 1 }
-
       - name: Windows C++ runner unit tests
         shell: pwsh
         run: |
@@ -136,8 +170,10 @@ jobs:
       - name: Build Windows release
         shell: pwsh
         run: |
+          $buildDate = (Get-Date).ToUniversalTime().ToString('yyyy-MM-dd')
+          $buildCommit = (git rev-parse --short=7 HEAD).Trim()
           Push-Location app
-          flutter build windows --release --no-pub --dart-define-from-file=release.json
+          flutter build windows --release --no-pub --dart-define-from-file=release.json "--dart-define=REHLSW_BUILD_DATE=$buildDate" "--dart-define=REHLSW_BUILD_COMMIT=$buildCommit" --dart-define=REHLSW_BUILD_ARCH=x64
           if ($LASTEXITCODE -ne 0) { exit 1 }
           Pop-Location
 
@@ -151,7 +187,7 @@ jobs:
           $stage = 'dist/ci-portable/reHLSW'
           if (Test-Path -LiteralPath 'dist/ci-portable') { Remove-Item -Recurse -Force -LiteralPath 'dist/ci-portable' }
           New-Item -ItemType Directory -Force $stage | Out-Null
-          $leaveOut = @('*.pdb', 'crash', '*.dmp', '*.log', 'LICENSE', 'LICENSE.txt', 'THIRD-PARTY-NOTICES.md', 'LICENSES', 'native_assets.json')
+          $leaveOut = @('*.pdb', 'crash', '*.dmp', '*.log', 'LICENSE', 'LICENSE.txt', 'TRADEMARKS.md', 'THIRD-PARTY-NOTICES.md', 'LICENSES', 'native_assets.json')
           foreach ($item in @(Get-ChildItem -LiteralPath $releaseDir -Force)) {
             if (-not ($leaveOut | Where-Object { $item.Name -like $_ })) {
               Copy-Item -Recurse -Force -LiteralPath $item.FullName $stage
@@ -164,6 +200,7 @@ jobs:
           $readme = (Get-Content -Raw 'tools/app/release-README.txt').Replace('VERSION', $version)
           [IO.File]::WriteAllText((Join-Path (Resolve-Path $stage).Path 'README.txt'), $readme.Replace("`r`n", "`n").Replace("`n", "`r`n"), [Text.UTF8Encoding]::new($false))
           Copy-Item -Force 'LICENSE.txt' (Join-Path $stage 'LICENSE.txt')
+          Copy-Item -Force 'TRADEMARKS.md' (Join-Path $stage 'TRADEMARKS.md')
           Copy-Item -Recurse -Force 'LICENSES' (Join-Path $stage 'LICENSES')
           $requiredFiles = @(
             'rehlsw.exe',
@@ -179,7 +216,9 @@ jobs:
             'data/shipped/icons/flags_atlas.json',
             'README.txt',
             'LICENSE.txt',
-            'LICENSES/THIRD-PARTY-NOTICES.md'
+            'TRADEMARKS.md',
+            'LICENSES/THIRD-PARTY-NOTICES.md',
+            'LICENSES/MIT.txt'
           )
           foreach ($rel in $requiredFiles) {
             if (-not (Test-Path -LiteralPath (Join-Path $stage $rel) -PathType Leaf)) {
@@ -200,7 +239,7 @@ jobs:
 
       - name: Upload Windows portable build
         if: github.event_name == 'push'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: rehlsw-windows-x64-ci
           retention-days: 14
@@ -215,7 +254,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
 
@@ -235,22 +274,18 @@ jobs:
             Pop-Location
           }
 
-      - name: Analyze and test core
+      - name: Test core
         shell: pwsh
         run: |
           Push-Location packages/rehlsw_core
-          dart analyze
-          if ($LASTEXITCODE -ne 0) { exit 1 }
           dart test -r failures-only
           if ($LASTEXITCODE -ne 0) { exit 1 }
           Pop-Location
 
-      - name: Analyze and test platform
+      - name: Test platform
         shell: pwsh
         run: |
           Push-Location packages/rehlsw_platform
-          dart analyze
-          if ($LASTEXITCODE -ne 0) { exit 1 }
           dart test -r failures-only
           if ($LASTEXITCODE -ne 0) { exit 1 }
           Pop-Location
@@ -267,7 +302,7 @@ jobs:
       matrix:
         shard: [0, 1, 2]
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
 
@@ -282,15 +317,6 @@ jobs:
         run: |
           Push-Location app
           flutter pub get --enforce-lockfile
-          if ($LASTEXITCODE -ne 0) { exit 1 }
-          Pop-Location
-
-      - name: Analyze app
-        if: matrix.shard == 0
-        shell: pwsh
-        run: |
-          Push-Location app
-          flutter analyze --no-fatal-infos
           if ($LASTEXITCODE -ne 0) { exit 1 }
           Pop-Location
 
@@ -311,22 +337,17 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit 1 }
           Pop-Location
 
-  linux:
+  linux-tests:
     needs: [guard]
     if: needs.guard.outputs.run_builds == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 25
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
-
-      - name: Linux build and packaging libraries
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev libepoxy-dev liblzma-dev dpkg-dev rpm createrepo-c gnupg
 
       - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2
         with:
@@ -340,17 +361,17 @@ jobs:
             (cd "$p" && if [ "$p" = "app" ]; then flutter pub get --enforce-lockfile; else dart pub get --enforce-lockfile; fi)
           done
 
-      - name: Analyze and test core
+      - name: Test core
         run: |
-          (cd packages/rehlsw_core && dart analyze && dart test -r failures-only)
+          (cd packages/rehlsw_core && dart test -r failures-only)
 
-      - name: Analyze and test platform
+      - name: Test platform
         run: |
-          (cd packages/rehlsw_platform && dart analyze && dart test -r failures-only)
+          (cd packages/rehlsw_platform && dart test -r failures-only)
 
-      - name: Analyze and test app
+      - name: Test Linux app subset
         run: |
-          (cd app && flutter analyze --no-fatal-infos && flutter test -j 2 -r failures-only \
+          (cd app && flutter test -j 2 -r failures-only \
             test/linux_*_test.dart \
             test/install_linux_cancel_test.dart \
             test/desktop_test.dart \
@@ -372,13 +393,38 @@ jobs:
             test/web_desktop_notice_test.dart \
             test/web_preview_test.dart)
 
-      - name: Language file check
+  linux-build:
+    needs: [guard]
+    if: needs.guard.outputs.run_builds == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - name: Linux build and packaging libraries
         run: |
-          python3 -I tools/qa/lang_check.py .
+          sudo apt-get update
+          sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev libepoxy-dev liblzma-dev dpkg-dev rpm createrepo-c gnupg
+
+      - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2
+        with:
+          flutter-version: '3.50.1'
+          channel: stable
+          cache: true
+
+      - name: Dependencies
+        run: |
+          (cd app && flutter pub get --enforce-lockfile)
 
       - name: Build Linux release
         run: |
-          (cd app && flutter build linux --release --no-pub --dart-define-from-file=release.json)
+          BUILD_DATE="$(date -u +%Y-%m-%d)"
+          BUILD_COMMIT="$(git rev-parse --short=7 HEAD)"
+          (cd app && flutter build linux --release --no-pub --dart-define-from-file=release.json --dart-define="REHLSW_BUILD_DATE=$BUILD_DATE" --dart-define="REHLSW_BUILD_COMMIT=$BUILD_COMMIT" --dart-define=REHLSW_BUILD_ARCH=x64)
 
       - name: Smoke test Linux packaging and signed repo
         run: |
@@ -425,6 +471,7 @@ jobs:
           rm -f "$STAGE/native_assets.json" "$STAGE/lib/native_assets.json"
           sed "s/VERSION/$VERSION/g" tools/app/release-README-linux.txt > "$STAGE/README.txt"
           cp LICENSE.txt "$STAGE/LICENSE.txt"
+          cp TRADEMARKS.md "$STAGE/TRADEMARKS.md"
           cp -r LICENSES "$STAGE/LICENSES"
           test -x "$STAGE/rehlsw"
           test -f "$STAGE/lib/libapp.so"
@@ -441,7 +488,9 @@ jobs:
           test -f "$STAGE/data/rehlsw.png"
           test -f "$STAGE/README.txt"
           test -f "$STAGE/LICENSE.txt"
+          test -f "$STAGE/TRADEMARKS.md"
           test -f "$STAGE/LICENSES/THIRD-PARTY-NOTICES.md"
+          test -f "$STAGE/LICENSES/MIT.txt"
           test ! -e "$STAGE/data/user"
           test ! -e "$STAGE/native_assets.json"
           test ! -e "$STAGE/lib/native_assets.json"
@@ -449,7 +498,7 @@ jobs:
 
       - name: Upload Linux portable build
         if: github.event_name == 'push'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: rehlsw-linux-x64-ci
           retention-days: 14
@@ -465,7 +514,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
 
@@ -488,9 +537,10 @@ jobs:
         run: |
           (cd app && flutter pub get --enforce-lockfile)
 
-      - name: Analyze app
+      - name: Web browser tests
         run: |
-          (cd app && flutter analyze --no-fatal-infos)
+          flutter config --enable-web
+          (cd app && flutter test -r failures-only --platform chrome test/web_browser_test.dart)
 
       - name: Web unit and widget tests
         run: |
@@ -504,14 +554,11 @@ jobs:
             test/web_preview_test.dart \
             test/web_desktop_notice_test.dart)
 
-      - name: Web browser tests
-        run: |
-          flutter config --enable-web
-          (cd app && flutter test -r failures-only --platform chrome test/web_browser_test.dart)
-
       - name: Build web release
         run: |
-          (cd app && flutter build web --no-web-resources-cdn --release --no-pub --target lib/main_web.dart)
+          BUILD_DATE="$(date -u +%Y-%m-%d)"
+          BUILD_COMMIT="$(git rev-parse --short=7 HEAD)"
+          (cd app && flutter build web --no-web-resources-cdn --release --no-pub --dart-define="REHLSW_BUILD_DATE=$BUILD_DATE" --dart-define="REHLSW_BUILD_COMMIT=$BUILD_COMMIT" --dart-define=REHLSW_BUILD_ARCH=web --target lib/main_web.dart)
           python3 -I tools/build_web_assets.py --prune-build app/build/web
 
       - name: Verify web build output
@@ -520,6 +567,10 @@ jobs:
           test -s app/build/web/_headers
           test -s app/build/web/index.html
           test -s app/build/web/web_assets/shipped_catalog.json
+          test -s app/build/web/web_assets/licenses/LICENSE.txt
+          test -s app/build/web/web_assets/licenses/TRADEMARKS.md
+          test -s app/build/web/web_assets/licenses/THIRD-PARTY-NOTICES.md
+          test -s app/build/web/web_assets/licenses/MIT.txt
           if find app/build/web -name '_rcon.yml' | grep -q .; then
             echo "Error: _rcon.yml must not be present in app/build/web" >&2
             exit 1
@@ -528,3 +579,108 @@ jobs:
             echo "Error: _rcon.yml must not appear in shipped_catalog.json" >&2
             exit 1
           fi
+
+  linux-app-trial:
+    needs: [guard]
+    if: needs.guard.outputs.run_builds == 'true'
+    continue-on-error: true
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2]
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2
+        with:
+          flutter-version: '3.50.1'
+          channel: stable
+          cache: true
+
+      - name: Dependencies
+        run: |
+          (cd app && flutter pub get --enforce-lockfile)
+
+      - name: Trial app tests on Ubuntu (shard ${{ matrix.shard }})
+        run: |
+          set -euo pipefail
+          mkdir -p dist/trial
+          mapfile -t all < <(cd app && find test -type f -name '*_test.dart' | LC_ALL=C sort)
+          shard="${{ matrix.shard }}"
+          files=()
+          for ((i = 0; i < ${#all[@]}; i++)); do
+            if (( i % 3 == shard )); then
+              files+=("${all[$i]}")
+            fi
+          done
+          echo "Running ${#files[@]} of ${#all[@]} app test files on Ubuntu (shard $shard)"
+          report="$(pwd)/dist/trial/shard-${shard}.json"
+          set +e
+          (cd app && flutter test -j 2 -r failures-only --exclude-tags ux-crawl,slow,live,rcon-live,win-only --file-reporter "json:${report}" "${files[@]}")
+          status=$?
+          set -e
+          if [ -s "$report" ]; then
+            summary="$(dart tools/qa/results.dart "$report" || true)"
+            echo "TRIAL_SUMMARY shard=${shard} files=${#files[@]} exit=${status} ${summary}"
+            {
+              echo "### Ubuntu App Trial (shard ${shard})"
+              echo "- Files: ${#files[@]} of ${#all[@]}"
+              echo "- Exit: ${status}"
+              echo "- Counts: \`${summary}\`"
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit "$status"
+
+  ci-required:
+    name: ci / required
+    needs: [guard, static, windows-build, windows-core, windows-app, linux-tests, linux-build, web]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    env:
+      RUN_BUILDS: ${{ needs.guard.outputs.run_builds }}
+      R_GUARD: ${{ needs.guard.result }}
+      R_STATIC: ${{ needs.static.result }}
+      R_WIN_BUILD: ${{ needs.windows-build.result }}
+      R_WIN_CORE: ${{ needs.windows-core.result }}
+      R_WIN_APP: ${{ needs.windows-app.result }}
+      R_LINUX_TESTS: ${{ needs.linux-tests.result }}
+      R_LINUX_BUILD: ${{ needs.linux-build.result }}
+      R_WEB: ${{ needs.web.result }}
+    steps:
+      - name: Verify required CI results
+        run: |
+          set -euo pipefail
+          if [ "$R_GUARD" != "success" ]; then
+            echo "::error::guard result is '$R_GUARD', expected 'success'"
+            exit 1
+          fi
+          expected="success"
+          if [ "$RUN_BUILDS" = "false" ]; then
+            expected="skipped"
+          fi
+          bad=0
+          for pair in \
+            "static:$R_STATIC" \
+            "windows-build:$R_WIN_BUILD" \
+            "windows-core:$R_WIN_CORE" \
+            "windows-app:$R_WIN_APP" \
+            "linux-tests:$R_LINUX_TESTS" \
+            "linux-build:$R_LINUX_BUILD" \
+            "web:$R_WEB"; do
+            name="${pair%%:*}"
+            res="${pair#*:}"
+            echo "$name: $res"
+            if [ "$res" != "$expected" ]; then
+              echo "::error::$name result is '$res', expected '$expected'"
+              bad=1
+            fi
+          done
+          exit "$bad"

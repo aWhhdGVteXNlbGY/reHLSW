@@ -1,4 +1,6 @@
 // Games window (08 G0): one list MY GAMES / AVAILABLE GAMES, one button, double click launches, row menu.
+import 'dart:async';
+
 import 'package:flutter/gestures.dart';
 import 'package:flutter/rendering.dart' show RenderRepaintBoundary;
 import 'package:flutter/services.dart';
@@ -14,7 +16,9 @@ import 'package:rehlsw/ui/classic/px2003.dart' show S3;
 import 'package:rehlsw/ui/games/games_flows.dart';
 import 'package:rehlsw/ui/games/games_window.dart';
 import 'package:rehlsw/ui/widgets/paint.dart';
+import 'package:rehlsw/ui/window/dialog_window.dart';
 import 'package:rehlsw/ui/window/native_window.dart';
+import 'package:rehlsw/ui/window/window_views.dart';
 import 'package:rehlsw_core/rehlsw_core.dart';
 import 'package:rehlsw_platform/rehlsw_platform.dart' as plat;
 
@@ -674,5 +678,307 @@ void main() {
       expect(clientGameKeyFor(lib, csRow), 'counterstrike16');
       expect(clientGameKeyFor(lib, hlRow), 'halflife_xash3d');
     });
+
+    testWidgets('non-modal install deduplicates per game and still launches if Games window closed', (t) async {
+      dialogWindows = true;
+      NativeWindow.debugEngineId = 1;
+      addTearDown(() {
+        dialogWindows = false;
+        NativeWindow.debugEngineId = null;
+        WindowViews.instance.debugForgetOptions();
+      });
+
+      final opened = <Map<Object?, Object?>>[];
+      final viewCalls = <int, List<String>>{};
+      var nextId = 601;
+      final messenger = t.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(const MethodChannel('rehlsw/window'), (call) async {
+        if (call.method == 'openWindow') {
+          final args = call.arguments as Map<Object?, Object?>;
+          opened.add(args);
+          final id = nextId++;
+          final ch = MethodChannel('rehlsw/window/$id');
+          messenger.setMockMethodCallHandler(ch, (c) async {
+            (viewCalls[id] ??= <String>[]).add(c.method);
+            return null;
+          });
+          addTearDown(() => messenger.setMockMethodCallHandler(ch, null));
+          return id;
+        }
+        return null;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(const MethodChannel('rehlsw/window'), null));
+
+      final lib = library(entries: entries());
+      final ui = UiSettings.memory();
+      final launched = <String>[];
+      final finishInstall = Completer<void>();
+      final installedEntry = LibraryEntry(id: 'installed-et-1')
+        ..title = 'Wolfenstein: Enemy Territory'
+        ..gameKey = 'wolfenstein_et'
+        ..exePath = '/mock/games/et-new/etl';
+      final flows = _StubInstallFlows(lib, ui.settings, finishInstall.future, installedEntry);
+
+      await t.pumpWidget(
+        Directionality(
+          textDirection: TextDirection.ltr,
+          child: RehlswTheme(
+            colors: RehlswColors.dark,
+            child: Overlay(
+              initialEntries: <OverlayEntry>[
+                OverlayEntry(
+                  builder: (_) => GamesWindow(
+                    library: lib,
+                    ui: ui,
+                    flows: flows,
+                    iconOf: (k, [mod = '', entry = '']) => k,
+                    actions: GamesActions(
+                      launch: (r) async {
+                        launched.add(r.id);
+                        return null;
+                      },
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      await t.pump();
+
+      Future<void> triggerInstall() async {
+        await t.tap(find.text('Wolfenstein: Enemy Territory'), buttons: kSecondaryButton);
+        await t.pumpAndSettle();
+        await t.tap(find.byKey(const ValueKey<String>('games-menu:Install Client...')));
+        await t.pump();
+      }
+
+      await triggerInstall();
+      expect(opened, hasLength(1));
+      expect(opened.single.containsKey('modalOwner'), isFalse, reason: 'install window must be non-modal');
+      final kind = opened.single['kind']! as String;
+
+      // Triggering install for the same game a second time focuses the existing window.
+      await triggerInstall();
+      expect(opened, hasLength(1));
+      expect(viewCalls[601], contains('activate'));
+
+      // Run the install dialog body, unmount GamesWindow while it is still open, then complete with Launch.
+      final run = WindowViews.instance.takeDialog(kind)!;
+      final dummyHost = t.element(find.byType(GamesWindow));
+      final running = run(dummyHost);
+      await t.pumpWidget(const SizedBox());
+      await t.pump();
+
+      finishInstall.complete();
+      await running;
+      WindowViews.instance.dialogGone(kind);
+      await t.pump(const Duration(seconds: 3));
+      expect(launched, <String>['installed-et-1']);
+    });
+
+    testWidgets('install launch after GamesWindow closes still runs pre-launch checks and reports errors in surviving host', (t) async {
+      dialogWindows = true;
+      NativeWindow.debugEngineId = 1;
+      addTearDown(() {
+        dialogWindows = false;
+        NativeWindow.debugEngineId = null;
+        WindowViews.instance.debugForgetOptions();
+      });
+
+      final opened = <Map<Object?, Object?>>[];
+      var nextId = 701;
+      final messenger = t.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(const MethodChannel('rehlsw/window'), (call) async {
+        if (call.method == 'openWindow') {
+          opened.add(call.arguments as Map<Object?, Object?>);
+          return nextId++;
+        }
+        return null;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(const MethodChannel('rehlsw/window'), null));
+
+      final lib = library(entries: entries());
+      final ui = UiSettings.memory();
+      final errorsShown = <String>[];
+      final finishInstall = Completer<void>();
+      final installedEntry = LibraryEntry(id: 'installed-et-err')
+        ..title = 'Wolfenstein: Enemy Territory'
+        ..gameKey = 'wolfenstein_et'
+        ..exePath = '/mock/games/et-err/etl';
+      final flows = _StubInstallFlows(
+        lib,
+        ui.settings,
+        finishInstall.future,
+        installedEntry,
+        sys: GamesSys(
+          askDialog: (_, title, text, buttons) async {
+            errorsShown.add('$title: $text');
+            return 'OK';
+          },
+        ),
+      );
+
+      final showGames = ValueNotifier<bool>(true);
+      await t.pumpWidget(
+        Directionality(
+          textDirection: TextDirection.ltr,
+          child: RehlswTheme(
+            colors: RehlswColors.dark,
+            child: Stack(
+              children: <Widget>[
+                const SizedBox(key: ValueKey<String>('surviving-host')),
+                ValueListenableBuilder<bool>(
+                  valueListenable: showGames,
+                  builder: (_, visible, _) => visible
+                      ? Overlay(
+                          initialEntries: <OverlayEntry>[
+                            OverlayEntry(
+                              builder: (_) => GamesWindow(
+                                library: lib,
+                                ui: ui,
+                                flows: flows,
+                                iconOf: (k, [mod = '', entry = '']) => k,
+                                actions: GamesActions(
+                                  launch: (_) async => 'Engine failed to start.',
+                                ),
+                              ),
+                            ),
+                          ],
+                        )
+                      : const SizedBox.shrink(),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      await t.pump();
+
+      await t.tap(find.text('Wolfenstein: Enemy Territory'), buttons: kSecondaryButton);
+      await t.pumpAndSettle();
+      await t.tap(find.byKey(const ValueKey<String>('games-menu:Install Client...')));
+      await t.pump();
+
+      expect(opened, hasLength(1));
+      final kind = opened.single['kind']! as String;
+      final run = WindowViews.instance.takeDialog(kind)!;
+      final survivingHost = t.element(find.byKey(const ValueKey<String>('surviving-host')));
+      final running = run(survivingHost);
+
+      // Unmount GamesWindow while the install dialog host stays mounted.
+      showGames.value = false;
+      await t.pump();
+
+      finishInstall.complete();
+      await running;
+      WindowViews.instance.dialogGone(kind);
+      expect(flows.beforeLaunchCalls, 1);
+      expect(errorsShown, <String>['Could not start Wolfenstein: Enemy Territory: Engine failed to start.']);
+      await t.pumpWidget(const SizedBox());
+      await t.pump(const Duration(seconds: 3));
+    });
+
+    testWidgets('updating two installs of the same game opens two distinct non-modal windows', (t) async {
+      dialogWindows = true;
+      NativeWindow.debugEngineId = 1;
+      addTearDown(() {
+        dialogWindows = false;
+        NativeWindow.debugEngineId = null;
+        WindowViews.instance.debugForgetOptions();
+      });
+
+      final opened = <Map<Object?, Object?>>[];
+      var nextId = 801;
+      final messenger = t.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(const MethodChannel('rehlsw/window'), (call) async {
+        if (call.method == 'openWindow') {
+          opened.add(call.arguments as Map<Object?, Object?>);
+          return nextId++;
+        }
+        return null;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(const MethodChannel('rehlsw/window'), null));
+
+      final et1 = LibraryEntry(id: 'et-copy-1')
+        ..title = 'ET Copy 1'
+        ..path = '/mock/games/et-1'
+        ..exePath = '/mock/games/et-1/etl'
+        ..gameKey = 'wolfenstein_et'
+        ..clientName = 'ET: Legacy';
+      final et2 = LibraryEntry(id: 'et-copy-2')
+        ..title = 'ET Copy 2'
+        ..path = '/mock/games/et-2'
+        ..exePath = '/mock/games/et-2/etl'
+        ..gameKey = 'wolfenstein_et'
+        ..clientName = 'ET: Legacy';
+      final lib = library(entries: <LibraryEntry>[et1, et2]);
+      final ui = UiSettings.memory();
+
+      await t.pumpWidget(
+        Directionality(
+          textDirection: TextDirection.ltr,
+          child: RehlswTheme(
+            colors: RehlswColors.dark,
+            child: Overlay(
+              initialEntries: <OverlayEntry>[
+                OverlayEntry(
+                  builder: (_) => GamesWindow(
+                    library: lib,
+                    ui: ui,
+                    updates: const <String, String>{'et-copy-1': '2.84', 'et-copy-2': '2.84'},
+                    iconOf: (k, [mod = '', entry = '']) => k,
+                    actions: const GamesActions(),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      await t.pump();
+
+      for (final title in const <String>['ET Copy 1', 'ET Copy 2']) {
+        await t.tap(find.text(title), buttons: kSecondaryButton);
+        await t.pumpAndSettle();
+        await t.tap(find.byKey(const ValueKey<String>('games-menu:Update to 2.84')));
+        await t.pump();
+      }
+
+      expect(opened, hasLength(2), reason: 'updating two installs of the same game must not collide on windowKey');
+      for (final a in opened) {
+        WindowViews.instance.dialogGone(a['kind']! as String);
+      }
+      await t.pumpWidget(const SizedBox());
+      await t.pump(const Duration(seconds: 3));
+    });
   });
+}
+
+class _StubInstallFlows extends GamesFlows {
+  _StubInstallFlows(super.lib, super.settings, this.gate, this.result, {super.sys});
+
+  final Future<void> gate;
+  final LibraryEntry result;
+  int beforeLaunchCalls = 0;
+
+  @override
+  Future<bool> beforeLaunch(BuildContext context, LibraryEntry e) async {
+    beforeLaunchCalls++;
+    return true;
+  }
+
+  @override
+  Future<LibraryEntry?> install(
+    BuildContext context,
+    String gameKey, {
+    LibraryEntry? existing,
+    String client = '',
+    FutureOr<void> Function(LibraryEntry entry)? onLaunch,
+  }) async {
+    await gate;
+    await onLaunch?.call(result);
+    return result;
+  }
 }

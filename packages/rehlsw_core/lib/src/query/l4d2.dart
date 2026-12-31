@@ -1137,10 +1137,60 @@ List<String> l4d2VtfCandidates(String map) {
   return out;
 }
 
+/// Official Valve Left 4 Dead 2 numbered and community mutations (`mutation6` was never released by Valve).
+const Map<String, String> l4d2OfficialMutations = <String, String>{
+  'mutation1': 'Last Man on Earth',
+  'mutation2': 'Headshot!',
+  'mutation3': 'Bleed Out',
+  'mutation4': 'Hard Eight',
+  'mutation5': 'Four Swordsmen',
+  'mutation7': 'Chainsaw Massacre',
+  'mutation8': 'Iron Man',
+  'mutation9': 'Last Gnome on Earth',
+  'mutation10': 'Room for One',
+  'mutation11': 'Healthpackalypse!',
+  'mutation12': 'Realism Versus',
+  'mutation13': 'Follow the Liter',
+  'mutation14': 'Gib Fest',
+  'mutation15': 'Versus Survival',
+  'mutation16': 'Hunting Party',
+  'mutation17': 'Lone Gunman',
+  'mutation18': 'Bleed Out Versus',
+  'mutation19': 'Taaannnk!!',
+  'mutation20': 'Healing Gnome',
+  'community1': 'Special Delivery',
+  'community2': 'Flu Season',
+  'community3': 'Riding My Survivor',
+  'community4': 'Nightmare',
+  'community5': "Death's Door",
+  'community6': 'Confogl',
+};
+
+/// Official Valve Left 4 Dead 2 team-mode variants of Versus, Scavenge, and Survival mutations.
+const Map<String, String> _l4d2OfficialTeamMutations = <String, String>{
+  'teammutation11': 'Team Healthpackalypse!',
+  'teammutation12': 'Team Realism Versus',
+  'teammutation13': 'Team Follow the Liter',
+  'teammutation15': 'Team Versus Survival',
+  'teammutation18': 'Team Bleed Out Versus',
+  'teammutation19': 'Team Taaannnk!!',
+  'teamcommunity3': 'Team Riding My Survivor',
+  'teamcommunity6': 'Team Confogl',
+};
+
+final Map<String, String> _l4d2MutationByLabel = <String, String>{
+  for (final v in l4d2OfficialMutations.values) v.toLowerCase(): v,
+  for (final v in _l4d2OfficialTeamMutations.values) v.toLowerCase(): v,
+  'taaannnkk!': 'Taaannnk!!',
+  'team taaannnkk!': 'Team Taaannnk!!',
+};
+
 (int, String) _resolveL4d2ModeToken(String token) {
+  final teamMut = _l4d2OfficialTeamMutations[token];
+  if (teamMut != null) return (11, teamMut);
+  final namedMut = l4d2OfficialMutations[token];
+  if (namedMut != null) return (10, namedMut);
   return switch (token) {
-    'teammutation12' => (11, 'Team Realism Versus'),
-    'mutation12' => (10, 'Realism Versus'),
     'teaml4d1vs' => (10, 'Team L4D1 Versus'),
     'l4d1coop' => (9, 'L4D1 Coop'),
     'l4d1vs' => (9, 'L4D1 Versus'),
@@ -1168,10 +1218,10 @@ String l4d2CanonicalMode(String? raw) {
   if (m.isEmpty) return '';
   final direct = _resolveL4d2ModeToken(m).$2;
   if (direct.isNotEmpty) return direct;
+  final mutLabel = _l4d2MutationByLabel[m];
+  if (mutLabel != null) return mutLabel;
   return switch (m) {
     'co-op' => 'Coop',
-    'team realism versus' => 'Team Realism Versus',
-    'realism versus' => 'Realism Versus',
     'team l4d1 versus' => 'Team L4D1 Versus',
     'l4d1 coop' || 'l4d1 co-op' => 'L4D1 Coop',
     'l4d1 versus' => 'L4D1 Versus',
@@ -1184,6 +1234,22 @@ String l4d2CanonicalMode(String? raw) {
     _ => '',
   };
 }
+
+/// Normalizes an explicit Left 4 Dead 1/2 `z_difficulty` rule value (`Easy`, `Normal`, `Hard` -> `Advanced`,
+/// `Impossible` -> `Expert`). Returns `''` when absent, empty, or unrecognized.
+String l4dDifficultyFromRules(String? zDifficulty) {
+  if (zDifficulty == null) return '';
+  return switch (zDifficulty.trim().toLowerCase()) {
+    'easy' => 'Easy',
+    'normal' => 'Normal',
+    'hard' || 'advanced' => 'Advanced',
+    'impossible' || 'expert' => 'Expert',
+    _ => '',
+  };
+}
+
+/// Factual reservation hint for official Valve Left 4 Dead 2 dedicated servers.
+const String l4d2OfficialServerHint = 'Official Valve server (may be lobby-reserved)';
 
 /// Canonical Left 4 Dead 2 mode label from an `mp_gamemode` cvar value, or `''` when unrecognized.
 String l4d2ModeFromRules(String? mpGamemode) {

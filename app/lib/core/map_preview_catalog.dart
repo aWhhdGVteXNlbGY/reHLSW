@@ -278,6 +278,136 @@ String normalizePreviewMapName(String map) {
   return norm;
 }
 
+final RegExp _safeMapshotSegmentRx = RegExp(r'^[a-z0-9][a-z0-9_-]{0,63}$');
+final RegExp _workshopMapRx = RegExp(r'^workshop/\d+/([a-z0-9][a-z0-9_-]{0,63})(?:\.bsp)?$');
+final RegExp _multiSpaceRx = RegExp(r'\s+');
+
+const Map<String, String> _userMapshotGameAliases = <String, String>{
+  'wardogs': 'wardogs',
+  'arma 3': 'arma3',
+  'dayz': 'dayz',
+  'hell let loose': 'hellletloose',
+};
+
+const Map<String, String> _wardogsFormattedSkyToKey = <String, String>{
+  'clear, morning': 'dayearlyclear',
+  'clear, midday': 'dayclear',
+  'clear, afternoon': 'daylateclear',
+  'overcast, afternoon': 'daylategray',
+  'rain, afternoon': 'daylaterain',
+  'fog, morning': 'dayearlyfog',
+  'fog, afternoon': 'daylategrayfog',
+};
+
+/// Validates a mapshot game key or filename stem to strict lowercase ASCII `[a-z0-9_-]`.
+/// Rejects empty strings, traversal tokens (`..`), separators, or oversized names.
+String sanitizeMapshotSegment(String raw) {
+  final s = raw.trim().toLowerCase();
+  if (s.isEmpty || s.length > 64 || s.contains('..')) return '';
+  return _safeMapshotSegmentRx.hasMatch(s) ? s : '';
+}
+
+/// Resolves any game key or known alias for generic local `<dataDir>/mapshots/<gameKey>/` lookup.
+String? resolveMapshotGameKey(String game) {
+  final known = normalizeMapPreviewGameKey(game);
+  if (known != null) return known;
+  final g = game.trim().toLowerCase();
+  if (g.isEmpty) return null;
+  final alias = _userMapshotGameAliases[g];
+  if (alias != null) return alias;
+  final clean = sanitizeMapshotSegment(g);
+  return clean.isEmpty ? null : clean;
+}
+
+/// Resolves ordered local mapshot filename stems for a WARDOGS map string (`"Bakurani"` or
+/// `"Bakurani (Clear, morning)"`) and optional raw `Sky` attribute (`"DayEarlyClear"`, `"NightClear"`, ...).
+/// Priority: `<base>_<sky>`, `<base>_<weather>_<time>`, `<base>_<weather>`, `<base>`.
+List<String> wardogsMapshotCandidates(String map, {String rawSky = ''}) {
+  final trimmed = map.trim();
+  if (trimmed.isEmpty ||
+      trimmed.contains('..') ||
+      trimmed.contains('/') ||
+      trimmed.contains(r'\') ||
+      trimmed.contains(':') ||
+      trimmed.contains('\x00')) {
+    return const <String>[];
+  }
+  String baseRaw = trimmed;
+  String paren = '';
+  final open = trimmed.indexOf(' (');
+  if (open > 0 && trimmed.endsWith(')')) {
+    baseRaw = trimmed.substring(0, open).trim();
+    paren = trimmed.substring(open + 2, trimmed.length - 1).trim();
+  }
+  final baseMap = sanitizeMapshotSegment(baseRaw.replaceAll(_multiSpaceRx, '_'));
+  if (baseMap.isEmpty) return const <String>[];
+
+  var weather = '';
+  var time = '';
+  if (paren.isNotEmpty) {
+    final parts = paren.split(',');
+    weather = sanitizeMapshotSegment(parts[0].trim().replaceAll(_multiSpaceRx, '_'));
+    if (parts.length > 1) {
+      time = sanitizeMapshotSegment(parts[1].trim().replaceAll(_multiSpaceRx, '_'));
+    }
+  }
+
+  var skyToken = '';
+  var cleanRawSky = rawSky.trim();
+  if (cleanRawSky.toLowerCase().startsWith('str:')) {
+    cleanRawSky = cleanRawSky.substring(4).trim();
+  }
+  if (cleanRawSky.isNotEmpty) {
+    skyToken = sanitizeMapshotSegment(cleanRawSky);
+  }
+  if (skyToken.isEmpty && weather.isNotEmpty && time.isNotEmpty) {
+    skyToken = _wardogsFormattedSkyToKey['$weather, $time'] ?? '';
+  }
+
+  final out = <String>[];
+  void add(String candidate) {
+    final clean = sanitizeMapshotSegment(candidate);
+    if (clean.isNotEmpty && !out.contains(clean)) {
+      out.add(clean);
+    }
+  }
+
+  if (skyToken.isNotEmpty) {
+    add('${baseMap}_$skyToken');
+  }
+  if (weather.isNotEmpty && time.isNotEmpty) {
+    add('${baseMap}_${weather}_$time');
+  }
+  if (weather.isNotEmpty) {
+    add('${baseMap}_$weather');
+  }
+  add(baseMap);
+  return out;
+}
+
+/// Resolves safe local `<dataDir>/mapshots/<gameKey>/<candidate>.{png,jpg,jpeg}` filename stems for any game.
+List<String> userMapshotCandidates(String gameKey, String rawMap, {String rawSky = ''}) {
+  if (sanitizeMapshotSegment(gameKey) != gameKey) return const <String>[];
+  if (gameKey == 'wardogs') {
+    return wardogsMapshotCandidates(rawMap, rawSky: rawSky);
+  }
+  final trimmed = rawMap.trim();
+  if (trimmed.isEmpty || trimmed.contains('..') || trimmed.contains(':') || trimmed.contains('\x00')) {
+    return const <String>[];
+  }
+  final lower = trimmed.toLowerCase();
+  if (lower.contains('/') || lower.contains(r'\')) {
+    final normSlash = lower.replaceAll(r'\', '/');
+    final m = _workshopMapRx.firstMatch(normSlash);
+    if (m == null) return const <String>[];
+    final stem = sanitizeMapshotSegment(m.group(1)!);
+    return stem.isEmpty ? const <String>[] : <String>[stem];
+  }
+  var stem = lower.endsWith('.bsp') ? lower.substring(0, lower.length - 4) : lower;
+  stem = sanitizeMapshotSegment(stem.replaceAll(_multiSpaceRx, '_'));
+  return stem.isEmpty ? const <String>[] : <String>[stem];
+}
+
 String _parentDirOf(String path) {
   var p = path.trim();
   while (p.length > 1 && (p.endsWith('/') || p.endsWith(r'\'))) {

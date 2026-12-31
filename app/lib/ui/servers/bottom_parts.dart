@@ -245,12 +245,22 @@ class FilterBand extends StatefulWidget {
 }
 
 class _FilterBandState extends State<FilterBand> {
-  late final FilterTyping _typing;
+  late FilterTyping _typing;
 
   @override
   void initState() {
     super.initState();
     _typing = FilterTyping(widget.model);
+  }
+
+  @override
+  void didUpdateWidget(FilterBand oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.model, widget.model)) {
+      _typing.flush();
+      _typing.dispose();
+      _typing = FilterTyping(widget.model);
+    }
   }
 
   @override
@@ -922,6 +932,8 @@ class ButtonRow extends StatefulWidget {
 class _ButtonRowState extends State<ButtonRow> {
   /// Wakes the footer when the notice's time is over (L32).
   Timer? _notice;
+  String? _lastNoteText;
+  int _noteSeq = 0;
 
   void _wakeForNotice() {
     _notice?.cancel();
@@ -950,6 +962,10 @@ class _ButtonRowState extends State<ButtonRow> {
     _wakeForNotice();
     final st = t.secondary.copyWith(color: c.textMuted);
     final noteText = footerNote(md);
+    if (_lastNoteText != noteText) {
+      _lastNoteText = noteText;
+      _noteSeq++;
+    }
     final retryingNow = widget.retryingOf?.call() ?? widget.retrying;
     final retrySpans = retryingNow.isEmpty
         ? const <InlineSpan>[]
@@ -1083,7 +1099,7 @@ class _ButtonRowState extends State<ButtonRow> {
                                 layoutBuilder: (current, previous) =>
                                     Stack(alignment: Alignment.topRight, children: <Widget>[...previous, ?current]),
                                 child: KeyedSubtree(
-                                  key: ValueKey<String>('notice:$noteText'),
+                                  key: ValueKey<int>(_noteSeq),
                                   child: Text.rich(
                                     TextSpan(style: st, children: spans),
                                     key: const ValueKey<String>('count-line'),
@@ -1379,17 +1395,27 @@ class TrafficView extends StatefulWidget {
 
   final TrafficMeter meter;
 
+  static (TextStyle, int, double, bool)? _labelWKey;
+  static double _labelWVal = 0;
+
   /// Width of the words In and Out: 24, wider for a longer word of a language.
   static double _labelW(BuildContext context) {
     final m = RehlswTheme.metricsOf(context);
     final style = RehlswTheme.textOf(context).secondary;
-    var w = m.px(24);
+    final minW = m.px(24);
+    final key = (style, Lang.changes.value, minW, PixelFont.smooth);
+    if (_labelWKey == key) {
+      return _labelWVal;
+    }
+    var w = minW;
+    final pad = m.px(4);
     for (final s in const <String>['In', 'Out']) {
       final tp = TextPainter(text: TextSpan(text: tr(s), style: style), textDirection: TextDirection.ltr, maxLines: 1)..layout();
-      w = math.max(w, tp.width.ceilToDouble() + m.px(4));
+      w = math.max(w, tp.width.ceilToDouble() + pad);
       tp.dispose();
     }
-    return w;
+    _labelWKey = key;
+    return _labelWVal = w;
   }
 
   /// Width of the whole meter: words, graph, rate.

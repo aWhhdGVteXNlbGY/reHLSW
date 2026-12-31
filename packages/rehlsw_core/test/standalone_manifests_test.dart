@@ -18,7 +18,6 @@ void main() {
   // game key -> (first client on Windows, its program, expected executable on Linux: native or Proton/Wine fallback)
   const games = <String, (String, String, String)>{
     'q3rally': ('Q3Rally 0.9.1', 'q3rally.x86_64.exe', 'q3rally.x86_64'),
-    'smokinguns': ("Smokin' Guns 1.1", 'smokinguns.exe', 'smokinguns.exe'),
     'unvanquished': ('Unvanquished 0.56.2', 'daemon.exe', 'daemon'),
     'teeworlds': ('DDNet 20.3', 'DDNet.exe', 'DDNet'),
     'redeclipse': ('Red Eclipse 2.0.0', 'bin/amd64/redeclipse.exe', 'redeclipse.sh'),

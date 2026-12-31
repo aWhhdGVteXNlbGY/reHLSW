@@ -213,6 +213,46 @@ Future<ui.Image> _solidImage(int width, int height) {
   return c.future;
 }
 
+/// Builds a valid minimal RGB PNG with custom [width] x [height] so tests can verify which fallback image loaded.
+Uint8List _validPngOfSize(int width, int height) {
+  int crc32(List<int> data) {
+    var crc = 0xFFFFFFFF;
+    for (final b in data) {
+      crc ^= b;
+      for (var i = 0; i < 8; i++) {
+        crc = (crc & 1) != 0 ? (crc >>> 1) ^ 0xEDB88320 : (crc >>> 1);
+      }
+    }
+    return crc ^ 0xFFFFFFFF;
+  }
+
+  Uint8List chunk(String type, List<int> data) {
+    final out = Uint8List(12 + data.length);
+    final bd = ByteData.sublistView(out);
+    bd.setUint32(0, data.length, Endian.big);
+    out.setRange(4, 8, type.codeUnits);
+    out.setRange(8, 8 + data.length, data);
+    bd.setUint32(8 + data.length, crc32(out.sublist(4, 8 + data.length)), Endian.big);
+    return out;
+  }
+
+  final ihdr = Uint8List(13);
+  final hbd = ByteData.sublistView(ihdr);
+  hbd.setUint32(0, width, Endian.big);
+  hbd.setUint32(4, height, Endian.big);
+  ihdr[8] = 8; // bit depth
+  ihdr[9] = 2; // RGB
+  final rawScanlines = Uint8List(height * (1 + width * 3));
+  final idatData = ZLibEncoder().convert(rawScanlines);
+
+  return (BytesBuilder()
+        ..add(const <int>[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
+        ..add(chunk('IHDR', ihdr))
+        ..add(chunk('IDAT', idatData))
+        ..add(chunk('IEND', const <int>[])))
+      .takeBytes();
+}
+
 void main() {
   setUpAll(loadRealFonts);
 
@@ -224,6 +264,7 @@ void main() {
 
   tearDown(() {
     MapPreviewLoader.setTestLoader(null);
+    MapPreviewLoader.setUserDataDir(null);
     clearGameRootsForTest();
     MapPreviewLoader.clearCache();
     if (tmp.existsSync()) {
@@ -500,6 +541,272 @@ void main() {
         expect(img.width, lessThanOrEqualTo(640), reason: '${c.game} / ${c.map} width clamp');
         expect(img.height, lessThanOrEqualTo(640), reason: '${c.game} / ${c.map} height clamp');
         img.dispose();
+      }
+    });
+  });
+
+  test('generic user mapshots candidate sanitization and WARDOGS Sky fallback order', () {
+    expect(sanitizeMapshotSegment('wardogs'), 'wardogs');
+    expect(sanitizeMapshotSegment('../wardogs'), '');
+    expect(sanitizeMapshotSegment(r'a\b'), '');
+    expect(sanitizeMapshotSegment('a/b'), '');
+    expect(sanitizeMapshotSegment('bad:name'), '');
+
+    expect(
+      wardogsMapshotCandidates('Bakurani (Clear, morning)'),
+      <String>['bakurani_dayearlyclear', 'bakurani_clear_morning', 'bakurani_clear', 'bakurani'],
+    );
+    expect(
+      wardogsMapshotCandidates('Bakurani (Clear, morning)', rawSky: 'str:DayStartClear'),
+      <String>['bakurani_daystartclear', 'bakurani_clear_morning', 'bakurani_clear', 'bakurani'],
+    );
+    expect(
+      wardogsMapshotCandidates('Ozeti (Clear, night)', rawSky: 'NightClear'),
+      <String>['ozeti_nightclear', 'ozeti_clear_night', 'ozeti_clear', 'ozeti'],
+    );
+    expect(wardogsMapshotCandidates('Bakurani'), <String>['bakurani']);
+    expect(wardogsMapshotCandidates('../secret'), isEmpty);
+    expect(wardogsMapshotCandidates(r'..\..\secret'), isEmpty);
+    expect(userMapshotCandidates('arma3', '../../etc/passwd'), isEmpty);
+    expect(userMapshotCandidates('../arma3', 'altis'), isEmpty);
+    expect(userMapshotCandidates('arma3', 'Altis'), <String>['altis']);
+  });
+
+  testWidgets('generic local mapshots folder loads non-archive games, blocks traversal, and resolves WARDOGS Sky fallback chain', (t) async {
+    final sep = Platform.pathSeparator;
+    final armaDir = Directory('${tmp.path}${sep}mapshots${sep}arma3')..createSync(recursive: true);
+    final wdDir = Directory('${tmp.path}${sep}mapshots${sep}wardogs')..createSync(recursive: true);
+    // Secret file outside mapshots/ to verify traversal rejection.
+    File('${tmp.path}${sep}secret.png').writeAsBytesSync(_validPngOfSize(9, 1));
+    File('${armaDir.path}${sep}altis.png').writeAsBytesSync(_validPngOfSize(7, 1));
+
+    // WARDOGS fallback files with distinct widths: 4 -> 3 -> 2 -> 1.
+    final fSky = File('${wdDir.path}${sep}bakurani_dayearlyclear.png')..writeAsBytesSync(_validPngOfSize(4, 1));
+    final fWeatherTime = File('${wdDir.path}${sep}bakurani_clear_morning.png')..writeAsBytesSync(_validPngOfSize(3, 1));
+    final fWeather = File('${wdDir.path}${sep}bakurani_clear.png')..writeAsBytesSync(_validPngOfSize(2, 1));
+    File('${wdDir.path}${sep}bakurani.png').writeAsBytesSync(_validPngOfSize(1, 1));
+    File('${wdDir.path}${sep}bakurani_nightclear.png').writeAsBytesSync(_validPngOfSize(5, 1));
+
+    MapPreviewLoader.setUserDataDir(tmp.path);
+
+    expect(MapPreviewLoader.supportsGame('arma3'), isTrue);
+    expect(MapPreviewLoader.supportsGame('wardogs'), isTrue);
+    expect(MapPreviewLoader.supportsGame('dayz'), isFalse, reason: 'no mapshots/dayz directory exists');
+
+    await t.runAsync(() async {
+      // Generic non-archive game (Arma 3).
+      final altis = await MapPreviewLoader.load('arma3', 'Altis');
+      expect(altis, isNotNull);
+      expect(altis!.width, 7);
+      altis.dispose();
+
+      // Path traversal must be rejected.
+      expect(await MapPreviewLoader.load('arma3', '../../secret'), isNull);
+      expect(await MapPreviewLoader.load('../arma3', 'altis'), isNull);
+      expect(await MapPreviewLoader.load('wardogs', '../secret'), isNull);
+
+      // Step 1: exact Sky key match (bakurani_dayearlyclear.png -> width 4).
+      final img1 = await MapPreviewLoader.load('wardogs', 'Bakurani (Clear, morning)');
+      expect(img1, isNotNull);
+      expect(img1!.width, 4);
+      img1.dispose();
+
+      // Future raw Sky token (NightClear -> bakurani_nightclear.png -> width 5) works without hardcoded mapping.
+      final imgFuture = await MapPreviewLoader.load('wardogs', 'Bakurani (Clear, night)', sky: 'NightClear');
+      expect(imgFuture, isNotNull);
+      expect(imgFuture!.width, 5);
+      imgFuture.dispose();
+
+      // Step 2: remove _dayearlyclear -> falls back to bakurani_clear_morning.png (width 3).
+      fSky.deleteSync();
+      MapPreviewLoader.clearCache();
+      final img2 = await MapPreviewLoader.load('wardogs', 'Bakurani (Clear, morning)');
+      expect(img2, isNotNull);
+      expect(img2!.width, 3);
+      img2.dispose();
+
+      // Step 3: remove _clear_morning -> falls back to bakurani_clear.png (width 2).
+      fWeatherTime.deleteSync();
+      MapPreviewLoader.clearCache();
+      final img3 = await MapPreviewLoader.load('wardogs', 'Bakurani (Clear, morning)');
+      expect(img3, isNotNull);
+      expect(img3!.width, 2);
+      img3.dispose();
+
+      // Step 4: remove _clear -> falls back to bakurani.png (width 1).
+      fWeather.deleteSync();
+      MapPreviewLoader.clearCache();
+      final img4 = await MapPreviewLoader.load('wardogs', 'Bakurani (Clear, morning)');
+      expect(img4, isNotNull);
+      expect(img4!.width, 1);
+      img4.dispose();
+    });
+  });
+
+  testWidgets('DetailsBand upgrades WARDOGS map preview smoothly from base map to sky thumbnail when live detail arrives', (t) async {
+    final sep = Platform.pathSeparator;
+    final wdDir = Directory('${tmp.path}${sep}mapshots${sep}wardogs')..createSync(recursive: true);
+    File('${wdDir.path}${sep}bakurani.png').writeAsBytesSync(_validPngOfSize(2, 1));
+    File('${wdDir.path}${sep}bakurani_dayearlyclear.png').writeAsBytesSync(_validPngOfSize(6, 1));
+    MapPreviewLoader.setUserDataDir(tmp.path);
+
+    const wdInvite = 'https://wardogserverlist.com/join?key=id%7Cpreview-upgrade-1';
+    final detailGate = Completer<WardogsDetail?>();
+    final net = FakeNet(
+      internet: <String, List<ServerRecord>>{
+        'WARDOGS': const <ServerRecord>[
+          ServerRecord(
+            name: 'Bakurani Live Upgrade',
+            game: 'WARDOGS',
+            gameKey: 'wardogs',
+            players: 42,
+            max: 100,
+            map: 'Bakurani',
+            mode: 'KOTH',
+            region: 'EU Central',
+            version: 'Community',
+            pingMs: 0,
+            host: '',
+            port: 0,
+            invite: wdInvite,
+            joinCode: 'preview-upgrade-1',
+          ),
+        ],
+      },
+      onWardogsDetail: (_, _) => detailGate.future,
+    );
+
+    final m = model(net: net);
+    m.chooseGame('WARDOGS');
+    await t.runAsync(() => Future<void>.delayed(Duration.zero));
+    m.select(m.view.single);
+    final uiSettings = UiSettings(m.settings)..setInfo(true)..setFilters(false);
+
+    await pumpApp(t, m, ui: uiSettings, size: const Size(1280, 760));
+    await t.pump();
+    // Wait for background worker isolate + image codec to decode bakurani.png.
+    for (var i = 0; i < 20 && find.byKey(const ValueKey<String>('details:map-preview-image')).evaluate().isEmpty; i++) {
+      await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 50)));
+      await t.pump();
+    }
+
+    final imgFinder = find.byKey(const ValueKey<String>('details:map-preview-image'));
+    expect(imgFinder, findsOneWidget);
+    expect(t.widget<RawImage>(imgFinder).image?.width, 2, reason: 'initial preview shows base bakurani.png');
+
+    // Now live detail arrives with weather + raw wardogs_sky -> thumbnail upgrades to bakurani_dayearlyclear.png (width 6).
+    detailGate.complete(
+      const WardogsDetail(
+        record: ServerRecord(
+          name: 'Bakurani Live Upgrade',
+          game: 'WARDOGS',
+          gameKey: 'wardogs',
+          players: 45,
+          max: 100,
+          map: 'Bakurani (Clear, morning)',
+          mode: 'KOTH',
+          region: 'EU Central',
+          version: 'Community',
+          pingMs: 0,
+          host: '',
+          port: 0,
+          invite: wdInvite,
+          joinCode: 'preview-upgrade-1',
+          raw: <String, String>{'Weather': 'Clear, morning', 'wardogs_sky': 'DayEarlyClear'},
+        ),
+        rules: <String, String>{'Weather': 'Clear, morning'},
+      ),
+    );
+    await t.pump();
+    for (var i = 0; i < 20 && t.widget<RawImage>(imgFinder).image?.width != 6; i++) {
+      await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 50)));
+      await t.pump();
+    }
+
+    expect(imgFinder, findsOneWidget);
+    expect(t.widget<RawImage>(imgFinder).image?.width, 6, reason: 'live detail upgrades preview to sky-specific thumbnail');
+    expect(find.descendant(of: find.byType(DetailsBand), matching: find.text('wardogs_sky')), findsNothing);
+
+    await t.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('mapshots mtime refresh picks up newly dropped PNGs, avoids slash-key collision, and falls back on corrupt sky PNG', (t) async {
+    final sep = Platform.pathSeparator;
+    final armaDir = Directory('${tmp.path}${sep}mapshots${sep}arma3')..createSync(recursive: true);
+    final wdDir = Directory('${tmp.path}${sep}mapshots${sep}wardogs')..createSync(recursive: true);
+    File('${armaDir.path}${sep}altis.png').writeAsBytesSync(_validPngOfSize(7, 1));
+    File('${wdDir.path}${sep}bakurani.png').writeAsBytesSync(_validPngOfSize(2, 1));
+
+    // Corrupt sky PNG: valid PNG signature + IHDR dimensions (4x1) so encodedImageDimensions passes,
+    // but illegal bit-depth/color-type (99) so Flutter codec decode fails and must fall back to bakurani.png.
+    final corruptSky = Uint8List.fromList(<int>[
+      0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+      0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+      0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0x01,
+      0x03, 0x63, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    ]);
+    File('${wdDir.path}${sep}bakurani_daylaterain.png').writeAsBytesSync(corruptSky);
+
+    MapPreviewLoader.setUserDataDir(tmp.path);
+
+    await t.runAsync(() async {
+      // L17: Invalid slash-containing map name does NOT poison the miss cache for valid 'altis'.
+      expect(await MapPreviewLoader.load('arma3', 'foo/altis'), isNull);
+      final altis = await MapPreviewLoader.load('arma3', 'altis');
+      expect(altis, isNotNull, reason: 'miss on foo/altis must not poison altis cache key');
+      expect(altis!.width, 7);
+      altis.dispose();
+
+      // L18: Corrupt sky PNG falls back cleanly to base map bakurani.png (width 2).
+      final fallback = await MapPreviewLoader.load('wardogs', 'Bakurani (Rain, afternoon)', sky: 'DayLateRain');
+      expect(fallback, isNotNull, reason: 'corrupt sky PNG must fall back to base map');
+      expect(fallback!.width, 2);
+      fallback.dispose();
+
+      // M11: Miss and base-map fallback refresh automatically when a new PNG is dropped into mapshots/ (no clearCache!).
+      expect(await MapPreviewLoader.load('arma3', 'stratis'), isNull);
+      final initialBase = await MapPreviewLoader.load('wardogs', 'Bakurani (Clear, morning)', sky: 'DayEarlyClear');
+      expect(initialBase?.width, 2);
+      initialBase?.dispose();
+
+      // Wait briefly so filesystem directory mtime advances cleanly on all platforms, then drop new PNGs.
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      File('${armaDir.path}${sep}stratis.png').writeAsBytesSync(_validPngOfSize(9, 1));
+      File('${wdDir.path}${sep}bakurani_dayearlyclear.png').writeAsBytesSync(_validPngOfSize(6, 1));
+
+      final stratis = await MapPreviewLoader.load('arma3', 'stratis');
+      expect(stratis, isNotNull, reason: 'newly dropped PNG picked up without restart or clearCache');
+      expect(stratis!.width, 9);
+      stratis.dispose();
+
+      final upgraded = await MapPreviewLoader.load('wardogs', 'Bakurani (Clear, morning)', sky: 'DayEarlyClear');
+      expect(upgraded, isNotNull);
+      expect(upgraded!.width, 6, reason: 'newly dropped sky PNG supersedes cached base-map fallback');
+      upgraded.dispose();
+
+      // M10: Non-canonical userDataDir (with sub/..) resolves cleanly, while a symlinked mapshots root outside userDataDir is rejected.
+      final sub = Directory('${tmp.path}${sep}sub')..createSync();
+      MapPreviewLoader.setUserDataDir('${sub.path}$sep..');
+      final canonOk = await MapPreviewLoader.load('arma3', 'altis');
+      expect(canonOk, isNotNull);
+      expect(canonOk!.width, 7);
+      canonOk.dispose();
+
+      final outsideDir = Directory('${tmp.path}${sep}outside_target')..createSync();
+      final outsideGame = Directory('${outsideDir.path}${sep}arma3')..createSync();
+      File('${outsideGame.path}${sep}escape.png').writeAsBytesSync(_validPngOfSize(8, 1));
+      final jailDir = Directory('${tmp.path}${sep}jail_user')..createSync();
+      var linkCreated = false;
+      try {
+        Link('${jailDir.path}${sep}mapshots').createSync(outsideDir.path);
+        linkCreated = true;
+      } on FileSystemException {
+        linkCreated = false;
+      }
+      if (linkCreated) {
+        MapPreviewLoader.setUserDataDir(jailDir.path);
+        expect(MapPreviewLoader.supportsGame('arma3'), isFalse);
+        expect(await MapPreviewLoader.load('arma3', 'escape'), isNull);
       }
     });
   });

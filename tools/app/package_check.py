@@ -117,16 +117,19 @@ def main():
         if FORBIDDEN.search(f):
             fails.append('must not ship: ' + f)
     if '--pack' in args:
-        # the packed folder (14 U49): README.txt, LICENSE.txt, LICENSES/, no pdb, no portable profile
+        # the packed folder (14 U49): README.txt, LICENSE.txt, TRADEMARKS.md, LICENSES/, no pdb, no portable profile
         for doc in (
             'README.txt',
             'LICENSE.txt',
+            'TRADEMARKS.md',
             'LICENSES/THIRD-PARTY-NOTICES.md',
+            'LICENSES/GPL-2.0.txt',
             'LICENSES/GPL-3.0.txt',
             'LICENSES/LGPL-2.1.txt',
             'LICENSES/LGPL-3.0.txt',
             'LICENSES/Bitstream-Vera.txt',
             'LICENSES/Apache-2.0.txt',
+            'LICENSES/MIT.txt',
         ):
             if doc.lower() not in have:
                 fails.append('missing: ' + doc)

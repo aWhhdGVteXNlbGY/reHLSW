@@ -141,7 +141,11 @@ class PerfNet implements ServerNet {
     String serverKey, {
     bool forceRefresh = false,
     void Function(int status)? onStatus,
+    void Function(int seconds)? onRetryAfter,
   }) async => null;
+
+  @override
+  void evictWardogsDetail(String serverKey) {}
   @override
   bool hasSource(GameDef d) => true;
   @override
@@ -150,12 +154,17 @@ class PerfNet implements ServerNet {
     void Function(String)? status,
     void Function(ServerRecord row)? found,
     bool Function()? cancelled,
+    bool includePingSweep = true,
+    bool forcePingSweep = false,
   }) async => const [];
   @override
   (String, String) get lanKnown => ('', '');
 
   @override
   bool get lanNetworkDown => false;
+
+  @override
+  int get lanNetworkEpoch => 0;
 }
 
 /// Check runs only (`--show=list-streaming`, `--show=band-long-name`): the design's rows of a scan in progress, answers that

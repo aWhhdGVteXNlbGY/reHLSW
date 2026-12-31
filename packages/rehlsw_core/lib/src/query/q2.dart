@@ -81,9 +81,8 @@ class Quake2Family extends QueryFamily {
     if (b == null) return;
     final ls = latin1Of(b, 4).split('\n');
     if (ls.length < 2) return;
-    final parts = ls[1].split(r'\');
-    for (var i = 1; i + 1 < parts.length; i += 2) {
-      res.rules.add((parts[i], _q2Text(parts[i + 1])));
+    for (final (k, v) in keyValPairs(ls[1])) {
+      res.rules.add((k, _q2Text(v)));
     }
     for (final ln in ls.skip(2).take(1024)) {
       final m = _playerLine.firstMatch(ln);

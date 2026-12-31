@@ -632,6 +632,8 @@ void main() {
       final ctl = ServerListController(m, ui);
       addTearDown(ctl.dispose);
 
+      await t.binding.setSurfaceSize(const Size(1800, 600));
+      addTearDown(() => t.binding.setSurfaceSize(null));
       await t.pumpWidget(
         RehlswHost(
           child: SizedBox(

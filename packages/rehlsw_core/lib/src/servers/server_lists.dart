@@ -161,16 +161,75 @@ String withPort(String text, String host, int port) =>
 // Named lists (L19).
 
 class ListEntry {
-  ListEntry({this.key = '', this.game = '', required this.host, required this.port, this.qport = 0, this.title = ''});
+  ListEntry({
+    this.key = '',
+    this.game = '',
+    required this.host,
+    required this.port,
+    this.qport = 0,
+    this.title = '',
+    this.invite = '',
+    this.joinCode = '',
+  });
   String key, game, host;
   int port, qport;
-  String title;
-  ListEntry copy() => ListEntry(key: key, game: game, host: host, port: port, qport: qport, title: title);
-  Map<String, Object?> toJson() => {'Key': key, 'Game': game, 'Host': host, 'Port': port, 'QPort': qport, 'Title': title};
+  String title, invite, joinCode;
+
+  ListEntry copy() => ListEntry(
+        key: key,
+        game: game,
+        host: host,
+        port: port,
+        qport: qport,
+        title: title,
+        invite: invite,
+        joinCode: joinCode,
+      );
+
+  Map<String, Object?> toJson() => {
+        'Key': key,
+        'Game': game,
+        'Host': host,
+        'Port': port,
+        'QPort': qport,
+        'Title': title,
+        if (invite.isNotEmpty) 'Invite': invite,
+        if (joinCode.isNotEmpty) 'JoinCode': joinCode,
+      };
 }
 
-/// The server id: MD5 of "lst:" + lower case host + ":" + port, as a GUID.
-String serverId(String host, int port) => guidText(md5(utf8.encode('lst:${host.toLowerCase()}:$port')));
+final RegExp _joinCodeSafeRx = RegExp(r'^[A-Za-z0-9._\-]{1,128}$');
+
+String _validatedJoinCode(String invite, String joinCode) {
+  final inv = invite.trim();
+  if (!validWardogsJoinUrl(inv)) return '';
+  final comm = wardogsCommunityCodeFromInvite(inv);
+  if (comm.isNotEmpty) return comm;
+  final jc = TextSafe.clean(joinCode, 128).trim();
+  if (jc.isEmpty || jc == '.' || jc == '..' || jc.contains('..') || !_joinCodeSafeRx.hasMatch(jc)) {
+    return '';
+  }
+  return jc;
+}
+
+/// The server id: MD5 of "lst:inv:" + canonical invite (when invite-only) or "lst:" + lower case host + ":" + port, as a GUID.
+String serverId(String host, int port, {String invite = ''}) {
+  final inv = canonicalInviteKey(invite);
+  if (inv.isNotEmpty) {
+    final keyText = validWardogsJoinUrl(inv) ? inv.toLowerCase() : inv;
+    return guidText(md5(utf8.encode('lst:inv:$keyText')));
+  }
+  return guidText(md5(utf8.encode('lst:${host.toLowerCase()}:$port')));
+}
+
+/// Deduplication id of [e].
+String listEntryId(ListEntry e) => serverId(e.host, e.port, invite: e.invite);
+
+/// Row key of [e]: canonical invite when present, else `host.toLowerCase():port`.
+String listEntryKey(ListEntry e) {
+  final inv = canonicalInviteKey(e.invite);
+  return inv.isNotEmpty ? inv : '${e.host.toLowerCase()}:${e.port}';
+}
 
 const int maxLists = 50, maxListEntries = 5000, maxListName = 40, maxListFile = 2000000;
 
@@ -211,7 +270,7 @@ class NamedLists {
 
   static List<ListEntry> _once(Iterable<ListEntry> items) {
     final have = <String>{};
-    return [for (final e in items) if (have.add(serverId(e.host, e.port))) e];
+    return [for (final e in items) if (have.add(listEntryId(e))) e];
   }
 
   String? _real(String name) {
@@ -293,11 +352,11 @@ class NamedLists {
     final r = _real(list) ?? cleanName(list);
     final known = _lists[r];
     final l = known ?? <ListEntry>[];
-    final have = {for (final e in l) serverId(e.host, e.port)};
+    final have = {for (final e in l) listEntryId(e)};
     final fresh = <ListEntry>[];
     for (final e in items) {
       if (l.length + fresh.length >= maxListEntries) break;
-      if (have.add(serverId(e.host, e.port))) fresh.add(e);
+      if (have.add(listEntryId(e))) fresh.add(e);
     }
     final more = fresh.fold<int>(known == null ? _listBytes(r, const []) : 0, (n, e) => n + _entryBytes(e));
     if (!_room(more)) return 0;
@@ -340,12 +399,12 @@ class NamedLists {
     final set = ids.toSet();
     final l = entries(list);
     final before = l.length;
-    l.removeWhere((e) => set.contains(serverId(e.host, e.port)));
+    l.removeWhere((e) => set.contains(listEntryId(e)));
     if (l.length != before) _done();
     return before - l.length;
   }
 
-  Set<String> _ids(String list) => {for (final e in entries(list)) serverId(e.host, e.port)};
+  Set<String> _ids(String list) => {for (final e in entries(list)) listEntryId(e)};
 
   /// The active list is safe: empty, or another list holds the same servers.
   bool currentIsSaved() {
@@ -411,11 +470,11 @@ class NamedLists {
       s._lists.clear();
       (j['Lists'] as Map).forEach((k, v) {
         if (k is! String || s._lists.length >= maxLists || cleanName(k).isEmpty) return;
-        s._lists[cleanName(k)] = [
+        s._lists[cleanName(k)] = _once([
           if (v is List)
             for (final e in v.take(maxListEntries))
               if (_entryOf(e, stored: true) case final x?) x
-        ];
+        ]);
       });
       if (s._lists.isEmpty) s._lists['Favorites'] = [];
       final c = j['Current'] is String ? s._real(j['Current'] as String) : null;
@@ -441,12 +500,36 @@ ListEntry? _entryOf(Object? e, {bool stored = false}) {
   int num(String k) => e[k] is int ? e[k] as int : 0;
   final host = str('Host').trim(), game = str('Game'), title = str('Title');
   final port = num('Port');
-  if (parseAddress('$host:$port') == null) return null;
+  final invite = str('Invite').trim();
+  final joinCode = str('JoinCode').trim();
+  final bool inviteOnly;
+  if (invite.isNotEmpty) {
+    if (!validListInvite(invite)) return null;
+    if (host.isEmpty && port == 0) {
+      inviteOnly = true;
+    } else if (parseAddress('$host:$port') != null) {
+      inviteOnly = false;
+    } else {
+      return null;
+    }
+  } else {
+    if (parseAddress('$host:$port') == null) return null;
+    inviteOnly = false;
+  }
   // an import leaves an entry with an over long text out (L20); the user's own favorites.json keeps it, cleaned and cut as an
   // import cleans (a long game text of a server would drop the user's entry at the next start; a
   // title would keep its direction marks)
-  if (!stored && (game.length > 80 || title.length > 200)) return null;
-  return _bounded(ListEntry(key: str('Key'), game: game, host: host, port: port, qport: num('QPort'), title: title));
+  if (!stored && (game.length > 80 || title.length > 200 || joinCode.length > 128)) return null;
+  return _bounded(ListEntry(
+    key: str('Key'),
+    game: game,
+    host: inviteOnly ? '' : host,
+    port: inviteOnly ? 0 : port,
+    qport: inviteOnly ? 0 : num('QPort'),
+    title: title,
+    invite: invite,
+    joinCode: joinCode,
+  ));
 }
 
 // Import and export (L20, L21).
@@ -504,11 +587,20 @@ String _q(String s) {
     case '.csv':
       // L20: line breaks in a title become blanks, the entry stays one line
       return (
-        l.map((e) => '${e.host}:${e.port};${_csvCell(e.game)};${_csvCell(e.title)}\n').join(),
+        l.map((e) {
+          final addr = e.invite.isNotEmpty && e.host.isEmpty ? e.invite : '${e.host}:${e.port}';
+          return '${_csvCell(addr)};${_csvCell(e.game)};${_csvCell(e.title)}\n';
+        }).join(),
         0
       );
     default:
-      return (l.map((e) => '${e.host}:${e.port}\n').join(), 0);
+      return (
+        l.map((e) {
+          final addr = e.invite.isNotEmpty && e.host.isEmpty ? e.invite : '${e.host}:${e.port}';
+          return '$addr\n';
+        }).join(),
+        0
+      );
   }
 }
 
@@ -521,7 +613,7 @@ String _sq(String t) => t.replaceAll('"', "'").replaceAll('\r', ' ').replaceAll(
   var skipped = 0;
   for (final e in l) {
     final key = e.key.isNotEmpty ? e.key : jt.rawKey(c.byName(e.game));
-    if (key.isEmpty || key.contains(' ')) {
+    if (key.isEmpty || key.contains(' ') || e.host.isEmpty || e.port <= 0) {
       skipped++;
       continue;
     }
@@ -634,6 +726,25 @@ ImportResult importList(String name, Uint8List? bytes, Catalog c) {
       final t = line.trim();
       if (t.isEmpty || t.startsWith('#')) continue;
       final f = t.split(';');
+      final first = _uncell(f[0].trim());
+      if (validListInvite(first)) {
+        final game = f.length > 1 ? _uncell(f[1].trim()) : '';
+        final title = f.length > 2 ? _uncell(f[2].trim()) : '';
+        final effGame = game.isNotEmpty
+            ? game
+            : (validWardogsJoinUrl(first)
+                ? 'WARDOGS'
+                : (validSs14JoinUrl(first) ? 'Space Station 14' : (validInviteCode(first) ? 'OpenTTD' : '')));
+        list.add(ListEntry(
+          host: '',
+          port: 0,
+          game: effGame,
+          title: title,
+          invite: first,
+          joinCode: _validatedJoinCode(first, ''),
+        ));
+        continue;
+      }
       final a = parseAddress(f[0]);
       if (a == null) {
         skip++;
@@ -645,11 +756,30 @@ ImportResult importList(String name, Uint8List? bytes, Catalog c) {
   return ImportResult([for (final e in list.take(maxListEntries)) _bounded(e)], skip, null);
 }
 
-ListEntry _bounded(ListEntry e) => e
-  ..key = e.key.length <= 40 ? TextSafe.clean(e.key, 40) : ''
-  ..game = TextSafe.clean(e.game, 80)
-  ..title = TextSafe.clean(e.title, 200)
-  ..qport = e.qport < 0 || e.qport > 65535 ? 0 : e.qport;
+/// Reads the `history` block of a Steam `serverbrowser_hist.vdf` file (read-only).
+ImportResult importSteamHistory(Uint8List? bytes, Catalog c) {
+  if (bytes == null) return const ImportResult([], 0, 'File not found.');
+  if (bytes.length > maxListFile) return const ImportResult([], 0, 'File is too large.');
+  var raw = bytes;
+  if (raw.length >= 3 && raw[0] == 0xEF && raw[1] == 0xBB && raw[2] == 0xBF) raw = Uint8List.sublistView(raw, 3);
+  final text = utf8.decode(raw, allowMalformed: true);
+  final l = readSteamHistory(text, c);
+  return l == null
+      ? const ImportResult([], 0, 'Not a Steam history file.')
+      : ImportResult([for (final e in l) _bounded(e)], 0, null);
+}
+
+ListEntry _bounded(ListEntry e) {
+  final inv = e.invite.trim();
+  final validInv = validListInvite(inv) ? inv : '';
+  return e
+    ..key = e.key.length <= 40 ? TextSafe.clean(e.key, 40) : ''
+    ..game = TextSafe.clean(e.game, 80)
+    ..title = TextSafe.clean(e.title, 200)
+    ..invite = validInv
+    ..joinCode = _validatedJoinCode(validInv, e.joinCode)
+    ..qport = e.qport < 0 || e.qport > 65535 ? 0 : e.qport;
+}
 
 /// Paste into a list (L17): new addresses added with [game], known ones counted; the note of the Favorites paste.
 (int, int, List<String>) pasteInto(NamedLists lists, String list, String text, {int handLimit = 500, String game = ''}) {
@@ -660,7 +790,7 @@ ListEntry _bounded(ListEntry e) => e
   final noPort = noPortList.map((h) => h.toLowerCase()).toSet();
   final valid = [for (final a in all) if (!(a.$2 == 27015 && a.$3 == 0 && noPort.contains(a.$1.toLowerCase()))) a];
   final bad = [...bad0, ...noPortList];
-  final have = {for (final e in lists.entries(list)) serverId(e.host, e.port)};
+  final have = {for (final e in lists.entries(list)) listEntryId(e)};
   final fresh = [for (final (h, p, q) in valid) if (!have.contains(serverId(h, p))) ListEntry(game: game, host: h, port: p, qport: q)];
   final room = handLimit - lists.entries(list).length;
   final added = lists.add(list, fresh.take(room < 0 ? 0 : room));
@@ -680,14 +810,39 @@ String pasteNote(int added, int existing, {bool typed = false}) {
 // History (L22).
 
 class HistoryItem {
-  HistoryItem(this.game, this.host, this.port, this.qport, this.title, this.last, this.count);
+  HistoryItem(
+    this.game,
+    this.host,
+    this.port,
+    this.qport,
+    this.title,
+    this.last,
+    this.count, {
+    this.invite = '',
+    this.joinCode = '',
+  });
   String game, host;
   int port, qport;
-  String title;
+  String title, invite, joinCode;
   DateTime last;
   int count;
-  Map<String, Object?> toJson() =>
-      {'Game': game, 'Host': host, 'Port': port, 'QPort': qport, 'Title': title, 'Last': last.toUtc().toIso8601String(), 'Count': count};
+  Map<String, Object?> toJson() => {
+        'Game': game,
+        'Host': host,
+        'Port': port,
+        'QPort': qport,
+        'Title': title,
+        'Last': last.toUtc().toIso8601String(),
+        'Count': count,
+        if (invite.isNotEmpty) 'Invite': invite,
+        if (joinCode.isNotEmpty) 'JoinCode': joinCode,
+      };
+}
+
+/// Row key of a [HistoryItem]: canonical invite when present, else `host.toLowerCase():port`.
+String historyItemKey(HistoryItem h) {
+  final inv = canonicalInviteKey(h.invite);
+  return inv.isNotEmpty ? inv : '${h.host.toLowerCase()}:${h.port}';
 }
 
 final RegExp _histHost = RegExp(r'^[A-Za-z0-9][A-Za-z0-9.\-]{0,98}$');
@@ -705,27 +860,128 @@ class History {
         'entries': [for (final h in all) h.toJson()],
       };
 
-  static bool ok(String host, int port, int qport) => _histHost.hasMatch(host) && port > 0 && port < 65536 && qport >= 0 && qport < 65536;
+  static bool ok(String host, int port, int qport, {String invite = ''}) {
+    final inv = invite.trim();
+    if (inv.isNotEmpty) {
+      if (!validListInvite(inv)) return false;
+      if (host.isEmpty && port == 0 && qport == 0) return true;
+    }
+    return _histHost.hasMatch(host) && port > 0 && port < 65536 && qport >= 0 && qport < 65536;
+  }
 
-  void record(String? game, String? host, int port, int qport, String? title) {
-    final h = host ?? '';
-    if (!ok(h, port, qport)) return;
-    var t = title ?? '', q = qport, n = 0;
-    final i = all.indexWhere((x) => x.host.toLowerCase() == h.toLowerCase() && x.port == port);
+  void record(String? game, String? host, int port, int qport, String? title, {String invite = '', String joinCode = ''}) {
+    final inv = invite.trim();
+    final h = inv.isNotEmpty && (host == null || host.isEmpty) ? '' : (host ?? '');
+    final p = inv.isNotEmpty && h.isEmpty ? 0 : port;
+    final qp = inv.isNotEmpty && h.isEmpty ? 0 : qport;
+    if (!ok(h, p, qp, invite: inv)) return;
+    var t = title ?? '', q = qp, n = 0;
+    var jc = _validatedJoinCode(inv, joinCode);
+    final invKey = canonicalInviteKey(inv);
+    final i = inv.isNotEmpty
+        ? all.indexWhere((x) => canonicalInviteKey(x.invite) == invKey)
+        : all.indexWhere((x) => x.invite.isEmpty && x.host.toLowerCase() == h.toLowerCase() && x.port == p);
     if (i >= 0) {
       final old = all.removeAt(i);
       n = old.count;
       if (t.isEmpty) t = old.title;
       if (q == 0) q = old.qport;
+      if (jc.isEmpty) jc = _validatedJoinCode(inv, old.joinCode);
     }
-    all.insert(0, HistoryItem(TextSafe.clean(game ?? '', 60), h, port, q, TextSafe.clean(t, 100), now(), n + 1));
+    all.insert(
+      0,
+      HistoryItem(
+        TextSafe.clean(game ?? '', 60),
+        h,
+        p,
+        q,
+        TextSafe.clean(t, 100),
+        now(),
+        n + 1,
+        invite: inv,
+        joinCode: jc,
+      ),
+    );
     if (all.length > historyMax) all.removeRange(historyMax, all.length);
   }
 
-  /// Takes the entry of [host] (any case) and [port] out (L22a); false when there is none.
-  bool remove(String host, int port) {
-    final h = host.trim().toLowerCase();
-    final i = all.indexWhere((x) => x.host.toLowerCase() == h && x.port == port);
+  static final DateTime _undatedEpoch = DateTime.fromMillisecondsSinceEpoch(0, isUtc: true);
+
+  /// Merges read-only Steam history entries without overwriting newer local history records.
+  /// Undated imports rank strictly older than dated/local entries and never evict real entries.
+  /// Returns the number of newly added entries that survive [historyMax] truncation.
+  int importEntries(Iterable<SteamBrowserEntry> entries) {
+    final existing = <String, HistoryItem>{
+      for (final x in all) '${x.host.toLowerCase()}:${x.port}': x,
+    };
+    final addedItems = <HistoryItem>{};
+    var changed = false;
+    final capNow = now().toUtc();
+    for (final item in entries) {
+      final e = _bounded(item.entry);
+      if (!ok(e.host, e.port, e.qport)) continue;
+      final key = '${e.host.toLowerCase()}:${e.port}';
+      final rawWhen = item.lastPlayed?.toUtc();
+      final clamped = rawWhen == null ? null : (rawWhen.isAfter(capNow) ? capNow : rawWhen);
+      final prev = existing[key];
+      if (prev != null) {
+        if (prev.title.isEmpty && e.title.isNotEmpty) {
+          prev.title = TextSafe.clean(e.title, 100);
+          changed = true;
+        }
+        if (prev.game.isEmpty && e.game.isNotEmpty) {
+          prev.game = TextSafe.clean(e.game, 60);
+          changed = true;
+        }
+        if (clamped != null && clamped.isAfter(prev.last)) {
+          prev.last = clamped;
+          changed = true;
+        }
+        continue;
+      }
+      final fresh = HistoryItem(
+        TextSafe.clean(e.game, 60),
+        e.host,
+        e.port,
+        e.qport,
+        TextSafe.clean(e.title, 100),
+        clamped ?? _undatedEpoch,
+        1,
+      );
+      all.add(fresh);
+      existing[key] = fresh;
+      addedItems.add(fresh);
+      changed = true;
+    }
+    if (changed) {
+      // Stable order: newest timestamp first, existing local entries ahead of imported ties.
+      final indexed = <(int, HistoryItem)>[
+        for (var i = 0; i < all.length; i++) (i, all[i]),
+      ];
+      indexed.sort((a, b) {
+        final cmp = b.$2.last.compareTo(a.$2.last);
+        if (cmp != 0) return cmp;
+        return a.$1.compareTo(b.$1);
+      });
+      all
+        ..clear()
+        ..addAll(indexed.take(historyMax).map((e) => e.$2));
+    }
+    if (addedItems.isEmpty) return 0;
+    return all.where(addedItems.contains).length;
+  }
+
+  /// Takes the entry of [host] (any case) and [port], or [invite], out (L22a); false when there is none.
+  bool remove(String host, int port, {String invite = ''}) {
+    final inv = invite.trim();
+    final int i;
+    if (inv.isNotEmpty) {
+      final invKey = canonicalInviteKey(inv);
+      i = all.indexWhere((x) => canonicalInviteKey(x.invite) == invKey);
+    } else {
+      final h = host.trim().toLowerCase();
+      i = all.indexWhere((x) => x.invite.isEmpty && x.host.toLowerCase() == h && x.port == port);
+    }
     if (i < 0) return false;
     all.removeAt(i);
     return true;
@@ -756,10 +1012,29 @@ class History {
       String s(String k) => e[k] is String ? e[k] as String : '';
       int n(String k) => e[k] is int ? e[k] as int : 0;
       final last = DateTime.tryParse(s('Last'))?.toUtc();
-      if (!ok(s('Host'), n('Port'), n('QPort')) || last == null) continue;
-      h.all.add(HistoryItem(TextSafe.clean(s('Game'), 60), s('Host'), n('Port'), n('QPort'), TextSafe.clean(s('Title'), 100), last, n('Count')));
+      final inv = s('Invite').trim();
+      final jc = _validatedJoinCode(inv, s('JoinCode'));
+      final host = inv.isNotEmpty && s('Host').trim().isEmpty ? '' : s('Host');
+      final port = inv.isNotEmpty && host.isEmpty ? 0 : n('Port');
+      final qport = inv.isNotEmpty && host.isEmpty ? 0 : n('QPort');
+      if (!ok(host, port, qport, invite: inv) || last == null) continue;
+      h.all.add(
+        HistoryItem(
+          TextSafe.clean(s('Game'), 60),
+          host,
+          port,
+          qport,
+          TextSafe.clean(s('Title'), 100),
+          last,
+          n('Count'),
+          invite: inv,
+          joinCode: jc,
+        ),
+      );
     }
     h.all.sort((a, b) => b.last.compareTo(a.last));
+    final seen = <String>{};
+    h.all.retainWhere((x) => seen.add(historyItemKey(x)));
     if (h.all.length > historyMax) h.all.removeRange(historyMax, h.all.length);
     return h;
   }

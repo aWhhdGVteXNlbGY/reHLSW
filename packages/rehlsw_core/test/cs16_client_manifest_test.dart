@@ -71,7 +71,7 @@ void main() {
         expect(m.windowsFallback, isFalse, reason: os);
         expect(m.steamApp, 0, reason: os);
         expect(m.connect, isEmpty, reason: os);
-        expect(m.options, '-game cstrike -nointro -console', reason: os);
+        expect(m.options, '-game cstrike -nointro -console +http_useragent Half-Life', reason: os);
         expect(m.exe, os == 'windows' ? 'xash3d.exe' : 'xash3d', reason: os);
         expect(m.about.length, lessThanOrEqualTo(90), reason: os);
       }
@@ -245,10 +245,43 @@ void main() {
         asked: true,
       );
       expect(out.kind, 'started');
+      expect(out.exe, csXashEntry.exe);
       expect(
         launcher.started.single.args,
         ['-nointro', '-console', '-game', 'cstrike', '+connect', '1.2.3.4:27015', 'gs'],
       );
+    });
+
+    test('JoinFlow on Linux with Wine returns the game exe in JoinOutcome.exe instead of wine', () async {
+      final cat = shippedCatalog();
+      const wineEntry = JoinEntry(
+        id: 'cs-wine',
+        title: 'Counter-Strike 1.6',
+        exe: '/games/cs16/xash3d.exe',
+        launchOptions: '-game cstrike -nointro -console',
+        gameKey: 'counterstrike16',
+      );
+      final launcher = _FakeLauncher();
+      final flow = JoinFlow(
+        catalog: cat,
+        clock: FakeClock(),
+        ui: _NoUi(),
+        launcher: launcher,
+        passwords: SavedPasswords(_MemStore()),
+        settings: {},
+        history: History(),
+        log: JoinLog(),
+        entries: [wineEntry],
+        windows: false,
+      );
+      final out = await flow.connect(
+        const JoinRow(host: '1.2.3.4', port: 27015, game: 'Counter-Strike 1.6', folder: 'cstrike', proto: 48),
+        asked: true,
+      );
+      expect(out.kind, 'started');
+      expect(launcher.started.single.file, 'wine');
+      expect(launcher.started.single.args.first, '/games/cs16/xash3d.exe');
+      expect(out.exe, '/games/cs16/xash3d.exe');
     });
   });
 }

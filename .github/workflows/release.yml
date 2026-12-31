@@ -19,7 +19,7 @@ jobs:
     outputs:
       version: ${{ steps.ver.outputs.version }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           # no token stays in .git/config for the later steps
           persist-credentials: false
@@ -127,7 +127,7 @@ jobs:
         run: pwsh -NoProfile -ExecutionPolicy Bypass -File tools/app/pack.ps1 -Build -Installer
 
       - name: Upload Windows release artifacts
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: release-win-x64
           retention-days: 5
@@ -136,7 +136,7 @@ jobs:
             dist/release/rehlsw-*-win-x64.zip
 
       - name: Upload Windows debug symbols
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: release-win-x64-symbols
           retention-days: 90
@@ -164,7 +164,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
 
@@ -265,10 +265,12 @@ jobs:
           ARCH="${{ matrix.arch }}"
           DEB_ARCH="${{ matrix.deb_arch }}"
           RPM_ARCH="${{ matrix.rpm_arch }}"
+          BUILD_DATE="$(date -u +%Y-%m-%d)"
+          BUILD_COMMIT="$(git rev-parse --short=7 HEAD)"
           SYM="dist/release/rehlsw-$VERSION-linux-$ARCH-symbols"
           rm -rf "$SYM"
           mkdir -p "$SYM"
-          (cd app && flutter build linux --release --no-pub --dart-define-from-file=release.json --split-debug-info="../$SYM")
+          (cd app && flutter build linux --release --no-pub --dart-define-from-file=release.json --dart-define="REHLSW_BUILD_DATE=$BUILD_DATE" --dart-define="REHLSW_BUILD_COMMIT=$BUILD_COMMIT" --dart-define="REHLSW_BUILD_ARCH=$ARCH" --split-debug-info="../$SYM")
           STAGE="dist/release/reHLSW"
           rm -rf "$STAGE"
           mkdir -p "$STAGE"
@@ -290,10 +292,13 @@ jobs:
           sed "s/VERSION/$VERSION/g" tools/app/release-README-linux.txt > "$STAGE/README.txt"
           rm -f "$STAGE/native_assets.json" "$STAGE/lib/native_assets.json"
           cp LICENSE.txt "$STAGE/LICENSE.txt"
+          cp TRADEMARKS.md "$STAGE/TRADEMARKS.md"
           cp -r LICENSES "$STAGE/LICENSES"
           test -f "$STAGE/README.txt" || { echo "missing README.txt in Linux bundle" >&2; exit 1; }
           test -f "$STAGE/LICENSE.txt" || { echo "missing LICENSE.txt in Linux bundle" >&2; exit 1; }
+          test -f "$STAGE/TRADEMARKS.md" || { echo "missing TRADEMARKS.md in Linux bundle" >&2; exit 1; }
           test -f "$STAGE/LICENSES/THIRD-PARTY-NOTICES.md" || { echo "missing LICENSES/THIRD-PARTY-NOTICES.md in Linux bundle" >&2; exit 1; }
+          test -f "$STAGE/LICENSES/MIT.txt" || { echo "missing LICENSES/MIT.txt in Linux bundle" >&2; exit 1; }
           test ! -e "$STAGE/LICENSE" || { echo "unexpected root LICENSE in Linux bundle" >&2; exit 1; }
           test ! -e "$STAGE/THIRD-PARTY-NOTICES.md" || { echo "unexpected root THIRD-PARTY-NOTICES.md in Linux bundle" >&2; exit 1; }
           test ! -e "$STAGE/native_assets.json" || { echo "unexpected native_assets.json in Linux bundle" >&2; exit 1; }
@@ -318,7 +323,7 @@ jobs:
             --out-dir dist/release
 
       - name: Upload Linux release artifacts
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: release-linux-${{ matrix.arch }}
           retention-days: 5
@@ -331,7 +336,7 @@ jobs:
             dist/release/*.sha256
 
       - name: Upload Linux debug symbols
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: release-linux-${{ matrix.arch }}-symbols
           retention-days: 90
@@ -352,12 +357,12 @@ jobs:
     env:
       VERSION: ${{ needs.build.outputs.version }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
 
       - name: Download release artifacts
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           path: dist/release
           merge-multiple: true

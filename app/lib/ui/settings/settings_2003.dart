@@ -340,9 +340,27 @@ class _SettingsInterface2003State extends State<SettingsInterface2003> {
         Positioned(left: 21, top: 330, child: PxLabel('Version ${ctl.versionText}', size: 11, color: s.dim)),
         if (desktop) button('settings:check-updates', checkLabel, 21, 350, checkW, ctl.checkingUpdates ? null : () => unawaited(ctl.runUpdateCheck())),
         button('settings:credits', 'Credits...', desktop ? 21 + checkW + 8 : 21, 350, creditsW, () => unawaited(showCredits(context))),
-        if (desktop) check('settings:update-auto', 'Check for updates automatically', 21, 383, ctl.autoUpdates, ctl.setAutoUpdates),
+        if (desktop)
+          check(
+            'settings:update-auto',
+            'Check for updates automatically',
+            21,
+            383,
+            ctl.packageManaged ? false : ctl.autoUpdates,
+            ctl.packageManaged ? null : ctl.setAutoUpdates,
+            enabled: !ctl.packageManaged,
+          ),
         if (desktop) head('LINKS', 21, 426),
-        if (desktop) check('settings:links-register', 'Register rehlsw:// links', 21, 438, ctl.registerLinks, ctl.setRegisterLinks),
+        if (desktop)
+          check(
+            'settings:links-register',
+            'Register rehlsw:// links',
+            21,
+            438,
+            ctl.linksManagedExternally ? true : ctl.registerLinks,
+            ctl.linksManagedExternally ? null : ctl.setRegisterLinks,
+            enabled: !ctl.linksManagedExternally,
+          ),
         if (desktop)
           Positioned(
             left: 21,

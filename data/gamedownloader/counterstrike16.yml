@@ -20,7 +20,7 @@ clients:
     info: Rolling continuous build from GitHub releases
     exe: xash3d.exe
     exe-linux: xash3d
-    options: -game cstrike -nointro -console
+    options: -game cstrike -nointro -console +http_useragent Half-Life
     about: Open-source Counter-Strike 1.6 client for Xash3D (YaPB bots, Xash and GoldSrc servers)
     items:
       - name: Xash3D FWGS (64-bit)

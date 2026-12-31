@@ -20,13 +20,22 @@ const Object _inFallbackDialogKey = Object();
 
 /// Marks the content of a dialog window: a dialog shown there fills the window (no dim, no own edge) and sizes it.
 class DialogHost extends InheritedWidget {
-  const DialogHost({super.key, required this.sizes, this.resizable = false, required super.child});
+  const DialogHost({
+    super.key,
+    required this.sizes,
+    this.resizable = false,
+    this.centre = true,
+    required super.child,
+  });
 
   /// The sizes of the dialogs open in this window, the newest last.
   final List<Size> sizes;
 
   /// True when the dialog window is user-resizable and its dialog should fill it rather than dictating a fixed size.
   final bool resizable;
+
+  /// True when resizing should re-centre the window on screen (modal dialogs). Non-modal staggered windows use false.
+  final bool centre;
 
   static DialogHost? maybeOf(BuildContext context) => context.getInheritedWidgetOfExactType<DialogHost>();
   static bool of(BuildContext context) => maybeOf(context) != null;
@@ -36,17 +45,17 @@ class DialogHost extends InheritedWidget {
   /// hosted (the caption drags the window, 13 S100).
   static Widget carry(BuildContext host, Widget child) {
     final h = maybeOf(host);
-    return h == null ? child : DialogHost(sizes: h.sizes, resizable: h.resizable, child: child);
+    return h == null ? child : DialogHost(sizes: h.sizes, resizable: h.resizable, centre: h.centre, child: child);
   }
 
-  /// A dialog of [size] (logical px) opened in the host window of [context]: the window takes its size, centred.
+  /// A dialog of [size] (logical px) opened in the host window of [context]: the window takes its size.
   static void opened(BuildContext context, Size size) {
     final h = maybeOf(context);
     if (h == null) {
       return;
     }
     h.sizes.add(size);
-    unawaited(NativeWindow.of(context).setSize(size, centre: true));
+    unawaited(NativeWindow.of(context).setSize(size, centre: h.centre));
   }
 
   /// That dialog closed: the window goes back to the size of the one below.
@@ -57,7 +66,7 @@ class DialogHost extends InheritedWidget {
     }
     h.sizes.remove(size);
     if (h.sizes.isNotEmpty && context.mounted) {
-      unawaited(NativeWindow.of(context).setSize(h.sizes.last, centre: true));
+      unawaited(NativeWindow.of(context).setSize(h.sizes.last, centre: h.centre));
     }
   }
 
@@ -74,7 +83,7 @@ class DialogHost extends InheritedWidget {
       host.sizes.add(now);
     }
     if (window.mounted && host.sizes.last == now) {
-      unawaited(NativeWindow.of(window).setSize(now, centre: true));
+      unawaited(NativeWindow.of(window).setSize(now, centre: host.centre));
     }
   }
 
@@ -88,36 +97,49 @@ class DialogHost extends InheritedWidget {
 ///
 /// [optionsOf]: the library entry of a Game Options window (13 S52i): never modal, one per entry (the open one comes
 /// to the front and [run] does not run again), further ones shifted from the middle, its run ended whenever its view
-/// goes. Else a new `dialog:N` window modal to the window of [context] (13 S52a).
+/// goes.
+/// [windowKey]: optional deduplication key for any dialog window (one open window per key, focusing the existing one
+/// instead of opening a duplicate, staggered from the middle).
+/// [modal]: when false (or when [optionsOf] is set), the window opens non-modally (`modalTo: null`).
+/// [awaitExisting]: when true and a window with the same key is already open, awaits its completion after focusing it.
 Future<void> runInDialogWindow(
   BuildContext context, {
   required String title,
   required Size size,
   required Future<void> Function(BuildContext context) run,
   String? optionsOf,
+  String? windowKey,
+  bool modal = true,
+  bool awaitExisting = false,
   Size? minSize,
 }) async {
   if (!dialogWindows || !NativeWindow.multiWindow || DialogHost.of(context) || Zone.current[_inFallbackDialogKey] == true) {
     return run(context);
   }
   final views = WindowViews.instance;
-  final open = optionsOf == null ? null : views.optionsOf(optionsOf);
+  final dedupKey = windowKey ?? optionsOf;
+  final isModal = modal && optionsOf == null;
+  final open = dedupKey == null ? null : views.optionsOf(dedupKey);
   if (open != null) {
+    final existingDone = awaitExisting ? views.optionsDone(open) : null;
     final v = views.optionsView(open);
     if (v != null) {
       await NativeWindow.view(v).activate();
+    }
+    if (existingDone != null) {
+      await existingDone;
     }
     return;
   }
   WindowTiming.asked();
   final m = RehlswTheme.metricsOf(context);
   final done = Completer<void>();
-  String? options;
+  String? tracked;
   String? kind;
   void end() {
     if (!done.isCompleted) {
       done.complete();
-      final k = kind ?? options;
+      final k = kind ?? tracked;
       if (k != null) {
         views.dialogGone(k);
       }
@@ -125,17 +147,23 @@ Future<void> runInDialogWindow(
   }
 
   var shift = Offset.zero;
-  if (optionsOf != null) {
-    final o = views.optionsOpening(optionsOf, end);
-    options = o.kind;
+  if (dedupKey != null) {
+    final o = views.optionsOpening(
+      dedupKey,
+      end,
+      prefix: optionsOf != null ? 'options' : 'dialog',
+      done: done.future,
+    );
+    tracked = o.kind;
     shift = o.shift;
   }
   kind = views.addDialog(
     run,
-    kind: options,
+    kind: tracked,
     // 13 S52m: a window gone before its dialog answered is Cancel; the opener never waits for it
     end: end,
     minSize: minSize,
+    centre: isModal,
   );
   PerfProbe.note('dialog openWindow');
   final id = await NativeWindow.instance.openWindow(
@@ -144,8 +172,8 @@ Future<void> runInDialogWindow(
     centre: true,
     shift: shift,
     title: title,
-    // a Game Options window is never modal (13 S52i); every other dialog window is (13 S52a)
-    modalTo: options == null ? NativeWindow.of(context) : null,
+    // non-modal dialog windows (Game Options, client installs) pass no modal owner; modal dialogs bind to the opener
+    modalTo: isModal ? NativeWindow.of(context) : null,
   );
   PerfProbe.note('dialog openWindow returned');
   if (id == null) {
@@ -159,8 +187,8 @@ Future<void> runInDialogWindow(
     }
     return;
   }
-  if (options != null) {
-    views.optionsMade(options, id);
+  if (tracked != null) {
+    views.optionsMade(tracked, id);
   }
   return done.future;
 }
@@ -245,6 +273,7 @@ class _DialogHostViewState extends State<DialogHostView> {
     return DialogHost(
       sizes: _sizes,
       resizable: WindowViews.instance.dialogMinSize(widget.kind) != null,
+      centre: WindowViews.instance.dialogCentres(widget.kind),
       child: ColoredBox(key: _inner, color: RehlswTheme.of(context).content),
     );
   }

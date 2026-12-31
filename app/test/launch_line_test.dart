@@ -167,6 +167,39 @@ void main() {
     expect(f.files.length, 1);
   });
 
+  test('Play without server uses steam.exe -applaunch when steamClientExe is present and options are set, while desktop shortcut stays .url', () async {
+    final prevDesktop = DesktopPlatform.current;
+    DesktopPlatform.current = const _WinDesktop();
+    addTearDown(() => DesktopPlatform.current = prevDesktop);
+    final fs = MemLibFs()
+      ..mkdirs(r'C:\Steam\steamapps')
+      ..put(r'C:\Steam\steam.exe', [1]);
+    final reg = MapRegistry({
+      r'HKEY_CURRENT_USER\Software\Valve\Steam|SteamPath': r'C:\Steam',
+      r'HKEY_CURRENT_USER\Software\Valve\Steam|SteamExe': r'C:\Steam\steam.exe',
+    });
+    final e = entry('left4dead2', r'C:\Steam\steamapps\common\Left 4 Dead 2\left4dead2.exe', options: '-console -novid')
+      ..steamAppId = 550
+      ..useSteam = true;
+    final lib = AppLibrary(catalog, Library(fs, r'C:\User')..entries.add(e), fs: fs, registry: reg, windows: true);
+
+    final l = FakeLauncher();
+    expect(await launchEntry(lib, l, e, windows: true), isNull);
+    expect(l.opened, isEmpty);
+    expect(l.started.single.file, r'C:\Steam\steam.exe');
+    expect(l.started.single.args, ['-applaunch', '550', '-console', '-novid']);
+
+    // Desktop shortcut omits steamClientExe and writes a clean .url file.
+    final f = FakeSys()
+      ..desk = '/mock/desktop'
+      ..dirs.add('/mock/desktop');
+    expect(addDesktopShortcut(launchPlanOf(lib, e, windows: true), 'Left 4 Dead 2', f.sys), 'Shortcut added: Left 4 Dead 2.url');
+    expect(
+      String.fromCharCodes(f.files['/mock/desktop/Left 4 Dead 2.url']!),
+      '[InternetShortcut]\r\nURL=steam://run/550//-console%20-novid/\r\n',
+    );
+  });
+
   test('07 J10i: Launch passes launch options in quotes as one argument each', () async {
     final (err, l) = await launch(entry('quake3', '/mock/games/quake3/quake3.exe', options: r'+set name "Old Fox" -cfg "/mock/my games/q3.cfg"'), windows: true);
     expect(err, isNull);
@@ -358,7 +391,7 @@ void main() {
     expect(l.started, isEmpty, reason: 'nothing starts before the answer');
     await t.pumpWidget(const SizedBox());
     await settle(t);
-  }, skip: !Platform.isWindows);
+  }, skip: !Platform.isWindows, tags: const <String>['win-only']);
 
   testWidgets('05 L36a, 07 J10g: Game options... of the row menu and Open game folder of the game menu act on the chosen version', (t) async {
     final opened = <String>[];

@@ -370,7 +370,7 @@ void main() {
       dataDir: '/user',
       fs: fs,
       onAdminAlert: alerts.add,
-      onRulesRefresh: () => rulesRefreshed++,
+      onRulesRefresh: (_) => rulesRefreshed++,
       noLogTimeout: const Duration(milliseconds: 25),
       firewallChecker: ({required int port, String protocol = 'udp'}) async => FirewallDiagnosis(
         status: FirewallStatus.blocked,
@@ -563,5 +563,111 @@ void main() {
     await clock.run(c3.loadPlayers);
     expect(rawLinks, hasLength(2));
     expect(rawLinks[1].traffic, isNull, reason: 'reconnect upgraded CoreRconLink with preserved _connGameKey');
+  });
+
+  test('relogOnMapChange throttles rapid map-change relogs within cooldown window', () async {
+    final link = _FakeLink();
+    final c = RconController(
+      catalog: catalog,
+      store: _MemStore(),
+      open: (_, _, _, _, {user = ''}) => link,
+      relogCooldown: const Duration(seconds: 5),
+    );
+    addTearDown(c.dispose);
+    c
+      ..follow(hlRow())
+      ..password = 'pw'
+      ..setRelogOnMapChange(true);
+    await c.connect();
+    await c.startLog();
+    expect(link.relogCount, 0);
+
+    link.emitLog('L 12/29/2026 - 20:00:01: Started map "de_inferno"');
+    link.emitLog('L 12/29/2026 - 20:00:02: Started map "de_nuke"');
+    link.emitLog('L 12/29/2026 - 20:00:03: Started map "de_train"');
+    await pumpEventQueue();
+    expect(link.relogCount, 1, reason: 'subsequent rapid map changes within 5s must be throttled');
+    await c.stopLog();
+  });
+
+  test('setRemember(false) and forgetSavedPassword propagate across live controllers on same host:port', () async {
+    final store = _MemStore();
+    final row = hlRow(host: '198.51.100.44');
+    final main = RconController(
+      catalog: catalog,
+      store: store,
+      open: (_, _, _, _, {user = ''}) => _FakeLink(),
+    );
+    addTearDown(main.dispose);
+    main
+      ..follow(row)
+      ..password = 'topsecret'
+      ..setRemember(true);
+    await main.connect();
+
+    final pop = main.spawnPopout(row);
+    addTearDown(pop.dispose);
+    expect(pop.remember, isTrue);
+    expect(pop.password, 'topsecret');
+
+    // Unticking Remember in popout clears saved password and main's remember flag.
+    pop.setRemember(false);
+    expect(main.remember, isFalse);
+    expect(main.hasSavedPassword, isFalse);
+
+    // Re-save and forget from main -> popout clears both remember and password.
+    main
+      ..setRemember(true)
+      ..password = 'topsecret';
+    pop.setRemember(true);
+    main.forgetSavedPassword();
+    expect(main.remember, isFalse);
+    expect(main.password, '');
+    expect(pop.remember, isFalse);
+    expect(pop.password, '');
+    expect(pop.passwordSyncSeq, greaterThan(0));
+  });
+
+  test('spawnPopout shares RconHistoryStore, copies and broadcasts server rules, prefers connected controller, and passes row to onRulesRefresh', () async {
+    final fs = MemLibFs();
+    final refreshedRows = <ListRow>[];
+    final row = hlRow(host: '198.51.100.55');
+    final main = RconController(
+      catalog: catalog,
+      store: _MemStore(),
+      open: (_, _, _, _, {user = ''}) => _FakeLink(),
+      dataDir: '/user',
+      fs: fs,
+      onRulesRefresh: refreshedRows.add,
+    );
+    addTearDown(main.dispose);
+    main
+      ..follow(row)
+      ..password = 'pw'
+      ..updateServerRules(row.key, const <String, String>{'amxmodx_version': '1.9.0'});
+    await main.connect();
+
+    final pop = main.spawnPopout(row);
+    addTearDown(pop.dispose);
+
+    // Rules copied on spawn, and controllerFor prefers connected main over disconnected popout.
+    expect(pop.detectedMapChangeCommand, 'amx_map');
+    expect(RconController.controllerFor(row.key), same(main));
+
+    // Broadcasting updated rules reaches popout too.
+    main.updateServerRules(row.key, const <String, String>{'sourcemod_version': '1.11'});
+    expect(pop.detectedMapChangeCommand, 'sm_map');
+
+    // Shared RconHistoryStore preserves commands from both parent and popout without overwriting.
+    await pop.connect();
+    await main.send('status');
+    await pop.send('maps *');
+    expect(main.persistentHistory, containsAll(<String>['status', 'maps *']));
+    expect(pop.persistentHistory, containsAll(<String>['status', 'maps *']));
+
+    // setCvar on popout passes popout's target row to onRulesRefresh even if main switches elsewhere.
+    main.follow(hlRow(host: '198.51.100.99'));
+    expect(await pop.setCvar('mp_timelimit', '20'), isTrue);
+    expect(refreshedRows, <ListRow>[row]);
   });
 }

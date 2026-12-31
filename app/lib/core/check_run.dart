@@ -162,5 +162,8 @@ class CheckDesktop extends DesktopPlatform {
   @override
   Set<String> runningNames() => real.runningNames();
   @override
+  bool? isSteamAppRunning(int appId, {String exePath = '', String modFolder = ''}) =>
+      real.isSteamAppRunning(appId, exePath: exePath, modFolder: modFolder);
+  @override
   Future<List<String>> fontFamilies() => real.fontFamilies();
 }

@@ -19,7 +19,7 @@ import 'lan_hosts.dart';
 import 'lan_scan.dart';
 
 const int broadcastEveryMs = 10000, broadcastPortGapMs = 5;
-const int pingWidest = 22, pingParallel = 512, pingTimeoutMs = 350, pingKeptMs = 30000;
+const int pingWidest = 22, pingParallel = 512, pingParallelSubprocess = 32, pingTimeoutMs = 350, pingKeptMs = 30000;
 // GoldSrc/Source client ports (clientport defaults to 27005) must never be scanned:
 // sending A2S_INFO / legacy WON `details` broadcasts to 27000..27009 hits running HL/WON clients
 // and spams their console (`Unknown command: T`, bogus master server responses).
@@ -43,6 +43,12 @@ abstract class LanSearchNet {
   Future<BulkUdp?> broadcastUdp();
 }
 
+/// Optional capability for [LanSearchNet] implementations to expose a platform-appropriate ping batch size
+/// (e.g. smaller chunks when ping runs as a subprocess so cancelled sweeps abort promptly).
+abstract interface class LanPingBatchSized {
+  int get pingBatchSize;
+}
+
 /// The broadcast addresses: 255.255.255.255 and the one of each own network.
 List<String> broadcastAddresses(List<(String, String)> nets) {
   final out = <String>['255.255.255.255'];
@@ -57,36 +63,68 @@ List<String> broadcastAddresses(List<(String, String)> nets) {
 }
 
 class LanSearch {
-  LanSearch(this.env, this.lan, {LanKnown? known, this.listenMs = 1500, this.includeVpn = true}) : known = known ?? LanKnown();
+  LanSearch(
+    this.env,
+    this.lan, {
+    LanKnown? known,
+    this.listenMs = 1500,
+    this.includeVpn = true,
+    int? pingBatchSize,
+  }) : known = known ?? LanKnown(),
+       pingBatchSize = (pingBatchSize ?? (lan is LanPingBatchSized ? (lan as LanPingBatchSized).pingBatchSize : pingParallel))
+           .clamp(1, pingParallel);
   final QueryEnv env;
   final LanSearchNet lan;
   final LanKnown known;
   final int listenMs;
   bool includeVpn;
+  final int pingBatchSize;
   final LanRows rows = LanRows();
   List<String>? _bc;
   int _bcAt = -0x10000000000;
   List<String>? _pinged;
   int _pingAt = -0x10000000000;
+  String? _netSig;
+  int _networkEpoch = 0;
 
-  /// The broadcast list, read at most every 10 s (N49).
+  /// Increments whenever [LanSearchNet.networks] changes signature.
+  int get networkEpoch => _networkEpoch;
+
+  List<(String, String)> _syncNetworks() {
+    final nets = lan.networks();
+    final sig = '$includeVpn|${nets.map((n) => '${n.$1}/${n.$2}').join(',')}';
+    if (_netSig != null && _netSig != sig) {
+      _bc = null;
+      _bcAt = -0x10000000000;
+      _pinged = null;
+      _pingAt = -0x10000000000;
+      _networkEpoch++;
+    }
+    _netSig = sig;
+    return nets;
+  }
+
+  /// The broadcast list, read at most every 10 s (N49), invalidated immediately on network change.
   List<String> broadcasts() {
+    final nets = _syncNetworks();
     final now = env.clock.nowMs();
     if (_bc == null || now - _bcAt >= broadcastEveryMs) {
-      _bc = broadcastAddresses(lan.networks());
+      _bc = broadcastAddresses(nets);
       _bcAt = now;
     }
     return _bc!;
   }
 
-  /// Computers of the own private networks that answer a ping (N50): each at most /22, 512 at a time, 350 ms each, kept 30 s.
-  Future<List<String>> pingSweep({bool Function()? cancelled}) async {
+  /// Computers of the own private networks that answer a ping (N50): each at most /22, [pingBatchSize] at a time,
+  /// 350 ms each, kept 30 s unless [force] is true or networks change.
+  Future<List<String>> pingSweep({bool Function()? cancelled, bool force = false}) async {
+    final nets = _syncNetworks();
     final now = env.clock.nowMs();
-    if (_pinged != null && now - _pingAt < pingKeptMs) return _pinged!;
+    if (!force && _pinged != null && now - _pingAt < pingKeptMs) return _pinged!;
     // in order, each once (a set beside the list: a /22 has 1022 hosts, several nets thousands)
     final hosts = <String>[];
     final seen = <String>{};
-    for (final (ip, mask) in lan.networks()) {
+    for (final (ip, mask) in nets) {
       // the host side of a virtual net (VirtualBox, Hyper-V, Docker) is its .1: no sweep there, the broadcast still goes
       if (lanReachableV4(ip, includeVpn: includeVpn) == null || ip.endsWith('.1')) continue;
       for (final a in subnetHosts(ip, mask, pingWidest)) {
@@ -96,18 +134,23 @@ class LanSearch {
     }
     final hits = <String>[];
     var aborted = false;
-    for (var i = 0; i < hosts.length; i += pingParallel) {
+    for (var i = 0; i < hosts.length; i += pingBatchSize) {
       if (cancelled?.call() ?? false) {
         aborted = true;
         break;
       }
-      final part = hosts.sublist(i, i + pingParallel > hosts.length ? hosts.length : i + pingParallel);
+      final end = i + pingBatchSize > hosts.length ? hosts.length : i + pingBatchSize;
+      final part = hosts.sublist(i, end);
       final ok = await Future.wait([for (final h in part) lan.ping(h, pingTimeoutMs).catchError((Object _) => false)]);
+      if (cancelled?.call() ?? false) {
+        aborted = true;
+        break;
+      }
       for (var k = 0; k < part.length; k++) {
         if (ok[k]) hits.add(part[k]);
       }
     }
-    if (!aborted) {
+    if (!aborted && !(cancelled?.call() ?? false)) {
       _pinged = hits;
       _pingAt = env.clock.nowMs();
     }
@@ -116,20 +159,26 @@ class LanSearch {
 
   /// One search over [games] (games with LAN ports). Returns the new
   /// rows; [found] gets each row as soon as it is known. The broadcasts go out
-  /// first; the slow ping sweep after them adds the computers a broadcast does not reach.
-  Future<List<ServerRecord>> search(List<GameDef> games,
-      {void Function(String)? status,
-      bool Function()? cancelled,
-      void Function(ServerRecord row)? found}) async {
+  /// first; when [includePingSweep] is true, the ping sweep after them adds
+  /// computers a broadcast does not reach (bypassing the 30 s cache when [forcePingSweep] is true).
+  /// When [includePingSweep] is false, previously cached pinged hosts are still unicast-probed with zero new pings.
+  Future<List<ServerRecord>> search(
+    List<GameDef> games, {
+    void Function(String)? status,
+    bool Function()? cancelled,
+    void Function(ServerRecord row)? found,
+    bool includePingSweep = true,
+    bool forcePingSweep = false,
+  }) async {
     final lanGames = [for (final g in games) if (g.lanPorts.isNotEmpty) g];
     if (lanGames.isEmpty) return const [];
     rows.clear();
     final fams = Families(env.clock);
+    final nets = _syncNetworks();
     final bcs = broadcasts();
     final udp = await lan.broadcastUdp();
     if (udp == null) return const [];
     // a server on this computer answers from every own address: shown once, with the first own one (the LAN card)
-    final nets = lan.networks();
     final nonLoopbackNets = [for (final n in nets) if (!_isLoopbackHost(n.$1)) n.$1];
     final own = nonLoopbackNets.toSet();
     final ownFirst = nonLoopbackNets.isEmpty ? null : nonLoopbackNets.first;
@@ -337,18 +386,37 @@ class LanSearch {
     }
 
     final rxDone = rx();
+    Future<List<String>>? sweep;
     try {
       // the sweep runs while the broadcasts go out (they take a couple seconds over every LAN port);
       // include this computer's own non-virtual IPv4 addresses directly so local/Docker/NAT servers that do not
       // receive UDP broadcasts are always discovered too.
-      final sweep = pingSweep(cancelled: cancelled);
+      sweep = includePingSweep ? pingSweep(cancelled: cancelled, force: forcePingSweep) : null;
       status?.call('Asking the LAN');
-      final round1Hosts = <String>[
-        for (final n in nets)
-          if (!n.$1.endsWith('.1') && !known.hosts.contains(n.$1)) n.$1,
-        ...known.hosts,
-      ];
-      if (!round1Hosts.contains(_loopbackHost)) round1Hosts.add(_loopbackHost);
+      final round1Hosts = <String>[];
+      final round1Seen = <String>{};
+      void addRound1(String h) {
+        if (h.isNotEmpty && round1Seen.add(h)) round1Hosts.add(h);
+      }
+
+      for (final n in nets) {
+        if (!n.$1.endsWith('.1')) addRound1(n.$1);
+      }
+      for (final h in known.hosts) {
+        addRound1(h);
+      }
+      addRound1(_loopbackHost);
+      var cachedExtra = const <String>[];
+      if (!includePingSweep && _pinged != null) {
+        final extra = [for (final h in _pinged!) if (!round1Seen.contains(h)) h];
+        if (round1Hosts.length + extra.length <= a2sExtraHostsMax) {
+          for (final h in extra) {
+            addRound1(h);
+          }
+        } else {
+          cachedExtra = extra;
+        }
+      }
       await ask(round1Hosts, round1: true);
       final tmGames = byFamily['trackmania'];
       Future<void> probeTrackmania(Iterable<String> hosts, {bool includeKnown = false}) async {
@@ -381,13 +449,19 @@ class LanSearch {
 
       await probeTrackmania(round1Hosts, includeKnown: true);
       if (!(cancelled?.call() ?? false)) {
-        status?.call('Looking for computers');
-        final pinged = await sweep;
-        final more = [for (final h in pinged) if (!known.hosts.contains(h)) h];
-        if (more.isNotEmpty && !(cancelled?.call() ?? false)) {
+        if (sweep != null) {
+          status?.call('Looking for computers');
+          final pinged = await sweep;
+          final more = [for (final h in pinged) if (!round1Seen.contains(h)) h];
+          if (more.isNotEmpty && !(cancelled?.call() ?? false)) {
+            status?.call('Asking the computers');
+            await ask(more, round1: false);
+            await probeTrackmania(more);
+          }
+        } else if (cachedExtra.isNotEmpty) {
           status?.call('Asking the computers');
-          await ask(more, round1: false);
-          await probeTrackmania(more);
+          await ask(cachedExtra, round1: false);
+          await probeTrackmania(cachedExtra);
         }
       }
       if (!isAborted()) {
@@ -402,6 +476,9 @@ class LanSearch {
       open = false;
       await rxDone;
       udp.close();
+      if (sweep != null) {
+        await sweep.catchError((Object _) => const <String>[]);
+      }
     }
     if (ownFirst != null && loopbackAccepted.isNotEmpty && !(cancelled?.call() ?? false)) {
       final ownPorts = <int>{

@@ -84,6 +84,9 @@ class ListRow {
   int countedPlayers = 0;
   bool countedQueued = false;
 
+  /// Monotonic stamp updated when [ServersModel.rowTouched] patches this row in place.
+  int touchGen = 0;
+
   ServerRow? _row;
   FakeItem? _fakeItem;
   String? _fakeItemFamily;
@@ -287,6 +290,7 @@ class ListRow {
         f.players == _rec.players &&
         (f.map.isEmpty || _rec.map.isEmpty || f.map == _rec.map);
     final nextMode = _resolveAnswerMode(f, _rec);
+    final sameFolder = f.folder.isEmpty || _rec.folder.isEmpty || f.folder.toLowerCase() == _rec.folder.toLowerCase();
     rec = f.copyWith(
       host: _rec.host,
       port: byQuery ? f.port : _rec.port,
@@ -298,6 +302,8 @@ class ListRow {
       queue: f.queue,
       version: nextVer,
       folder: f.folder.isEmpty ? _rec.folder : f.folder,
+      desc: f.desc.isEmpty ? _rec.desc : f.desc,
+      appId: f.appId > 0 ? f.appId : (sameFolder ? _rec.appId : 0),
       proto: f.proto > 0 ? f.proto : _rec.proto,
       pingMs: f.pingMs > 0 ? f.pingMs : _rec.pingMs,
       game: f.game.isEmpty ? _rec.game : f.game,
@@ -352,8 +358,8 @@ String _lowerHost(String s) {
 
 String rowKey(String host, int port) => '${_lowerHost(host)}:$port';
 
-/// The key of a record: its invite code when it has one (no address, 03 rule 23a), else host:port.
-String recKey(ServerRecord f) => f.invite.isNotEmpty ? f.invite : rowKey(f.host, f.port);
+/// The key of a record: its canonical invite key when it has one (no address, 03 rule 23a), else host:port.
+String recKey(ServerRecord f) => f.invite.isNotEmpty ? canonicalInviteKey(f.invite) : rowKey(f.host, f.port);
 
 String _displayAddressOf(ServerRecord r) {
   if (r.host.isEmpty && r.port == 0 && r.invite.isNotEmpty) {
@@ -397,11 +403,15 @@ void judgeRows(List<ListRow> rows, String game, MirrorNotes? mirrors, {BanList? 
   final why = judgeFakes(items, mirrors: mirrors, farm: !isDoomList(game), persistFarms: persistFarms, gameKey: gameKey);
   for (var i = 0; i < rows.length; i++) {
     final rec = rows[i].rec;
-    if (bans != null && bans.isAllowed(rec.host, rec.port)) {
-      rows[i].fake = null;
-      continue;
+    String? reason;
+    if (bans != null) {
+      final chk = bans.check(rec.host, rec.port, game: gameKey, gamedir: rec.folder, appId: rec.appId);
+      if (chk.allowed) {
+        rows[i].fake = null;
+        continue;
+      }
+      reason = chk.reason;
     }
-    String? reason = bans?.why(rec.host, rec.port, game: gameKey, gamedir: rec.folder, appId: rec.appId);
     if (reason == null) {
       var judged = why[i];
       if (judged != null && judged.startsWith('farm') && mirrors != null) {

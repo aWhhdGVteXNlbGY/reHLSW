@@ -411,6 +411,8 @@ void main() {
       '/opt/rehlsw/rehlsw',
       '/usr/lib/rehlsw/rehlsw',
       'C:/Program Files/reHLSW/reHLSW.exe',
+      r'C:\Program Files\WindowsApps\triple030.reHLSW_1.1.0.0_x64__abc\rehlsw.exe',
+      r'D:\WindowsApps\triple030.reHLSW_1.1.0.0_x64__abc\rehlsw.exe',
     ]) {
       final fs = MemFs();
       final dir = parentOf(prog);
@@ -424,7 +426,9 @@ void main() {
     // Non-protected writable folder with .packaged marker and writable data/ stays in profile mode.
     final fs = MemFs()
       ..mkdirs('/srv/custom/rehlsw/data')
-      ..write('/srv/custom/rehlsw/.packaged', utf8.encode('package=deb\n'));
+      ..write('/srv/custom/rehlsw/.packaged', utf8.encode('package=deb\n'))
+      ..mkdirs(r'C:\CustomStore\reHLSW\data')
+      ..write(r'C:\CustomStore\reHLSW\.packaged', utf8.encode('package=msstore\n'));
     final packagedRes = DataFolders.resolve(
       dataOverride: '',
       program: '/srv/custom/rehlsw/rehlsw',
@@ -434,5 +438,16 @@ void main() {
     );
     expect(packagedRes.portable, isFalse);
     expect(packagedRes.data, '/home/user/.config/rehlsw');
+
+    final storeRes = DataFolders.resolve(
+      dataOverride: '',
+      program: r'C:\CustomStore\reHLSW\rehlsw.exe',
+      profile: r'C:\Users\user\AppData\Roaming\reHLSW',
+      fs: fs,
+      pid: 102,
+      windows: true,
+    );
+    expect(storeRes.portable, isFalse);
+    expect(storeRes.data, r'C:\Users\user\AppData\Roaming\reHLSW');
   });
 }

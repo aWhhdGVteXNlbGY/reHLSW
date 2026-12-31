@@ -85,6 +85,55 @@ void main() {
         [for (final x in lib.entries) [x.gameKey, x.title, x.launchOptions]]);
   });
 
+  test('_svenCoop skips manual entries, renamed entries, and local hl.exe / hl_linux paths', () {
+    final fs = MemLibFs();
+    final lib = Library(fs, 'C:/d2');
+    fs.put(
+      lib.file,
+      utf8.encode(
+        jsonEncode([
+          {
+            'Id': '11111111-1111-4111-8111-000000000001',
+            'Title': 'Sven Co-op (Steam)',
+            'GameKey': 'halflife_steam',
+            'SteamAppId': 225840,
+            'LaunchOptions': '-game svencoop',
+            'Manual': true,
+          },
+          {
+            'Id': '11111111-1111-4111-8111-000000000002',
+            'Title': 'Sven Co-op (Steam)',
+            'GameKey': 'halflife_steam',
+            'SteamAppId': 225840,
+            'LaunchOptions': '-game svencoop',
+          },
+          {
+            'Id': '11111111-1111-4111-8111-000000000003',
+            'Title': 'Sven Co-op (Steam)',
+            'GameKey': 'halflife_steam',
+            'SteamAppId': 225840,
+            'ExePath': r'C:\Steam\steamapps\common\Half-Life\hl.exe',
+            'LaunchOptions': '-game svencoop -console',
+          },
+          {
+            'Id': '11111111-1111-4111-8111-000000000004',
+            'Title': 'Sven Co-op (Steam)',
+            'GameKey': 'halflife_steam',
+            'SteamAppId': 225840,
+            'ExePath': '/home/u/.steam/steam/steamapps/common/Half-Life/hl_linux',
+            'LaunchOptions': '-game svencoop',
+          },
+        ]),
+      ),
+    );
+    fs.put(lib.aliasFile, utf8.encode(jsonEncode({'11111111-1111-4111-8111-000000000002': 'Renamed Sven'})));
+    lib.load();
+    for (final e in lib.entries) {
+      expect(e.gameKey, 'halflife_steam', reason: e.id);
+      expect(e.launchOptions, contains('-game svencoop'), reason: e.id);
+    }
+  });
+
   dedupeTests();
   streamTests();
   group('client install', () {
@@ -207,6 +256,84 @@ void main() {
         'Quake 3 Arena | ioquake3 (Quake-3)',
         'Quake 3 Arena | ioquake3 (Quake3Arena)',
       ]);
+    });
+
+    test('Library.listRows never appends identical folder tags when colliding entries share the same path', () {
+      final fs = MemLibFs();
+      final lib = Library(fs, 'C:/user')
+        ..entries.addAll([
+          LibraryEntry(id: '11111111-0000-4000-8000-000000000011')
+            ..title = 'Counter-Strike 1.6'
+            ..gameKey = 'counterstrike16'
+            ..path = r'C:\Games\CounterStrike16'
+            ..exePath = r'C:\Games\CounterStrike16\xash3d.exe'
+            ..launchOptions = '-game cstrike'
+            ..clientName = 'Xash3D FWGS',
+          LibraryEntry(id: '11111111-0000-4000-8000-000000000012')
+            ..title = 'Counter-Strike 1.6'
+            ..gameKey = 'halflife_xash3d'
+            ..path = r'C:\Games\CounterStrike16'
+            ..exePath = r'C:\Games\CounterStrike16\xash3d.exe'
+            ..launchOptions = '-game cstrike'
+            ..clientName = 'Xash3D FWGS',
+        ]);
+      final identicalRows = lib.listRows();
+      expect(identicalRows.length, 2);
+      expect(identicalRows.map((r) => r.note).toList(), ['Xash3D FWGS', 'Xash3D FWGS']);
+
+      // When one entry has an empty mod and the other has -game cstrike in the same folder,
+      // only the mod entry receives its mod tag instead of repeating the folder name on both.
+      lib.entries.first.launchOptions = '';
+      final diffModRows = lib.listRows();
+      expect(diffModRows.map((r) => r.note).toList(), ['Xash3D FWGS', 'Xash3D FWGS (cstrike)']);
+
+      // 3-way mixed collision: (dirA, ''), (dirA, 'cstrike'), (dirB, 'cstrike') disambiguates cleanly
+      // via folder + mod instead of collapsing all tags to empty.
+      lib.entries.add(
+        LibraryEntry(id: '11111111-0000-4000-8000-000000000014')
+          ..title = 'Counter-Strike 1.6'
+          ..gameKey = 'counterstrike16'
+          ..path = r'C:\Games\CounterStrike16Alt'
+          ..exePath = r'C:\Games\CounterStrike16Alt\xash3d.exe'
+          ..launchOptions = '-game cstrike'
+          ..clientName = 'Xash3D FWGS',
+      );
+      final mixedRows = lib.listRows();
+      expect(mixedRows.map((r) => r.note).toList(), [
+        'Xash3D FWGS (CounterStrike16)',
+        'Xash3D FWGS (CounterStrike16, cstrike)',
+        'Xash3D FWGS (CounterStrike16Alt, cstrike)',
+      ]);
+    });
+
+    test('afterInstall merges new manifest flags without duplicating already present flags', () {
+      final fs = MemLibFs();
+      final m = parseManifests(
+              'game: counterstrike16\nname: Xash3D FWGS\nexe: xash3d.exe\noptions: -game cstrike -nointro -console +http_useragent Half-Life\nitems:\n  - name: C\n    url: https://github.com/o/r/releases/download/v1.0/c.zip\n    sha256: ${'a' * 64}\n    required: yes\n',
+              'cs.yml',
+              'windows')
+          .single;
+      final g = LibraryEntry(id: '11111111-0000-4000-8000-000000000013')
+        ..path = r'C:\Games\CounterStrike16'
+        ..launchOptions = '-game cstrike -nointro -console';
+      afterInstall(fs, g, m);
+      expect(g.launchOptions, '-game cstrike -nointro -console +http_useragent Half-Life');
+      afterInstall(fs, g, m);
+      expect(g.launchOptions, '-game cstrike -nointro -console +http_useragent Half-Life');
+
+      // Token-aware matching does not false-match substrings (-nointro2) and merges multiple +set cvars cleanly.
+      final mSet = parseManifests(
+              'game: quakeworld\nname: ezQuake\nexe: ezquake.exe\noptions: -nointro +set cl_onload console +set com_maxfps 125\nitems:\n  - name: C\n    url: https://github.com/o/r/releases/download/v1.0/c.zip\n    sha256: ${'a' * 64}\n    required: yes\n',
+              'qw.yml',
+              'windows')
+          .single;
+      final g2 = LibraryEntry(id: '11111111-0000-4000-8000-000000000015')
+        ..path = r'C:\Games\QW'
+        ..launchOptions = '-nointro2 +set r_mode 6';
+      afterInstall(fs, g2, mSet);
+      expect(g2.launchOptions, '-nointro2 +set r_mode 6 -nointro +set cl_onload console +set com_maxfps 125');
+      afterInstall(fs, g2, mSet);
+      expect(g2.launchOptions, '-nointro2 +set r_mode 6 -nointro +set cl_onload console +set com_maxfps 125');
     });
   });
 
@@ -671,7 +798,7 @@ void streamTests() {
     expect(() => StagedFiles(fs2, 'C:/G/B').addZipSource(fs2.openRead('C:/tmp/b.zip')!, ClientItem(name: 'B'), (b, m) => null, stream: watched),
         throwsA(isA<DownloadRefused>().having((e) => e.message, 'm', contains('unpacks to more'))));
     expect(parts.fold(0, (a, b) => a + b), lessThan(3 << 20), reason: 'not unpacked further than the bound');
-    expect(fs2.fileData.keys.where((k) => k.startsWith('C:/G/B.part/')), isEmpty);
+    expect(fs2.fileData.keys.where((k) => k.startsWith('C:/G/B.part/') && k != 'C:/G/B.part/$stageOwnerMarker'), isEmpty);
   });
 }
 
@@ -752,6 +879,12 @@ void dedupeTests() {
         ('jediknight2', r'C:\Games\JK2\jk2mvmp.exe', 'JK2MV'),
         ('rtcw', r'C:\Games\RTCW\iowolfmp.x86_64.exe', 'ioRTCW'),
         ('rtcw', r'C:\Games\RTCW\iortcw.x86_64.exe', 'ioRTCW'),
+        ('counterstrike16', r'C:\Games\CS16\xash3d.exe', 'Xash3D FWGS'),
+        ('counterstrike16', '/opt/cs16/xash3d', 'Xash3D FWGS'),
+        ('counterstrike16', '/opt/cs16/xash3d.sh', 'Xash3D FWGS'),
+        ('halflife_xash3d', r'C:\Games\Xash3D\xash3d.exe', 'Xash3D FWGS'),
+        ('halflife_xash3d', '/opt/xash3d/xash3d', 'Xash3D FWGS'),
+        ('halflife_xash3d', '/opt/xash3d/xash3d.sh', 'Xash3D FWGS'),
       ];
       for (final (key, exe, want) in expected) {
         expect(sourcePortClientName(key, exe), want, reason: '$key + $exe');

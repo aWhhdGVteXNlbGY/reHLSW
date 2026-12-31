@@ -12,4 +12,19 @@ games:
     identify:
       priority: 500
       match:
-        - gamename: T5.*
+        - gamename: 'P?T5.*'
+        - gamename: 'Plutonium T5.*'
+    modes:
+      dm: Free-for-all
+      tdm: Team Deathmatch
+      sd: Search and Destroy
+      dom: Domination
+      ctf: Capture the Flag
+      koth: Headquarters
+      sab: Sabotage
+      dem: Demolition
+      gun: Gun Game
+      oic: One in the Chamber
+      sas: Sticks and Stones
+      shrp: Sharpshooter
+      zom: Zombies

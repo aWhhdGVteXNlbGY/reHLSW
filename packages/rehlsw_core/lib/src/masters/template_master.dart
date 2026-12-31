@@ -7,11 +7,21 @@ import '../catalog/game_def.dart';
 import '../common/json_bounded.dart';
 import '../query/family.dart';
 import '../query/record.dart';
+import 'https_masters.dart' show isOwnMasterHost;
 import 'lists.dart';
+import 'udp_master.dart' show publicV4;
 
 Future<List<Endpoint>> templateMaster(QueryEnv env, QueryTemplateDef t) async {
   final res = <Endpoint>[];
   if (t.masterUrl.isEmpty) return res;
+  final uri = Uri.tryParse(t.masterUrl);
+  if (uri == null ||
+      (uri.scheme != 'http' && uri.scheme != 'https') ||
+      uri.host.isEmpty ||
+      uri.userInfo.isNotEmpty ||
+      isOwnMasterHost(uri.host)) {
+    return res;
+  }
   final a = await env.net.getUrl(t.masterUrl, maxBytes: 4000000, timeoutMs: 12000);
   if (a == null || a.status < 200 || a.status > 299) return res;
   Object? el = boundedJson(utf8.decode(a.body, allowMalformed: true), maxChars: 4000000, maxDepth: 16);
@@ -44,7 +54,9 @@ Future<List<Endpoint>> templateMaster(QueryEnv env, QueryTemplateDef t) async {
       }
     }
     final q = port + t.portOffset;
-    if (v4Bytes(addr) != null && port > 0 && port < 65536 && q > 0 && q < 65536) res.add(Endpoint(addr, q));
+    if (v4Bytes(addr) != null && publicV4(addr) && port > 0 && port < 65536 && q > 0 && q < 65536) {
+      res.add(Endpoint(addr, q));
+    }
   }
   return res;
 }

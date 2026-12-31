@@ -46,6 +46,8 @@ class SettingsHost extends StatefulWidget {
     this.servers,
     this.saveProblem,
     this.onResetDefaults,
+    this.packageManaged = false,
+    this.linksManagedExternally = false,
     this.onClose,
     this.initialTab = SettingsTab.interfaceTab,
     this.webLite = !hostHasDesktop,
@@ -70,6 +72,8 @@ class SettingsHost extends StatefulWidget {
   /// Why settings.json did not take the last write ('' = it did; 13 S19m).
   final String Function()? saveProblem;
   final VoidCallback? onResetDefaults;
+  final bool packageManaged;
+  final bool linksManagedExternally;
   final VoidCallback? onClose;
   final SettingsTab initialTab;
   final bool webLite;
@@ -119,6 +123,8 @@ class _SettingsHostState extends State<SettingsHost> {
     servers: widget.servers,
     saveProblem: widget.saveProblem,
     onResetDefaults: widget.onResetDefaults,
+    packageManaged: widget.packageManaged,
+    linksManagedExternally: widget.linksManagedExternally,
     initialTab: SettingsHost.sampleTab ?? (SettingsHost.pendingMasterGame.isNotEmpty ? SettingsTab.masters : widget.initialTab),
     masterGame: _takeMasterGame(),
   );

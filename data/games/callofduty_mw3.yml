@@ -14,3 +14,20 @@ games:
       priority: 500
       match:
         - protocol: 20604
+    modes:
+      dm: Free-for-all
+      war: Team Deathmatch
+      sd: Search and Destroy
+      dom: Domination
+      koth: Headquarters
+      sab: Sabotage
+      ctf: Capture the Flag
+      dd: Demolition
+      conf: Kill Confirmed
+      tdef: Team Defender
+      grnd: Drop Zone
+      gun: Gun Game
+      infect: Infected
+      survival: Survival
+      tjugg: Team Juggernaut
+      jugg: Juggernaut

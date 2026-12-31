@@ -13,7 +13,7 @@ import 'record.dart';
 final Uint8List gs3Probe = Uint8List.fromList([0xFE, 0xFD, 0x00, 0x00, 0x00, 0x00, 0x00, 0xFF, 0x00, 0x00, 0x00]);
 final Uint8List gs3Detail = Uint8List.fromList([0xFE, 0xFD, 0x00, 0x00, 0x00, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0x01]);
 final Uint8List gs3Challenge = Uint8List.fromList([0xFE, 0xFD, 0x09, 0x10, 0x20, 0x30, 0x40]);
-const int gs3MaxPackets = 16, gs3MaxRules = 400, gs3MaxColumn = 256, gs3MaxKeys = 400;
+const int gs3MaxPackets = 16, gs3MaxRules = 400, gs3MaxColumn = 256, gs3MaxColumns = 64, gs3MaxKeys = 400;
 
 /// Builds a GameSpy 3 full-info request from a 0x09 challenge reply (`09 <4-byte id> <ascii int>\0`).
 Uint8List? gs3ChallengeFollowup(Uint8List reply) {
@@ -85,8 +85,8 @@ bool _isSplit(Uint8List b) {
         while (rd.pos < b.length) {
           final k = rd.cstr();
           if (k.isEmpty) break;
-          rules.add((k, rd.cstr()));
-          if (rules.length > gs3MaxRules) break;
+          final v = rd.cstr();
+          if (rules.length < gs3MaxRules) rules.add((k, v));
         }
       }
       while (rd.pos < b.length) {
@@ -100,11 +100,12 @@ bool _isSplit(Uint8List b) {
         if (name.isEmpty && rd.pos < b.length && (b[rd.pos] == 1 || b[rd.pos] == 2)) continue;
         if (name.isEmpty || rd.pos >= b.length) break;
         var at = b[rd.pos++];
-        final col = cols.putIfAbsent(name.toLowerCase(), () => {});
+        final colKey = name.toLowerCase();
+        final col = cols[colKey] ?? (cols.length < gs3MaxColumns ? (cols[colKey] = <int, String>{}) : null);
         while (rd.pos < b.length) {
           final v = rd.cstr();
           if (v.isEmpty) break;
-          if (col.length < gs3MaxColumn) col[at++] = v;
+          if (col != null && col.length < gs3MaxColumn) col[at++] = v;
         }
       }
     } on PacketError {
@@ -242,7 +243,7 @@ class Gamespy3Family extends QueryFamily {
     final (kv, _, _) = _pairs(r);
     if (!kv.containsKey('hostname')) return null;
     var port = iOf(kv, 'hostport');
-    if (port == 0) port = from.port;
+    if (port < 1 || port > 65535) port = from.port;
     final rec = ServerRecord(
       name: sOf(kv, 'hostname'),
       game: d.name,

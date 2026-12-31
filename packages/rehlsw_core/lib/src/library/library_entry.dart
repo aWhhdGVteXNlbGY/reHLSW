@@ -43,6 +43,9 @@ class LibraryEntry {
   /// The shown version typed in Game Options (G23f); "" = automatic.
   String customVersion = '';
 
+  /// Detected mod or game-content version (e.g. from liblist.gam or a versioned mod folder); "" = none.
+  String modVersion = '';
+
   static String _dt(DateTime t) {
     // G1d: written as local time without a zone (the old form); a UTC time (read with an offset) is turned local first
     final d = t.toLocal();
@@ -90,6 +93,7 @@ class LibraryEntry {
         'IconCustom': iconCustom,
         // G45: only when set, so a library without one keeps the old form
         if (customVersion.isNotEmpty) 'CustomVersion': customVersion,
+        if (modVersion.isNotEmpty) 'ModVersion': modVersion,
       };
 
   static String _s(Map<dynamic, dynamic> m, String k, [int max = 2000]) {
@@ -146,7 +150,8 @@ class LibraryEntry {
       ..listed = _b(o, 'Listed')
       ..listMods = _b(o, 'ListMods')
       ..iconCustom = o['IconCustom'] == true
-      ..customVersion = o['CustomVersion'] is String ? (shownVersionOk(o['CustomVersion'] as String) ?? '') : '';
+      ..customVersion = o['CustomVersion'] is String ? (shownVersionOk(o['CustomVersion'] as String) ?? '') : ''
+      ..modVersion = o['ModVersion'] is String ? (shownVersionOk(o['ModVersion'] as String) ?? '') : '';
     return e;
   }
 
@@ -203,12 +208,14 @@ bool startsDirect(LibraryEntry g) => g.useSteam == false && g.exePath.isNotEmpty
 /// Steam starts this entry: chosen in the options, else a Steam copy (G13a); a Steam find without a program always (G13b).
 bool startsUsingSteam(LibraryEntry g) => steamWithoutProgram(g) || (g.useSteam ?? (g.steamAppId > 0 || inSteamApps(g.exePath)));
 
-/// True when [g] is a Xash3D-FWGS entry (by gameKey or executable name).
-bool isXash3DEntry(LibraryEntry g) {
-  if (g.gameKey == 'halflife_xash3d') return true;
-  final base = pname(g.exePath).toLowerCase();
+/// True when [exePath] names a Xash3D-FWGS executable (`xash3d.exe`, `xash3d`, or `xash3d.sh`).
+bool isXash3DExe(String exePath) {
+  final base = pname(exePath.trim()).toLowerCase();
   return base == 'xash3d.exe' || base == 'xash3d' || base == 'xash3d.sh';
 }
+
+/// True when [g] is a Xash3D-FWGS entry (by gameKey or executable name).
+bool isXash3DEntry(LibraryEntry g) => g.gameKey == 'halflife_xash3d' || isXash3DExe(g.exePath);
 
 /// True when [candidate] repeats the trailing version token already shown at the end of [title]
 /// (for example "Adrenaline Gamer 6.6" + "6.6", "Counter-Strike 1.3" + "1.3", "ESF Beta 1.2" + "beta1.2").
@@ -293,6 +300,25 @@ class Library {
     return real != t && dismissed.contains(dismissedExeKey(real));
   }
 
+  /// True when any dismissed executable path sits inside [dir].
+  bool isDismissedUnderDir(String dir) {
+    final t = dir.trim();
+    if (t.isEmpty) return false;
+    final prefixes = <String>{
+      pnorm(t),
+      pnorm(fs.realPath(t)),
+    }..removeWhere((p) => p.isEmpty);
+    for (final k in dismissed) {
+      if (!k.startsWith('exe:')) continue;
+      final exeNorm = k.substring(4);
+      for (final p in prefixes) {
+        final pre = p.endsWith('/') ? p : '$p/';
+        if (exeNorm.startsWith(pre)) return true;
+      }
+    }
+    return false;
+  }
+
   void undismissEntry(LibraryEntry e) {
     if (e.steamAppId > 0) dismissed.remove(dismissedSteamKey(e.steamAppId));
     undismissExe(e.exePath);
@@ -312,6 +338,8 @@ class Library {
 
   /// library.json was there but could not be read: it goes to library.json.bad before the first save over it (G1a).
   bool _unreadable = false;
+  bool _aliasesUnreadable = false;
+  bool _aliasesHeld = false;
 
   /// Reads library.json and names.json; a broken file gives an empty list (never throws).
   void load() {
@@ -350,8 +378,11 @@ class Library {
         _unreadable = true;
       }
     }
-    _svenCoop();
     final a = fs.read(aliasFile, max: 1 << 20);
+    final aExists = fs.exists(aliasFile);
+    final aSize = fs.size(aliasFile);
+    _aliasesUnreadable = a == null && aExists && aSize != null && aSize > (1 << 20);
+    _aliasesHeld = a == null && aExists && !_aliasesUnreadable;
     if (a != null) {
       try {
         final o = boundedJson(utf8.decode(a, allowMalformed: true), maxDepth: 3);
@@ -359,11 +390,14 @@ class Library {
           for (final kv in o.entries.take(5000)) {
             if (kv.key is String && kv.value is String && (kv.value as String).length <= 200) aliases[(kv.key as String).toLowerCase()] = kv.value as String;
           }
+        } else if (a.isNotEmpty) {
+          _aliasesUnreadable = true;
         }
       } on Object {
-        // ignored
+        _aliasesUnreadable = true;
       }
     }
+    _svenCoop();
   }
 
   /// 08 G12: Sven Co-op (Steam app 225840) is its own game; an entry made as Half-Life with -game svencoop moves
@@ -371,6 +405,9 @@ class Library {
   void _svenCoop() {
     for (final e in entries) {
       if (e.steamAppId != 225840 || e.gameKey != 'halflife_steam') continue;
+      if (e.manual || isRenamed(e.id)) continue;
+      final exeName = pname(e.exePath.trim()).toLowerCase();
+      if (exeName == 'hl.exe' || exeName == 'hl_linux') continue;
       e.gameKey = 'svencoop';
       // only the one pair goes; the rest of the user's line keeps its spacing and quotes
       e.launchOptions = e.launchOptions.replaceFirst(_svenGame, '').trim();
@@ -411,7 +448,22 @@ class Library {
     saved = _write(file, utf8.encode(enc.convert(payload)));
   }
 
-  void saveAliases() => saved = _write(aliasFile, utf8.encode(jsonEncode(aliases)));
+  void saveAliases() {
+    if (_aliasesHeld) {
+      saved = false;
+      return;
+    }
+    if (_aliasesUnreadable && fs.exists(aliasFile)) {
+      try {
+        fs.move(aliasFile, '$aliasFile.bad');
+      } on Object {
+        saved = false;
+        return;
+      }
+    }
+    _aliasesUnreadable = false;
+    saved = _write(aliasFile, utf8.encode(jsonEncode(aliases)));
+  }
 
   bool _write(String path, List<int> bytes) {
     try {
@@ -448,14 +500,76 @@ class Library {
     _ => k,
   };
 
-  /// The small note behind the name (G6, G6d, G23f): the shown version of the options, client name (G6e), read version (not of a
-  /// Steam install), a retail tail; when two shown entries share a name, the tail, "Steam", the program.
+  /// Formats [LibraryEntry.modVersion] with its explicit engine context tag (Option B):
+  /// standalone Steam -> `5.26 (Steam)`, HL1 Steam mod -> `4.8 (HL Steam)`,
+  /// WON mod -> `3.0 (WON 1.1.1.0)`, Xash3D mod -> `6.6 (Xash3D FWGS)`,
+  /// client mod -> `0.45 (ioquake3)`, or bare `modVersion` when no engine context applies.
+  String _modVersionLabel(LibraryEntry g, {String Function(LibraryEntry)? modOf, bool clean = true}) {
+    final mv = g.modVersion.trim();
+    final shownName = shownTitle(g);
+    if (mv.isEmpty || isRedundantTitleVersion(shownName, mv)) return '';
+    final isMod = (modOf?.call(g) ?? this.modOf(g)).isNotEmpty;
+    final steam = isSteamInstall(g);
+    final xash = isXash3DEntry(g);
+    final base = isMod ? baseOf(g) : null;
+    final exeName = pname(g.exePath.trim()).toLowerCase();
+    final isHlExe = exeName == 'hl.exe' || exeName == 'hl_linux';
+
+    var ctx = '';
+    if (xash) {
+      if (g.clientName.isNotEmpty) {
+        final cn = clean ? clientNote(g) : g.clientName;
+        if (cn.isNotEmpty) ctx = cn;
+      }
+      if (ctx.isEmpty && base != null && base.clientName.isNotEmpty) {
+        final cn = clean ? clientNote(base) : base.clientName;
+        if (cn.isNotEmpty) ctx = cn;
+      }
+      if (ctx.isEmpty) ctx = 'Xash3D FWGS';
+    } else if (steam) {
+      ctx = (isMod && (g.gameKey == 'halflife_steam' || isHlExe)) ? 'HL Steam' : 'Steam';
+    } else {
+      final m = versionTailRx.firstMatch(titleOf(g)) ?? versionTailRx.firstMatch(g.title);
+      final retail = m != null && m.group(1) != null;
+      if (g.goldVersion.isNotEmpty) {
+        final gv = g.gameKey == 'halflife_won' ? 'WON ${g.goldVersion}' : g.goldVersion;
+        ctx = retail ? '$gv retail' : gv;
+      } else if (m != null) {
+        ctx = retail ? '${m.group(2)} retail' : m.group(2)!;
+      } else if (base != null && base.goldVersion.isNotEmpty) {
+        ctx = base.gameKey == 'halflife_won' ? 'WON ${base.goldVersion}' : base.goldVersion;
+      } else if (base != null) {
+        final bm = versionTailRx.firstMatch(titleOf(base)) ?? versionTailRx.firstMatch(base.title);
+        if (bm != null) {
+          ctx = bm.group(2)!;
+        } else if (g.clientName.isNotEmpty) {
+          ctx = clean ? clientNote(g) : g.clientName;
+        } else if (base.clientName.isNotEmpty) {
+          ctx = clean ? clientNote(base) : base.clientName;
+        } else if (g.gameKey == 'halflife_won') {
+          ctx = 'WON';
+        }
+      } else if (g.clientName.isNotEmpty) {
+        ctx = clean ? clientNote(g) : g.clientName;
+      } else if (g.gameKey == 'halflife_won') {
+        ctx = 'WON';
+      }
+    }
+    if (ctx.isEmpty || ctx.toLowerCase() == mv.toLowerCase()) return mv;
+    return '$mv ($ctx)';
+  }
+
+  /// The small note behind the name (G6, G6d, G23f): the shown version of the options, mod version with engine
+  /// context (Option B), client name (G6e), read version (not of a Steam install), a retail tail; when two shown
+  /// entries share a name, the tail, "Steam" / "HL Steam", the program.
   /// [clean]: the client name cleaned (G6e); false gives it as it is.
   String versionNote(LibraryEntry g, Iterable<LibraryEntry> shown, {String Function(LibraryEntry)? modOf, bool clean = true}) {
     if (g.showVersion == false) return '';
     final shownName = shownTitle(g);
     if (g.customVersion.isNotEmpty && !isRedundantTitleVersion(shownName, g.customVersion)) return g.customVersion;
     if (isRenamed(g.id) && g.showVersion != true) return '';
+    final modLabel = _modVersionLabel(g, modOf: modOf, clean: clean);
+    if (modLabel.isNotEmpty) return modLabel;
     if (g.clientName.isNotEmpty) {
       final cn = clean ? clientNote(g) : g.clientName;
       if (cn.isNotEmpty && !isRedundantTitleVersion(shownName, cn)) return cn;
@@ -484,7 +598,14 @@ class Library {
     final name = shownName.toLowerCase();
     final same = [for (final o in shown) if (shownTitle(o).toLowerCase() == name) o];
     if (g.showVersion != true && same.length < 2) return '';
+    final steamModVsStandalone = steam &&
+        isMod &&
+        (g.gameKey == 'halflife_steam' ||
+            pname(g.exePath.trim()).toLowerCase() == 'hl.exe' ||
+            pname(g.exePath.trim()).toLowerCase() == 'hl_linux') &&
+        same.any((o) => o.id != g.id && isSteamInstall(o) && (modOf?.call(o) ?? this.modOf(o)).isEmpty);
     if (g.goldVersion.isNotEmpty) return g.gameKey == 'halflife_won' ? 'WON ${g.goldVersion}' : g.goldVersion;
+    if (steamModVsStandalone) return 'HL Steam';
     if (m != null) return m.group(2)!;
     if (xash) {
       final base = isMod ? baseOf(g) : null;
@@ -520,16 +641,22 @@ class Library {
   }
 
   /// Always-shown version label of an entry for Choose a version (07 J14, 08 G6e): the shown version of the options
-  /// (G23f), manual GoldSrc version, the note of the Games list ([note], else looked up), then read build version (not of
-  /// a Steam install, G6d), title engine/retail tail, "Steam", detected exe version, or the cleaned client name.
+  /// (G23f), mod version with engine context (Option B), manual GoldSrc version, the note of the Games list ([note],
+  /// else looked up), then read build version (not of a Steam install, G6d), title engine/retail tail, "Steam",
+  /// detected exe version, or the cleaned client name.
   String versionOf(LibraryEntry g, {String Function(String exe)? exeVersion, String? note}) {
     final shownName = shownTitle(g);
     if (g.customVersion.isNotEmpty && !isRedundantTitleVersion(shownName, g.customVersion)) return g.customVersion;
+    final listed = note ?? listNotes()[g.id] ?? '';
+    final modLabel = _modVersionLabel(g);
+    if (modLabel.isNotEmpty) {
+      if (listed.isNotEmpty && listed.startsWith(modLabel)) return listed;
+      return modLabel;
+    }
     final tail = versionTailRx.firstMatch(titleOf(g));
     final retail = tail != null && tail.group(1) != null;
     final steam = isSteamInstall(g);
     if (g.goldVersion.isNotEmpty) return retail ? '${g.goldVersion} retail' : g.goldVersion;
-    final listed = note ?? listNotes()[g.id] ?? '';
     if (listed.isNotEmpty) return listed;
     final build = (g.buildVersion ?? '').trim();
     if (!steam && !isXash3DEntry(g) && build.isNotEmpty && !isRedundantTitleVersion(shownName, build)) {
@@ -590,10 +717,12 @@ class Library {
     return baseOf(g)?.listMods != false;
   }
 
-  /// A Steam app entry without a program of its own whose game is in the library already as a program in a Steam folder:
-  /// the same install, one row (G6b).
+  /// A Steam app entry without a program of its own whose game is in the library already as a complete program in a
+  /// Steam folder: the same install, one row (G6b).
   bool sameSteamInstall(LibraryEntry g) =>
-      g.exePath.isEmpty && g.steamAppId > 0 && entries.any((o) => o.id != g.id && o.gameKey == g.gameKey && o.gameKey.isNotEmpty && inSteamApps(o.exePath));
+      g.exePath.isEmpty &&
+      g.steamAppId > 0 &&
+      entries.any((o) => o.id != g.id && !o.incomplete && o.gameKey == g.gameKey && o.gameKey.isNotEmpty && inSteamApps(o.exePath));
 
   /// The entries shown as rows of the Games list (G6a, G6b).
   List<LibraryEntry> shownEntries() => [for (final g in entries) if (shownInList(g) && !sameSteamInstall(g)) g];
@@ -641,7 +770,7 @@ class Library {
     return rows;
   }
 
-  /// Shortest distinguishing folder label (falling back to mod folder or exe filename) for colliding library rows.
+  /// Shortest distinguishing folder label (falling back to mod folder, exe filename, or combined folder + mod/exe) for colliding library rows.
   List<String> _distinctEntryTags(List<LibraryEntry> entries) {
     final segs = <List<String>>[
       for (final e in entries)
@@ -652,23 +781,46 @@ class Library {
         })(),
     ];
     final maxDepth = segs.fold<int>(0, (m, l) => l.length > m ? l.length : m);
+    bool allDistinct(List<String> labels, {bool requireNonEmpty = true}) =>
+        (!requireNonEmpty || labels.every((s) => s.isNotEmpty)) &&
+        {for (final s in labels) s.toLowerCase()}.length == labels.length;
+
+    List<String> folderLabels(int depth) => <String>[
+      for (final l in segs) l.isEmpty ? '' : l.sublist(l.length > depth ? l.length - depth : 0).join('/'),
+    ];
+
     for (var depth = 1; depth <= maxDepth; depth++) {
-      final labels = <String>[
-        for (final l in segs) l.isEmpty ? '' : l.sublist(l.length > depth ? l.length - depth : 0).join('/'),
-      ];
-      if (labels.every((s) => s.isNotEmpty) && {for (final s in labels) s.toLowerCase()}.length == labels.length) {
+      final labels = folderLabels(depth);
+      if (allDistinct(labels)) {
         return labels;
       }
     }
     final mods = <String>[for (final e in entries) modOf(e).trim()];
-    if (mods.every((s) => s.isNotEmpty) && {for (final s in mods) s.toLowerCase()}.length == mods.length) {
+    if (mods.any((s) => s.isNotEmpty) && allDistinct(mods, requireNonEmpty: false)) {
       return mods;
     }
     final exes = <String>[for (final e in entries) pname(e.exePath).trim()];
-    if (exes.every((s) => s.isNotEmpty) && {for (final s in exes) s.toLowerCase()}.length == exes.length) {
+    if (allDistinct(exes)) {
       return exes;
     }
-    return [for (final l in segs) l.isEmpty ? '' : l.last];
+    for (var depth = 1; depth <= maxDepth; depth++) {
+      final dirs = folderLabels(depth);
+      final dirMod = <String>[
+        for (var i = 0; i < entries.length; i++)
+          [if (dirs[i].isNotEmpty) dirs[i], if (mods[i].isNotEmpty) mods[i]].join(', '),
+      ];
+      if (allDistinct(dirMod)) {
+        return dirMod;
+      }
+      final dirModExe = <String>[
+        for (var i = 0; i < entries.length; i++)
+          [if (dirs[i].isNotEmpty) dirs[i], if (mods[i].isNotEmpty) mods[i], if (exes[i].isNotEmpty) exes[i]].join(', '),
+      ];
+      if (allDistinct(dirModExe)) {
+        return dirModExe;
+      }
+    }
+    return List<String>.filled(entries.length, '');
   }
 
   LibraryEntry? byId(String id) {

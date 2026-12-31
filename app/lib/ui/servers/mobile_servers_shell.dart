@@ -7,7 +7,7 @@ import '../../core/servers_model.dart';
 import '../../core/ui_settings.dart';
 import '../../theme/theme.dart';
 import '../widgets/controls.dart';
-import '../widgets/desktop_app.dart' show WebLiteStrip, desktopAppDownloadUrl, openDesktopApp;
+import '../widgets/desktop_app.dart' show WebLiteStrip, desktopAppDownloadUrl, desktopAppUrl, openDesktopApp;
 import '../widgets/field.dart';
 import '../widgets/menus.dart';
 import '../widgets/paint.dart';
@@ -78,7 +78,7 @@ class MobileServersShell extends StatefulWidget {
 }
 
 class _MobileServersShellState extends State<MobileServersShell> {
-  late final FilterTyping _typing = FilterTyping(widget.model);
+  late FilterTyping _typing = FilterTyping(widget.model);
   final GlobalKey _moreKey = GlobalKey();
   final GlobalKey _sortKey = GlobalKey();
   final GlobalKey _listMenuKey = GlobalKey();
@@ -96,6 +96,17 @@ class _MobileServersShellState extends State<MobileServersShell> {
     ('map', 'Map'),
     ('country', 'Country'),
   ];
+
+  @override
+  void didUpdateWidget(MobileServersShell oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.model, widget.model)) {
+      _typing
+        ..flush()
+        ..dispose();
+      _typing = FilterTyping(widget.model);
+    }
+  }
 
   @override
   void dispose() {
@@ -184,6 +195,7 @@ class _MobileServersShellState extends State<MobileServersShell> {
         const MenuEntry.separator(),
         MenuEntry('Games', key: const ValueKey<String>('mobile-menu:games'), dim: !widget.hasGames, onTap: widget.onGames),
         MenuEntry('Download', key: const ValueKey<String>('mobile-menu:download'), onTap: () => openDesktopApp(desktopAppDownloadUrl)),
+        MenuEntry('${tr('Source')} (GitHub)', key: const ValueKey<String>('mobile-menu:source'), raw: true, onTap: () => openDesktopApp(desktopAppUrl)),
         MenuEntry('About reHLSW', key: const ValueKey<String>('mobile-menu:about'), onTap: widget.onAbout),
       ],
       minWidth: 190,

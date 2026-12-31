@@ -7,7 +7,7 @@ import 'package:flutter/scheduler.dart' show SchedulerBinding, SchedulerPhase;
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:rehlsw_core/rehlsw_core.dart'
-    show DebugLog, FileProblem, ProcessLauncher, ProtectedStore, GameAct, GameKeys, counted, JoinEntry, StartPlan, LibraryEntry, JoinRow, chooseRows, gameMenuActs, gameMenuName, rememberChoice, DeepLink, DeepLinkGate, MatchStore, RconError, modOfLaunch;
+    show Arma3JoinDecision, DebugLog, FileProblem, ProcessLauncher, ProtectedStore, GameAct, GameKeys, counted, JoinEntry, StartPlan, LibraryEntry, JoinRow, chooseRows, gameMenuActs, gameMenuName, rememberChoice, DeepLink, DeepLinkGate, MatchStore, RconError, modOfLaunch;
 import 'package:rehlsw_platform/pure.dart' as plat;
 
 import '../../core/bands.dart';
@@ -16,7 +16,7 @@ import '../../core/found_server.dart';
 import '../../core/geo_service.dart';
 import '../../core/host_bridge.dart';
 import '../../core/lang.dart';
-import '../../core/map_preview.dart' show libraryInstallDirsFor;
+import '../../core/map_preview.dart' show MapPreviewLoader, libraryInstallDirsFor;
 import '../../core/mono.dart';
 import '../../core/rows.dart';
 import '../../core/server_net.dart' show feedUrlFrom;
@@ -169,7 +169,21 @@ class _ServersWindowState extends State<ServersWindow> with WidgetsBindingObserv
     entries: widget.entries,
     system: widget.system,
     library: widget.library,
-  )..carrierOf = ((h, p) => widget.model.net.carrierOf(h, p));
+  )
+    ..carrierOf = ((h, p) => widget.model.net.carrierOf(h, p))
+    ..armaModDialog = (row, plan, {required nonStandardQport, required windows}) {
+      if (!mounted) {
+        return Future<Arma3JoinDecision>.value(const Arma3JoinDecision.cancel());
+      }
+      return showArma3ModDialog(
+        context,
+        row: row,
+        plan: plan,
+        nonStandardQport: nonStandardQport,
+        windows: windows,
+        openUrl: (url) async => (await widget.launcher.open(url)) == null,
+      );
+    };
   late final RconController _rcon = RconController(
     catalog: widget.model.catalog,
     store: widget.store,
@@ -180,12 +194,7 @@ class _ServersWindowState extends State<ServersWindow> with WidgetsBindingObserv
       _m.touched();
     },
     onChanged: (r) => unawaited(_details.refreshRow(r, full: false)),
-    onRulesRefresh: () {
-      final r = _rcon.row;
-      if (r != null) {
-        unawaited(_details.refreshRow(r, full: true));
-      }
-    },
+    onRulesRefresh: (r) => unawaited(_details.refreshRow(r, full: true)),
     onAdminAlert: (msg) {
       _m.note = 'Admin alert from ${msg.sender}: ${msg.text}';
       _m.noteOnly(notify: false);
@@ -280,6 +289,9 @@ class _ServersWindowState extends State<ServersWindow> with WidgetsBindingObserv
   @override
   void initState() {
     super.initState();
+    if (hostHasGames && !kIsWeb && _m.userDir.isNotEmpty) {
+      MapPreviewLoader.setDefaultUserDataDir(_m.userDir);
+    }
     WidgetsBinding.instance.addObserver(this);
     NativeWindow.instance.showCount.addListener(_onWindowRestored);
     GeoService.instance.setEnabled(_m.settings.getBool(GeoService.enabledSettingKey, true));
@@ -368,6 +380,9 @@ class _ServersWindowState extends State<ServersWindow> with WidgetsBindingObserv
         context,
         title: 'Install',
         size: const Size(440, 556),
+        modal: false,
+        windowKey: 'install:${d.key}',
+        awaitExisting: true,
         run: (host) async {
           await flows.install(host, d.key, client: client);
         },
@@ -702,10 +717,7 @@ class _ServersWindowState extends State<ServersWindow> with WidgetsBindingObserv
   }
 
   void _onWindowRestored() {
-    if (_m.minimizedNoTraffic) {
-      _m.setMinimizedNoTraffic(false);
-    }
-    _m.setAppLifecycle(hidden: false, inactive: false);
+    _m.setAppLifecycle(hidden: false, inactive: false, stateName: 'window_restored');
     RconController.setTrafficPaused(_m.isTrafficPaused);
     _details.follow(_detailsShown);
   }
@@ -722,9 +734,6 @@ class _ServersWindowState extends State<ServersWindow> with WidgetsBindingObserv
         _m.setAppLifecycle(hidden: false, inactive: true, stateName: state.name);
         RconController.setTrafficPaused(_m.isTrafficPaused);
       case AppLifecycleState.resumed:
-        if (_m.minimizedNoTraffic) {
-          _m.setMinimizedNoTraffic(false);
-        }
         _m.setAppLifecycle(hidden: false, inactive: false, stateName: state.name);
         RconController.setTrafficPaused(_m.isTrafficPaused);
         _details.follow(_detailsShown);
@@ -781,27 +790,20 @@ class _ServersWindowState extends State<ServersWindow> with WidgetsBindingObserv
     _showTimer?.cancel();
     _showTimer = null;
     _previewTimer?.cancel();
-    if (_gamesHere != null) {
-      if (_gamesHere!.mounted) {
-        _gamesHere!.remove();
-      }
-      _gamesHere!.dispose();
-      _gamesHere = null;
-    }
-    if (_settingsHere != null) {
-      if (_settingsHere!.mounted) {
-        _settingsHere!.remove();
-      }
-      _settingsHere!.dispose();
-      _settingsHere = null;
-    }
-    for (final e in _infoHere.values) {
-      if (e.mounted) {
-        e.remove();
-      }
-      e.dispose();
-    }
+    final closeGames = _closeGamesHere;
+    _gamesHere = null;
+    _closeGamesHere = null;
+    closeGames?.call();
+    final closeSettings = _closeSettingsHere;
+    _settingsHere = null;
+    _closeSettingsHere = null;
+    closeSettings?.call();
+    final closeInfos = _closeInfoHere.values.toList();
+    _closeInfoHere.clear();
     _infoHere.clear();
+    for (final close in closeInfos) {
+      close();
+    }
     if (_problemsHook != null && identical(gameFileProblemsHook, _problemsHook)) {
       gameFileProblemsHook = null;
     }
@@ -861,6 +863,10 @@ class _ServersWindowState extends State<ServersWindow> with WidgetsBindingObserv
   /// The Games window (08 G0) from the nav bar: its own top-level window of this process (kept place, else beside this
   /// one); where there is none (tests, other systems) inside this window.
   /// The Games window opens at its kept size ([gamesOpenSize], 13 S50).
+  bool _openingGames = false;
+  bool _openingSettings = false;
+  final Set<String> _openingInfo = <String>{};
+
   Future<void> _openGames() async {
     final lib = widget.library;
     if (lib == null) {
@@ -869,8 +875,18 @@ class _ServersWindowState extends State<ServersWindow> with WidgetsBindingObserv
       }
       return;
     }
-    if (NativeWindow.multiWindow && await NativeWindow.instance.openWindow('games', gamesOpenSize(_ui), at: _ui.windowPlace('games'), title: 'Games') != null) {
+    if (_openingGames) {
       return;
+    }
+    if (NativeWindow.multiWindow) {
+      _openingGames = true;
+      try {
+        if (await NativeWindow.instance.openWindow('games', gamesOpenSize(_ui), at: _ui.windowPlace('games'), title: 'Games') != null) {
+          return;
+        }
+      } finally {
+        _openingGames = false;
+      }
     }
     if (!mounted || _gamesHere != null) {
       return;
@@ -883,9 +899,7 @@ class _ServersWindowState extends State<ServersWindow> with WidgetsBindingObserv
         return;
       }
       closed = true;
-      if (e.mounted) {
-        e.remove();
-      }
+      e.remove();
       e.dispose();
       if (identical(_gamesHere, e)) {
         _closeGamesHere = null;
@@ -960,9 +974,7 @@ class _ServersWindowState extends State<ServersWindow> with WidgetsBindingObserv
         return;
       }
       closed = true;
-      if (overlay.mounted && e.mounted) {
-        e.remove();
-      }
+      e.remove();
       e.dispose();
       if (identical(_gamesHere, e)) {
         _closeGamesHere = null;
@@ -1057,16 +1069,25 @@ class _ServersWindowState extends State<ServersWindow> with WidgetsBindingObserv
   /// Settings top-level window (13 S19, S52: centred every time; overlay in tests without a runner).
   Future<void> _openSettings() async {
     OpenPopups.closeAll();
-    if (NativeWindow.multiWindow &&
-        await NativeWindow.instance.openWindow(
-          'settings',
-          // 13 S19g: the size of the look's page at the text step in use
-          SettingsWindow.openSizeFor(_ui),
-          centre: true,
-          title: 'Settings',
-        ) !=
-            null) {
+    if (_openingSettings) {
       return;
+    }
+    if (NativeWindow.multiWindow) {
+      _openingSettings = true;
+      try {
+        if (await NativeWindow.instance.openWindow(
+              'settings',
+              // 13 S19g: the size of the look's page at the text step in use
+              SettingsWindow.openSizeFor(_ui),
+              centre: true,
+              title: 'Settings',
+            ) !=
+            null) {
+          return;
+        }
+      } finally {
+        _openingSettings = false;
+      }
     }
     if (!mounted) {
       return;
@@ -1085,9 +1106,7 @@ class _ServersWindowState extends State<ServersWindow> with WidgetsBindingObserv
       if (DebugLog.enabled) {
         DebugLog.log('win', 'close kind=settings overlay=true');
       }
-      if (e.mounted) {
-        e.remove();
-      }
+      e.remove();
       e.dispose();
       if (identical(_settingsHere, e)) {
         _settingsHere = null;
@@ -1230,6 +1249,7 @@ class _ServersWindowState extends State<ServersWindow> with WidgetsBindingObserv
 
   /// The Server info panels inside this window by row key, where there is no runner.
   final Map<String, OverlayEntry> _infoHere = <String, OverlayEntry>{};
+  final Map<String, VoidCallback> _closeInfoHere = <String, VoidCallback>{};
 
   /// Server info window of a row (06 S0): its own top-level window, one per server (the same server again: its window comes
   /// to the front), in the middle of the screen every time, size kept; where there is no runner (tests) inside this window.
@@ -1238,11 +1258,21 @@ class _ServersWindowState extends State<ServersWindow> with WidgetsBindingObserv
     final first = _ui.infoSize;
     final open = first + Offset(_ui.infoCvars ? UiSettings.infoCvarsWidth : 0, 0);
     final shift = WindowViews.instance.infoShift(kind);
-    if (NativeWindow.multiWindow && await NativeWindow.instance.openWindow(kind, open, centre: true, shift: shift, title: infoWindowName, fill: infoWindowFill(r)) != null) {
-      return;
-    }
     // not by the window kind: servers without an address share one
     final key = r.key;
+    if (_openingInfo.contains(key)) {
+      return;
+    }
+    if (NativeWindow.multiWindow) {
+      _openingInfo.add(key);
+      try {
+        if (await NativeWindow.instance.openWindow(kind, open, centre: true, shift: shift, title: infoWindowName, fill: infoWindowFill(r)) != null) {
+          return;
+        }
+      } finally {
+        _openingInfo.remove(key);
+      }
+    }
     if (!mounted || _infoHere.containsKey(key)) {
       return;
     }
@@ -1259,10 +1289,9 @@ class _ServersWindowState extends State<ServersWindow> with WidgetsBindingObserv
       }
       if (identical(_infoHere[key], e)) {
         _infoHere.remove(key);
+        _closeInfoHere.remove(key);
       }
-      if (e.mounted) {
-        e.remove();
-      }
+      e.remove();
       e.dispose();
     }
 
@@ -1351,8 +1380,9 @@ class _ServersWindowState extends State<ServersWindow> with WidgetsBindingObserv
         ),
       ),
     );
-    _infoHere[key] = e;
     overlay.insert(e);
+    _infoHere[key] = e;
+    _closeInfoHere[key] = close;
   }
 
   /// Check runs (`--show=view-stress`, offscreen only): further windows opened and closed 100 times, the same server
@@ -1822,25 +1852,53 @@ class _ServersWindowState extends State<ServersWindow> with WidgetsBindingObserv
 
     MenuEntry entry(String label, VoidCallback? onTap) => MenuEntry(label, key: ValueKey<String>('game-menu:$label'), enabled: onTap != null, onTap: onTap);
     void install({LibraryEntry? existing}) => unawaited(() async {
-      LibraryEntry? toLaunch;
+      final installedFlows = flows!;
+      final installedLib = lib!;
+      final launcher = widget.launcher;
+      final gameKey = d!.key;
       await runInDialogWindow(
         context,
         title: 'Install',
         size: const Size(440, 556),
+        modal: false,
+        windowKey: existing == null ? 'install:$gameKey' : 'install:$gameKey:${existing.id}',
         run: (host) async {
-          await flows!.install(
+          await installedFlows.install(
             host,
-            d!.key,
+            gameKey,
             existing: existing,
-            onLaunch: (g) {
-              toLaunch = g;
+            onLaunch: (g) async {
+              final missing = installedFlows.checkMissingExecutable(g);
+              if (missing != null) {
+                if (host.mounted) {
+                  await installedFlows.showMissingExe(host, g, info: missing);
+                } else if (mounted) {
+                  await installedFlows.showMissingExe(context, g, info: missing);
+                }
+                return;
+              }
+              if (!await installedFlows.beforeLaunch(host, g)) {
+                return;
+              }
+              final err = await launchEntry(installedLib, launcher, g);
+              if (err != null && err.isNotEmpty) {
+                if (GamesFlows.isMissingExeError(err)) {
+                  if (host.mounted) {
+                    await installedFlows.showMissingExe(host, g);
+                  } else if (mounted) {
+                    await installedFlows.showMissingExe(context, g);
+                  }
+                } else if (mounted) {
+                  _m.note = err;
+                  _m.touched();
+                } else if (host.mounted) {
+                  await installedFlows.showLaunchError(host, g, err);
+                }
+              }
             },
           );
         },
       );
-      if (toLaunch != null && mounted) {
-        await _launchInstalledEntry(toLaunch!);
-      }
     }());
     // 05 L28c, 08 G0f: the game entries are actions of the core's table, each with its one handler, under the names of
     // this menu (gameMenuName). Launch and the shortcut are lit for a game with an entry: one that cannot start says why
@@ -2242,12 +2300,14 @@ class _ServersWindowState extends State<ServersWindow> with WidgetsBindingObserv
       if (tab == 0) {
         await _rcon.send('status');
       } else if (tab == 1) {
-        await _rcon.loadPlayers();
+        await _rcon.startLog();
       } else if (tab == 2) {
-        await _rcon.loadMaps();
+        await _rcon.loadPlayers();
       } else if (tab == 3) {
+        await _rcon.loadMaps();
+      } else if (tab == 4) {
         await _rcon.loadBans();
-      } else if (tab >= 4) {
+      } else if (tab >= 5) {
         await _rcon.startLog();
       }
     }());
@@ -2257,7 +2317,17 @@ class _ServersWindowState extends State<ServersWindow> with WidgetsBindingObserv
   void _emptyMenu(Offset at) {
     const undo = ValueKey<String>('empty-menu:undo');
     if (_m.tab == ServersTab.history) {
+      final steamHist = widget.files?.steamHistory() ?? const <String>[];
       showMenuAt(context, at, <MenuEntry>[
+        MenuEntry(
+          'Import Steam history',
+          enabled: steamHist.isNotEmpty,
+          onTap: () => showNote(
+            context,
+            'Import Steam history',
+            [for (final f in steamHist) _m.importSteamHistoryToHistory(widget.files!.read(f))].join('\n'),
+          ),
+        ),
         MenuEntry('Export history...', enabled: _m.history.all.isNotEmpty, onTap: () => showExportHistory(context, _m, widget.files)),
         MenuEntry('Undo remove', key: undo, enabled: _m.canUndoHistoryRemove, onTap: _m.undoHistoryRemove),
         if (hostHasDesktop) ...<MenuEntry>[
@@ -2292,7 +2362,13 @@ class _ServersWindowState extends State<ServersWindow> with WidgetsBindingObserv
     // a WARDOGS row has a join code in the place of an address
     final codes = rows.every(_m.isWardogsRow);
     bool canRefreshRow(ListRow x) {
-      if (!hostHasDesktop || x.rec.invite.isNotEmpty || x.rec.host.isEmpty || x.rec.port <= 0) {
+      if (!hostHasDesktop) {
+        return false;
+      }
+      if (_m.isWardogsRow(x)) {
+        return true;
+      }
+      if (x.rec.invite.isNotEmpty || x.rec.host.isEmpty || x.rec.port <= 0) {
         return false;
       }
       final d = _m.catalog.byName(x.rec.game);
@@ -2856,10 +2932,11 @@ class _ServersWindowState extends State<ServersWindow> with WidgetsBindingObserv
                                 children: <Widget>[
                                   if (tab == ServersTab.lists) PasteBar(model: _m),
                                   Expanded(child: LayoutBuilder(builder: (context, area) => _listAndBands(area, actions, empty))),
-                                  // rows/progress changing redraw the count/progress line only, not the whole window
-                                  ListenableBuilder(
-                                    listenable: Listenable.merge(<Listenable>[_m.rowsTick, _m.progressTick]),
-                                    builder: (context, _) => ButtonRow(
+                                  // rows/progress changing redraw the count/progress line only when footer state actually changes
+                                  _ButtonRowHost(
+                                    model: _m,
+                                    retryingOf: () => _join.retrying?.address ?? '',
+                                    builder: (context) => ButtonRow(
                                       model: _m,
                                       filtersOn: _ui.filters,
                                       onFilters: () => _setFilters(!_ui.filters),
@@ -2949,9 +3026,10 @@ class _ServersWindowState extends State<ServersWindow> with WidgetsBindingObserv
                 },
               ),
             ),
-            ListenableBuilder(
-              listenable: _m.rowsTick,
-              builder: (context, _) => NavBar(
+            _NavBarHost(
+              model: _m,
+              gamesSubOf: () => widget.hasGames ? (widget.designSample ? '1 update' : _updatesLine()) : 'Desktop',
+              builder: (context) => NavBar(
                 selected: 1,
                 onSelect: (i) {
                   if (i == 0) {
@@ -3058,7 +3136,7 @@ class _ServersWindowState extends State<ServersWindow> with WidgetsBindingObserv
               onResize: (dy) => drag(Band.rcon, dy),
               onResizeEnd: () => _endBand(Band.rcon),
               onCollapse: () => _setRcon(false),
-              onConnectServer: () => _connect(_rcon.row),
+              onConnectServer: _connect,
             ),
             Band.filters => FilterBand(
               model: _m,
@@ -3228,6 +3306,162 @@ class _SidebarHostState extends State<_SidebarHost> {
     if (m.scanning) {
       _lastScanTick = m.mono();
     }
+    if (next != _sig) {
+      _sig = next;
+      setState(() {});
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.builder(context);
+}
+
+/// Hosts [NavBar] and listens to [ServersModel.rowsTick], rebuilding only when the displayed listed count,
+/// playing text, or Games update indicator actually changed.
+class _NavBarHost extends StatefulWidget {
+  const _NavBarHost({
+    required this.model,
+    required this.gamesSubOf,
+    required this.builder,
+  });
+
+  final ServersModel model;
+  final String? Function() gamesSubOf;
+  final WidgetBuilder builder;
+
+  @override
+  State<_NavBarHost> createState() => _NavBarHostState();
+}
+
+class _NavBarHostState extends State<_NavBarHost> {
+  Object? _sig;
+
+  Object _computeSig() => (
+    widget.model.view.length,
+    widget.model.playing,
+    widget.gamesSubOf(),
+  );
+
+  @override
+  void initState() {
+    super.initState();
+    _sig = _computeSig();
+    widget.model.rowsTick.addListener(_onTick);
+  }
+
+  @override
+  void didUpdateWidget(_NavBarHost oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.model != widget.model) {
+      oldWidget.model.rowsTick.removeListener(_onTick);
+      widget.model.rowsTick.addListener(_onTick);
+    }
+    _sig = _computeSig();
+  }
+
+  @override
+  void dispose() {
+    widget.model.rowsTick.removeListener(_onTick);
+    super.dispose();
+  }
+
+  void _onTick() {
+    if (!mounted) return;
+    final next = _computeSig();
+    if (next != _sig) {
+      _sig = next;
+      setState(() {});
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.builder(context);
+}
+
+/// Hosts [ButtonRow] and filters [ServersModel.rowsTick] / [ServersModel.progressTick] so in-place ping/player
+/// updates that do not change footer counts, status, note, or selection skip rebuilding the footer bar.
+class _ButtonRowHost extends StatefulWidget {
+  const _ButtonRowHost({
+    required this.model,
+    required this.retryingOf,
+    required this.builder,
+  });
+
+  final ServersModel model;
+  final String Function() retryingOf;
+  final WidgetBuilder builder;
+
+  @override
+  State<_ButtonRowHost> createState() => _ButtonRowHostState();
+}
+
+class _ButtonRowHostState extends State<_ButtonRowHost> {
+  Object? _sig;
+
+  Object _computeSig() {
+    final m = widget.model;
+    final g = m.tab == ServersTab.internet ? m.internetList : null;
+    final (shown, fakes) = m.tab == ServersTab.lists ? (m.view.length, 0) : m.counts;
+    final status = !m.scanning
+        ? ''
+        : switch (m.tab) {
+            ServersTab.internet => g?.statusLine ?? '',
+            ServersTab.lan => m.lan.statusLine,
+            _ => 'Updating servers ...',
+          };
+    final atMs = switch (m.tab) {
+      ServersTab.internet => g?.at?.millisecondsSinceEpoch ?? -1,
+      ServersTab.lan => m.lan.at?.millisecondsSinceEpoch ?? -1,
+      _ => m.viewStructureGen,
+    };
+    return (
+      m.tab,
+      m.game,
+      m.scanning,
+      status,
+      g?.listed ?? 0,
+      shown,
+      fakes,
+      m.ignoredHere,
+      atMs,
+      footerNote(m),
+      m.noteLeft != null,
+      widget.retryingOf(),
+      m.selection.isEmpty,
+      m.activeFilterSuffix,
+    );
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _sig = _computeSig();
+    widget.model.rowsTick.addListener(_onTick);
+    widget.model.progressTick.addListener(_onTick);
+  }
+
+  @override
+  void didUpdateWidget(_ButtonRowHost oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.model != widget.model) {
+      oldWidget.model.rowsTick.removeListener(_onTick);
+      oldWidget.model.progressTick.removeListener(_onTick);
+      widget.model.rowsTick.addListener(_onTick);
+      widget.model.progressTick.addListener(_onTick);
+    }
+    _sig = _computeSig();
+  }
+
+  @override
+  void dispose() {
+    widget.model.rowsTick.removeListener(_onTick);
+    widget.model.progressTick.removeListener(_onTick);
+    super.dispose();
+  }
+
+  void _onTick() {
+    if (!mounted) return;
+    final next = _computeSig();
     if (next != _sig) {
       _sig = next;
       setState(() {});

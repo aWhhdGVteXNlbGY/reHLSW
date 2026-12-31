@@ -321,5 +321,63 @@ players :  12 active (32 max)
         throwsA(isA<RconError>().having((e) => e.message, 'm', contains('No answer from the server'))),
       );
     });
+
+    test('GoldSrc echo sentinel matches ReHLDS trailing-space echo and missing-newline prior output', () async {
+      final clock = FakeClock();
+      final net = FakeNetwork(clock);
+      final probe1 = Random(91);
+      final m1 = 'rehlsw-end-${[for (var i = 0; i < 16; i++) probe1.nextInt(16).toRadixString(16)].join()}';
+      net.udpServer('127.0.0.1', 27023)
+        ..on([..._ff, ...latin1.encode('challenge rcon\n')], [
+          [..._ff, ...latin1.encode('challenge rcon 101\n')],
+        ])
+        ..onPrefix([..._ff, ...latin1.encode('rcon 101 "pw" status')], [
+          [..._ff, 0x6C, ...latin1.encode('hostname: ReHLDS\n0 users\n'), 0],
+        ])
+        ..onPrefix([..._ff, ...latin1.encode('rcon 101 "pw" echo $m1')], [
+          // Real HLDS/ReHLDS Cmd_Echo_f always appends a trailing space before LF.
+          [..._ff, 0x6C, ...latin1.encode('$m1 \n'), 0],
+        ]);
+      final cl1 = RconClient(net, clock, '127.0.0.1', 27023, 'pw', _hlSet(), hlEchoSentinel: true, random: Random(91));
+      final out1 = await clock.run(cl1.connect);
+      expect(out1, 'hostname: ReHLDS\n0 users\n');
+      expect(out1.contains('rehlsw-end-'), isFalse);
+
+      // Command output without trailing newline followed by a separate UDP echo packet with trailing spaces + CRLF.
+      final probe2 = Random(92);
+      final m2 = 'rehlsw-end-${[for (var i = 0; i < 16; i++) probe2.nextInt(16).toRadixString(16)].join()}';
+      net.udpServer('127.0.0.1', 27024)
+        ..on([..._ff, ...latin1.encode('challenge rcon\n')], [
+          [..._ff, ...latin1.encode('challenge rcon 102\n')],
+        ])
+        ..onPrefix([..._ff, ...latin1.encode('rcon 102 "pw" stats')], [
+          [..._ff, 0x6C, ...latin1.encode('CPU In Out'), 0],
+        ])
+        ..onPrefix([..._ff, ...latin1.encode('rcon 102 "pw" echo $m2')], [
+          [..._ff, 0x6C, ...latin1.encode('$m2  \r\n'), 0],
+        ]);
+      final cl2 = RconClient(net, clock, '127.0.0.1', 27024, 'pw', _hlSet(), hlEchoSentinel: true, random: Random(92));
+      final out2 = await clock.run(() => cl2.exec('stats'));
+      expect(out2, 'CPU In Out\n');
+      expect(out2.contains('rehlsw-end-'), isFalse);
+    });
+
+    test('GoldSrc incomplete split packet throws Incomplete answer instead of silent empty success', () async {
+      final clock = FakeClock();
+      final net = FakeNetwork(clock);
+      final frag0 = _hlSplitPacket(0x22334455, 0, 2, [..._ff, 0x6C, ...latin1.encode('part0')]);
+      net.udpServer('127.0.0.1', 27025)
+        ..on([..._ff, ...latin1.encode('challenge rcon\n')], [
+          [..._ff, ...latin1.encode('challenge rcon 103\n')],
+        ])
+        ..onPrefix([..._ff, ...latin1.encode('rcon 103 "pw" status')], [
+          frag0,
+        ]);
+      final cl = RconClient(net, clock, '127.0.0.1', 27025, 'pw', _hlSet());
+      await expectLater(
+        clock.run(() => cl.exec('status')),
+        throwsA(isA<RconError>().having((e) => e.message, 'm', contains('Incomplete answer'))),
+      );
+    });
   });
 }

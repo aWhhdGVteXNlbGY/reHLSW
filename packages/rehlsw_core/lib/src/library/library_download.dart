@@ -322,9 +322,17 @@ typedef ChunkInflaterFactory = ChunkInflater Function();
 /// Compression wrapping a tar stream.
 enum TarCompression { none, gz, bz2, xz }
 
-/// Where a zip entry of an item lands (G33); null = not taken. The client itself passes with [allowPrograms].
+/// Ownership marker written inside reHLSW-managed staging directories so pre-existing neighbor folders are never deleted blindly.
+const String stageOwnerMarker = '.rehlsw-stage';
+
+/// True when [dir] does not exist, is empty, or carries reHLSW's staging ownership marker.
+bool isOwnedStageDir(LibFs fs, String dir) =>
+    !fs.dirExists(dir) || fs.exists(pjoin(dir, stageOwnerMarker)) || (fs.files(dir).isEmpty && fs.dirs(dir).isEmpty);
+
+/// Where a zip entry of an item lands (G33), or null when not taken. Absolute paths are refused before strip or flatten.
 String? placeEntry(ClientItem it, String entry, {bool allowPrograms = false, bool allowLibraries = false}) {
-  var e = entry.replaceAll(r'\', '/').replaceFirst(RegExp(r'^/+'), '');
+  if (entry.startsWith('/') || entry.startsWith(r'\')) return null;
+  var e = entry.replaceAll(r'\', '/');
   // tar names often start with ./ (neoRTCW): the dot folders go
   if (e.contains('./')) e = [for (final x in e.split('/')) if (x != '.') x].join('/');
   if (e.isEmpty || e.endsWith('/')) return null;
@@ -348,13 +356,13 @@ String? placeEntry(ClientItem it, String entry, {bool allowPrograms = false, boo
   return flat(e);
 }
 
-/// A safe relative place: no "..", empty part or colon; no name Windows cuts or maps elsewhere (a NUL or control character,
-/// `<>"|?*`, a trailing dot or blank, a device name like CON or com1.txt).
+/// A safe relative place: no "..", empty part or colon, and no name Windows cuts or maps elsewhere (NUL, DEL, control
+/// character, `<>"|?*`, trailing dot or blank, or a device name like CON or com1.txt).
 bool safeRelative(String rel) =>
     rel.isNotEmpty && !rel.startsWith('/') && !rel.split('/').any((x) => x == '..' || x.isEmpty || x.contains(':') || !_winNameOk(x));
 
 /// A backslash is a separator for Windows, so a relative path is written with `/` only.
-final RegExp _winBad = RegExp(r'[\x00-\x1F<>"|?*\\]|[. ]$');
+final RegExp _winBad = RegExp(r'[\x00-\x1F\x7F<>"|?*\\]|[. ]$');
 
 /// Device names as 16 X51 lists them: also the console devices, COM and LPT with a superscript digit, blanks before the dot.
 final RegExp _winDevice = RegExp('^(con|prn|aux|nul|conin\\\$|conout\\\$|com[0-9\u00B9\u00B2\u00B3]|lpt[0-9\u00B9\u00B2\u00B3]) *(\\..*)?\$', caseSensitive: false);
@@ -362,13 +370,20 @@ bool _winNameOk(String x) => !_winBad.hasMatch(x) && !_winDevice.hasMatch(x.trim
 
 /// One entry of a zip's central directory.
 class ZipEntry {
-  const ZipEntry(this.name, this.method, this.packedSize, this.size, this.localOffset);
+  const ZipEntry(this.name, this.method, this.packedSize, this.size, this.localOffset, {this.externalFileAttributes = 0});
   final String name;
-  final int method, packedSize, size, localOffset;
+  final int method, packedSize, size, localOffset, externalFileAttributes;
+
+  /// True when the upper 16 bits of [externalFileAttributes] carry POSIX S_IFLNK (0xA000).
+  bool get isUnixSymlink => ((externalFileAttributes >> 16) & 0xF000) == 0xA000;
 }
 
-/// Zip entries are taken up to this size (stored ones are copied in parts, deflated ones unpacked whole).
+/// Zip entries are taken up to this size (large entries stream in 1 MB chunks, smaller ones may read in memory).
 const int maxZipEntryBytes = maxDownloadBytes;
+
+/// Maximum packed or unpacked size allowed for a single in-memory [zipReadOf] read.
+const int maxInMemoryZipBytes = 16 * 1024 * 1024;
+const int _zipStreamThreshold = 1 << 20;
 const int _maxCentralDirectory = 16 * 1024 * 1024;
 
 /// The central directory of a zip (no zip64), bounded: at most [maxEntries]; null when broken.
@@ -403,9 +418,9 @@ List<ZipEntry>? zipDirectoryOf(ByteSource src, {int maxEntries = maxUnpackedFile
     if (pos + 46 > data.length || bd.getUint32(pos, Endian.little) != 0x02014b50) return null;
     final method = bd.getUint16(pos + 10, Endian.little), nl = bd.getUint16(pos + 28, Endian.little);
     final el = bd.getUint16(pos + 30, Endian.little), cl = bd.getUint16(pos + 32, Endian.little);
-    final cs = bd.getUint32(pos + 20, Endian.little), us = bd.getUint32(pos + 24, Endian.little), lo = bd.getUint32(pos + 42, Endian.little);
+    final cs = bd.getUint32(pos + 20, Endian.little), us = bd.getUint32(pos + 24, Endian.little), extAttr = bd.getUint32(pos + 38, Endian.little), lo = bd.getUint32(pos + 42, Endian.little);
     if (pos + 46 + nl > data.length || cs == 0xFFFFFFFF || us == 0xFFFFFFFF) return null;
-    out.add(ZipEntry(utf8.decode(Uint8List.sublistView(data, pos + 46, pos + 46 + nl), allowMalformed: true), method, cs, us, lo));
+    out.add(ZipEntry(utf8.decode(Uint8List.sublistView(data, pos + 46, pos + 46 + nl), allowMalformed: true), method, cs, us, lo, externalFileAttributes: extAttr));
     pos += 46 + nl + el + cl;
   }
   return out;
@@ -427,8 +442,10 @@ typedef BoundedInflate = Uint8List? Function(Uint8List packed, int max);
 /// The bytes of one entry (stored or deflate), exactly its size; null when broken.
 Uint8List? zipRead(Uint8List data, ZipEntry e, BoundedInflate inflate) => zipReadOf(BytesSource(data), e, inflate);
 
-Uint8List? zipReadOf(ByteSource src, ZipEntry e, BoundedInflate inflate) {
-  if (e.size > maxZipEntryBytes || e.packedSize > maxZipEntryBytes) return null;
+Uint8List? zipReadOf(ByteSource src, ZipEntry e, BoundedInflate inflate, {int maxInMemory = maxInMemoryZipBytes}) {
+  final cap = maxInMemory < maxZipEntryBytes ? maxInMemory : maxZipEntryBytes;
+  if (e.size < 0 || e.packedSize < 0 || e.size > cap || e.packedSize > cap) return null;
+  if (e.method == 0 && e.size != e.packedSize) return null;
   final start = zipEntryStart(src, e);
   if (start == null) return null;
   final raw = src.read(start, e.packedSize);
@@ -494,19 +511,23 @@ Future<int?> diskSizeOf(Downloader d, ClientItem it, ReleaseAsset a, {bool allow
 /// What an install of zips does on disk, staged (G31, G33, X53): every file goes into a staging folder next to the target, then
 /// all are moved in; a failure removes the staging folder and touches nothing else.
 class StagedFiles {
-  StagedFiles(this.fs, this.target) : stage = '$target.part' {
+  StagedFiles(this.fs, this.target, {String? stageDir}) : stage = stageDir ?? '$target.part' {
+    if (fs.dirExists(stage) && !isOwnedStageDir(fs, stage)) {
+      throw DownloadRefused('Refusing to remove pre-existing folder $stage that was not created by reHLSW.', kind: DownloadFailureKind.localDisk);
+    }
     fs.deleteTree(stage);
   }
 
-  /// Resumes staging into an existing `$target.part` directory (used by worker isolates).
+  /// Resumes staging into an existing staging directory (used by worker isolates).
   StagedFiles.resume(
     this.fs,
     this.target, {
+    String? stageDir,
     Iterable<String> files = const <String>[],
     Iterable<String> executables = const <String>[],
     this.bytes = 0,
     int entries = 0,
-  }) : stage = '$target.part',
+  }) : stage = stageDir ?? '$target.part',
        _entries = entries {
     this.files.addAll(files);
     this.executables.addAll(executables);
@@ -564,6 +585,9 @@ class StagedFiles {
     if (dir == null) throw DownloadRefused('${it.name}: not a zip file or too many entries.');
     var n = 0;
     for (final e in dir) {
+      if (e.isUnixSymlink || e.name.startsWith('/') || e.name.startsWith(r'\')) {
+        throw DownloadRefused('Path not safe: ${e.name}');
+      }
       final rel = placeEntry(it, e.name, allowPrograms: allowPrograms, allowLibraries: libs);
       if (rel == null) continue;
       if (!safeRelative(rel)) throw DownloadRefused('Path not safe: ${e.name}');
@@ -571,15 +595,19 @@ class StagedFiles {
       if (bytes > maxUnpackedBytes) throw const DownloadRefused('The packages are bigger than allowed.');
       if (files.length >= maxUnpackedFiles || _entries >= maxUnpackedFiles) throw const DownloadRefused('Too many files.');
       _entries++;
-      if (e.size > maxZipEntryBytes) throw DownloadRefused('${it.name}: an entry is bigger than allowed.');
-      if (e.method == 8 && e.size > 1 << 20 && stream != null) {
+      if (e.size > maxZipEntryBytes || e.packedSize > maxZipEntryBytes) throw DownloadRefused('${it.name}: an entry is bigger than allowed.');
+      final shouldStream = e.size > _zipStreamThreshold || e.packedSize > _zipStreamThreshold;
+      if (e.method == 8 && shouldStream && stream != null) {
         final r = _inflateTo(zip, e, rel, stream(), allowPrograms, allowLibraries: libs);
         if (r == null) continue;
         files.add(rel);
         n++;
         continue;
       }
-      if (e.method == 0 && e.size > 1 << 20) {
+      if (e.method == 0 && e.size != e.packedSize) {
+        throw DownloadRefused('${it.name}: the zip is damaged.');
+      }
+      if (e.method == 0 && shouldStream) {
         final start = zipEntryStart(zip, e);
         if (start == null) throw DownloadRefused('${it.name}: the zip is damaged.');
         if (!allowPrograms && !_libAllowed(rel, libs) && looksLikeProgram(zip.read(start, 4))) continue;
@@ -641,6 +669,9 @@ class StagedFiles {
     var n = 0;
     for (final e in dir) {
       await _maybeYield(sw, cancelled);
+      if (e.isUnixSymlink || e.name.startsWith('/') || e.name.startsWith(r'\')) {
+        throw DownloadRefused('Path not safe: ${e.name}');
+      }
       final rel = placeEntry(it, e.name, allowPrograms: allowPrograms, allowLibraries: libs);
       if (rel == null) continue;
       if (!safeRelative(rel)) throw DownloadRefused('Path not safe: ${e.name}');
@@ -648,8 +679,9 @@ class StagedFiles {
       if (bytes > maxUnpackedBytes) throw const DownloadRefused('The packages are bigger than allowed.');
       if (files.length >= maxUnpackedFiles || _entries >= maxUnpackedFiles) throw const DownloadRefused('Too many files.');
       _entries++;
-      if (e.size > maxZipEntryBytes) throw DownloadRefused('${it.name}: an entry is bigger than allowed.');
-      if (e.method == 8 && e.size > 1 << 20 && stream != null) {
+      if (e.size > maxZipEntryBytes || e.packedSize > maxZipEntryBytes) throw DownloadRefused('${it.name}: an entry is bigger than allowed.');
+      final shouldStream = e.size > _zipStreamThreshold || e.packedSize > _zipStreamThreshold;
+      if (e.method == 8 && shouldStream && stream != null) {
         final r = await _inflateToAsync(zip, e, rel, stream(), allowPrograms, sw, cancelled, onProgress, allowLibraries: libs);
         if (r == null) continue;
         files.add(rel);
@@ -657,7 +689,10 @@ class StagedFiles {
         onProgress?.call(files.length, bytes);
         continue;
       }
-      if (e.method == 0 && e.size > 1 << 20) {
+      if (e.method == 0 && e.size != e.packedSize) {
+        throw DownloadRefused('${it.name}: the zip is damaged.');
+      }
+      if (e.method == 0 && shouldStream) {
         final start = zipEntryStart(zip, e);
         if (start == null) throw DownloadRefused('${it.name}: the zip is damaged.');
         if (!allowPrograms && !_libAllowed(rel, libs) && looksLikeProgram(zip.read(start, 4))) continue;
@@ -804,6 +839,12 @@ class StagedFiles {
       fs.delete(p);
       throw DownloadRefused('$rel: the zip is damaged.');
     }
+    if (!headChecked) {
+      _checkReplace(rel, allowPrograms, allowLibraries: allowLibraries);
+      p = _prepareStageFile(rel);
+      final emptyWriter = fs.openWrite(p);
+      emptyWriter.close();
+    }
     return rel;
   }
 
@@ -861,6 +902,12 @@ class StagedFiles {
     if (got != e.size) {
       fs.delete(p);
       throw DownloadRefused('$rel: the zip is damaged.');
+    }
+    if (!headChecked) {
+      _checkReplace(rel, allowPrograms, allowLibraries: allowLibraries);
+      p = _prepareStageFile(rel);
+      final emptyWriter = fs.openWrite(p);
+      emptyWriter.close();
     }
     return rel;
   }
@@ -1000,6 +1047,11 @@ class StagedFiles {
 
   String _prepareStageFile(String rel) {
     final stageReal = _verifyWorkDir(stage);
+    final marker = pjoin(stage, stageOwnerMarker);
+    if (!fs.exists(marker)) {
+      final mw = fs.openWrite(marker);
+      mw.close();
+    }
     return _prepareDirInside(stage, stageReal, rel);
   }
 
@@ -1478,6 +1530,9 @@ class _TarReader {
       if (size == 0) _endEntry();
       return;
     }
+    if (name.startsWith('/') || name.startsWith(r'\')) {
+      throw DownloadRefused('Path not safe: $name');
+    }
     final rel = placeEntry(it, name, allowPrograms: allowPrograms, allowLibraries: allowLibraries);
     if (rel != null) {
       if (!safeRelative(rel)) throw DownloadRefused('Path not safe: $name');
@@ -1641,6 +1696,65 @@ String iwadFor(String gameKey, String options, Set<String> files) {
   return quoteArgs(t);
 }
 
+/// Appends missing flag groups from [manifestOptions] to [current] without duplicating existing flags.
+String _mergeManifestOptions(String current, String manifestOptions) {
+  final trimmed = current.trim();
+  if (trimmed.isEmpty) return manifestOptions;
+
+  const setFlags = <String>{'+set', '+seta', '+setu', '+sets'};
+  const repeatableFlags = <String>{'+exec', '-file', '+bind', '-mod'};
+
+  String groupKey(List<String> tokens, int start, int end) {
+    final flag = tokens[start].toLowerCase();
+    if (setFlags.contains(flag) && start + 1 < end) {
+      return '$flag ${tokens[start + 1].toLowerCase()}';
+    }
+    if (repeatableFlags.contains(flag)) {
+      return [for (var j = start; j < end; j++) tokens[j].toLowerCase()].join('\x00');
+    }
+    return flag;
+  }
+
+  final existing = splitOptions(trimmed);
+  final existingKeys = <String>{};
+  final existingPlain = <String>{};
+  for (var i = 0; i < existing.length;) {
+    final tok = existing[i];
+    if (tok.startsWith('-') || tok.startsWith('+')) {
+      var end = i + 1;
+      while (end < existing.length && !existing[end].startsWith('-') && !existing[end].startsWith('+')) {
+        end++;
+      }
+      existingKeys.add(groupKey(existing, i, end));
+      i = end;
+    } else {
+      existingPlain.add(tok.toLowerCase());
+      i++;
+    }
+  }
+
+  final incoming = splitOptions(manifestOptions);
+  final added = <String>[];
+  for (var i = 0; i < incoming.length;) {
+    final tok = incoming[i];
+    if (tok.startsWith('-') || tok.startsWith('+')) {
+      var end = i + 1;
+      while (end < incoming.length && !incoming[end].startsWith('-') && !incoming[end].startsWith('+')) {
+        end++;
+      }
+      final key = groupKey(incoming, i, end);
+      if (existingKeys.add(key)) {
+        added.addAll(incoming.sublist(i, end));
+      }
+      i = end;
+    } else {
+      if (existingPlain.add(tok.toLowerCase())) added.add(tok);
+      i++;
+    }
+  }
+  return added.isEmpty ? current : '$trimmed ${quoteArgs(added)}';
+}
+
 /// The steps after an install (G34): launch options, -iwad, launch of a kept item, the start settings written once, the join arguments.
 List<String> afterInstall(LibFs fs, LibraryEntry g, ClientManifest m, {bool keptItemInstalled = false, String newline = '\r\n'}) {
   final log = <String>[];
@@ -1648,9 +1762,12 @@ List<String> afterInstall(LibFs fs, LibraryEntry g, ClientManifest m, {bool kept
     g.launchOptions = g.launchOptions.trim().isEmpty ? m.launch : (g.launchOptions.contains(m.launch) ? g.launchOptions : '${g.launchOptions} ${m.launch}');
     log.add('Launch options: ${g.launchOptions}');
   }
-  if (m.options.isNotEmpty && !g.launchOptions.contains(m.options)) {
-    g.launchOptions = g.launchOptions.trim().isEmpty ? m.options : '${g.launchOptions} ${m.options}';
-    log.add('Launch options: ${g.launchOptions}');
+  if (m.options.isNotEmpty) {
+    final merged = _mergeManifestOptions(g.launchOptions, m.options);
+    if (merged != g.launchOptions) {
+      g.launchOptions = merged;
+      log.add('Launch options: ${g.launchOptions}');
+    }
   }
   if (m.iwads.isNotEmpty && !g.launchOptions.toLowerCase().contains('-iwad')) {
     final have = [for (final f in fs.files(g.path)) f.toLowerCase()];

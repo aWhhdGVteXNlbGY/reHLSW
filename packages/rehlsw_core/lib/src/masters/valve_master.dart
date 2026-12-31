@@ -31,6 +31,7 @@ class MasterContext {
       this.steamKey = '',
       this.feed,
       this.feedUrl = '',
+      this.wallNow,
       Blacklists? blacklists,
       this.bans,
       this.dropFakes = true,
@@ -55,6 +56,7 @@ class MasterContext {
   final String steamKey;
   final StaticFeed? feed;
   final String feedUrl;
+  final DateTime Function()? wallNow;
   final Blacklists blacklists;
 
   /// Optional host filter for region-filtered UDP probing; null probes all hosts.
@@ -998,7 +1000,7 @@ Future<MasterResult> _finishSteamRows(
 /// Tier 2: fetches the static CDN snapshot `<feedUrl>/<gameKey>.json.gz` and runs it through [_finishSteamRows].
 /// Returns null if the feed is invalid, unreachable, stale, or empty (caller falls back to community 0x31 masters).
 Future<MasterResult?> _staticFeed(MasterContext c, GameDef d, List<String> filters, MasterRun run) async {
-  final reader = c.feed ?? StaticFeed(c.env);
+  final reader = c.feed ?? StaticFeed(c.env, wallNow: c.wallNow);
   final norm = normalizeFeedUrl(c.feedUrl, allowLocal: reader.allowLocal);
   if (norm == null) return null;
   final host = Uri.tryParse(norm)?.host ?? 'feed';

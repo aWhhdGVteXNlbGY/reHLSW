@@ -254,6 +254,20 @@ Future<MasterResult> tribesNextMaster(QueryEnv env, GameDef d, String source, [M
 
 const String plutoniumUrl = 'https://plutonium.pw/api/servers';
 
+final RegExp _bareProtoVerRx = RegExp(r'^P\d+$');
+
+ServerRecord _enrichJsonVersion(ServerRecord live, Map<String, ServerRecord> byAddr) {
+  final lver = live.version.trim();
+  if (lver.isNotEmpty && !_bareProtoVerRx.hasMatch(lver)) return live;
+  final qp = live.queryPort > 0 ? live.queryPort : live.port;
+  final j = byAddr['${live.host}:$qp'] ?? byAddr['${live.host}:${live.port}'];
+  if (j == null) return live;
+  final jver = j.version.trim();
+  if (jver.isEmpty || _bareProtoVerRx.hasMatch(jver)) return live;
+  final merged = lver.isEmpty ? jver : '$jver ($lver)';
+  return live.copyWith(version: merged);
+}
+
 Future<MasterResult> plutoniumMaster(QueryEnv env, GameDef d, String source, [MasterRun run = const MasterRun()]) async {
   final game = sourceArg(source);
   final url = _listUrl(env, 'plutonium', plutoniumUrl);
@@ -275,44 +289,67 @@ Future<MasterResult> plutoniumMaster(QueryEnv env, GameDef d, String source, [Ma
   }
   if (jsonRows.isEmpty) return const MasterResult([], 'The Plutonium list has no servers of this game right now.');
   if (!run.collect) run.listed?.call(jsonRows);
-  final asked = await probeListed(env, d, [for (final r in jsonRows) Endpoint(r.host, r.port)], run);
+  final byAddr = <String, ServerRecord>{for (final r in jsonRows) '${r.host}:${r.port}': r};
+  final probeRun = run.found == null
+      ? run
+      : MasterRun(
+          collect: run.collect,
+          limit: run.limit,
+          progress: run.progress,
+          listed: run.listed,
+          found: (f) => run.found!(_enrichJsonVersion(f, byAddr)),
+          cancelled: run.cancelled,
+        );
+  final asked = [
+    for (final f in await probeListed(env, d, [for (final r in jsonRows) Endpoint(r.host, r.port)], probeRun))
+      _enrichJsonVersion(f, byAddr),
+  ];
   final got = {for (final f in asked) '${f.host}:${f.port}'};
+  final byQp = {for (final f in asked) '${f.host}:${f.queryPort > 0 ? f.queryPort : f.port}'};
   final rows = [
     ...asked,
     for (final r in jsonRows)
-      if (!got.contains('${r.host}:${r.port}')) r,
+      if (!got.contains('${r.host}:${r.port}') && !byQp.contains('${r.host}:${r.port}')) r,
   ];
   return MasterResult(rows, rows.isEmpty ? 'The list named servers but none answered.' : '');
 }
 
 // 333networks (rule 27).
 
-const int json333Pages = 80, json333Parallel = 6, json333PageMax = 4000000;
+const int json333PerPage = 1000, json333Pages = 80, json333Parallel = 6, json333PageMax = 4000000;
+
+/// Unescapes HTML angle-bracket entities emitted by 333networks' JSON endpoint.
+String _unescape333(String s) {
+  if (!s.contains('&')) return s;
+  final cut = s.length > TextSafe.maxIn ? s.substring(0, TextSafe.maxIn) : s;
+  return cut.replaceAll('&lt;', '<').replaceAll('&gt;', '>');
+}
 
 /// Like [json333], also reporting whether 333networks answered with a valid JSON list.
 Future<({List<ServerRecord> rows, bool answered})> json333Query(QueryEnv env, GameDef d, String gamename, [MasterRun run = const MasterRun()]) async {
   final res = <ServerRecord>[];
   var answered = false;
-  int parse(HttpAnswer? a) {
-    if (a == null || a.status < 200 || a.status > 299) return 0;
+  ({int total, int count}) parse(HttpAnswer? a) {
+    if (a == null || a.status < 200 || a.status > 299) return (total: 0, count: 0);
     final doc = boundedJson(utf8.decode(a.body, allowMalformed: true), maxChars: json333PageMax, maxDepth: 16);
-    if (doc is! List) return 0;
+    if (doc is! List) return (total: 0, count: 0);
     if (doc.isEmpty) {
       answered = true;
-      return 0;
+      return (total: 0, count: 0);
     }
-    if (doc[0] is! List) return 0;
+    if (doc[0] is! List) return (total: 0, count: 0);
     answered = true;
+    final list = doc[0] as List;
     final t = doc.length > 1 && doc[1] is Map ? (doc[1] as Map)['total'] : null;
     final total = t is int && t > 0 && t < 1 << 31 ? t : 0;
-    for (final e in doc[0] as List) {
+    for (final e in list) {
       if (e is! Map) continue;
-      String sx(String k, int max) => e[k] is String ? TextSafe.clean(e[k] as String, max) : '';
+      String sx(String k, int max) => e[k] is String ? TextSafe.clean(_unescape333(e[k] as String), max) : '';
       int ix(String k) => e[k] is int && (e[k] as int).abs() < 1 << 31 ? e[k] as int : 0;
       final ip = sx('ip', 64);
       final hp = ix('hostport'), qp = ix('queryport');
       if (v4Bytes(ip) == null || hp < 1 || hp > 65535 || qp < 0 || qp > 65535) continue;
-      if (res.length >= udpMasterCap) return 0;
+      if (res.length >= udpMasterCap) break;
       final name = sx('hostname', 120);
       res.add(ServerRecord(
         name: name.isNotEmpty ? name : ip,
@@ -327,22 +364,27 @@ Future<({List<ServerRecord> rows, bool answered})> json333Query(QueryEnv env, Ga
         queryPort: qp,
       ));
     }
-    return total;
+    return (total: total, count: list.length);
   }
 
-  String url(int page) => 'https://master.333networks.com/json/$gamename${page > 1 ? '?p=$page' : ''}';
+  String url(int page) => 'https://master.333networks.com/json/$gamename?r=$json333PerPage${page > 1 ? '&p=$page' : ''}';
   if (_json333GameRx.hasMatch(gamename) && !(run.cancelled?.call() ?? false)) {
-    final total = parse(await env.net.getUrl(url(1), maxBytes: json333PageMax, timeoutMs: 15000));
-    final pages = ((total + 49) ~/ 50).clamp(0, json333Pages);
-    var next = 2;
-    Future<void> worker() async {
-      while (next <= pages && !(run.cancelled?.call() ?? false)) {
-        final p = next++;
-        parse(await env.net.getUrl(url(p), maxBytes: json333PageMax, timeoutMs: 15000));
+    final page1 = parse(await env.net.getUrl(url(1), maxBytes: json333PageMax, timeoutMs: 15000));
+    final pages = page1.count > 0 && page1.total > page1.count
+        ? ((page1.total + page1.count - 1) ~/ page1.count).clamp(1, json333Pages)
+        : 1;
+    if (pages > 1 && res.length < udpMasterCap) {
+      var next = 2;
+      final workers = (pages - 1) < json333Parallel ? (pages - 1) : json333Parallel;
+      Future<void> worker() async {
+        while (next <= pages && res.length < udpMasterCap && !(run.cancelled?.call() ?? false)) {
+          final p = next++;
+          parse(await env.net.getUrl(url(p), maxBytes: json333PageMax, timeoutMs: 15000));
+        }
       }
-    }
 
-    await Future.wait([for (var i = 0; i < json333Parallel; i++) worker()]);
+      await Future.wait([for (var i = 0; i < workers; i++) worker()]);
+    }
   }
   final rows = masterRows(res);
   final out = run.collect ? rows : await pingRows(env, rows, cancelled: run.cancelled);
@@ -395,7 +437,30 @@ Future<MasterResult> mtaMaster(QueryEnv env, GameDef d, String source, [MasterRu
   if (a == null || a.status < 200 || a.status > 299) return const MasterResult([], 'The MTA master server did not answer.');
   final entries = parseMtaList(a.body);
   if (entries.isEmpty) return const MasterResult([], 'The MTA master list could not be read.');
-  final qeps = [for (final e in entries) if (e.port + 123 < 65536) Endpoint(e.host, e.port + 123)];
+  final byQuery = <Endpoint, MtaEntry>{};
+  for (final e in entries) {
+    final qp = e.port + 123;
+    if (qp < 65536) byQuery.putIfAbsent(Endpoint(e.host, qp), () => e);
+  }
+  final qeps = targets(byQuery.keys).take(run.limit).toList();
+  if (!run.collect && qeps.isNotEmpty) {
+    run.listed?.call([
+      for (final qp in qeps)
+        ServerRecord(
+          name: byQuery[qp]!.name,
+          game: d.name,
+          players: byQuery[qp]!.players,
+          max: byQuery[qp]!.max,
+          map: '',
+          pingMs: 0,
+          host: qp.host,
+          port: byQuery[qp]!.port,
+          password: byQuery[qp]!.password,
+          version: byQuery[qp]!.version,
+          queryPort: qp.port,
+        ),
+    ]);
+  }
   final rows = await probeListed(env, d, qeps, run);
   return MasterResult(rows, rows.isEmpty ? 'The master server listed servers but none answered.' : '');
 }
@@ -920,19 +985,25 @@ List<ServerRecord> parseIw4x(String json, GameDef d) {
     final name = TextSafe.clean(rawHost, 128).trim();
     final gt = s(item['gametype'], 32);
     final gtDisplay = s(item['gametype_display'], 48);
-    final mode = gt.isNotEmpty && d.modes != null ? tableMode(d, gt) : (gtDisplay.isNotEmpty ? gtDisplay : gt);
+    final mapped = gt.isNotEmpty && d.modes != null ? tableMode(d, gt) : '';
+    final mode = (mapped.isNotEmpty && mapped != gt) ? mapped : (gtDisplay.isNotEmpty ? gtDisplay : gt);
     final protoRaw = item['protocol'];
     final proto = protoRaw is int && protoRaw > 0 && protoRaw < 100000 ? protoRaw : 0;
     final ver = s(item['version'], 24);
     final version = ver.isNotEmpty ? ver : (proto > 0 ? 'P$proto' : '');
     final priv = item['isPrivate'];
     final locked = priv == 1 || priv == true || item['password'] == true;
+    final rawBots = item['bots'];
+    final parsedBots = rawBots is int ? rawBots : (rawBots is String ? tryInt(rawBots.trim()) : null);
+    final hasBots = parsedBots != null && parsedBots >= 0 && parsedBots <= 1000;
     out.add(ServerRecord(
       name: name.isNotEmpty ? name : '$ip:$port',
       game: d.name,
       players: n(item['clients']),
       max: n(item['sv_maxclients']),
-      bots: n(item['bots']),
+      bots: hasBots ? parsedBots : 0,
+      botsByServer: hasBots,
+      playersExcludeBots: true,
       map: s(item['mapname'], 64),
       folder: s(item['fs_game'], 64),
       mode: mode,
@@ -960,12 +1031,27 @@ Future<MasterResult> iw4xMaster(QueryEnv env, GameDef d, String source, [MasterR
   final list = parseIw4x(utf8.decode(a.body, allowMalformed: true), d).take(run.limit).toList();
   if (list.isEmpty) return const MasterResult([], 'The IW4x server list has no servers right now.');
   if (!run.collect) run.listed?.call(list);
-  final asked = await probeListed(env, d, [for (final x in list) Endpoint(x.host, x.port)], run);
+  final byAddr = <String, ServerRecord>{for (final x in list) '${x.host}:${x.port}': x};
+  final probeRun = run.found == null
+      ? run
+      : MasterRun(
+          collect: run.collect,
+          limit: run.limit,
+          progress: run.progress,
+          listed: run.listed,
+          found: (f) => run.found!(_enrichJsonVersion(f, byAddr)),
+          cancelled: run.cancelled,
+        );
+  final asked = [
+    for (final f in await probeListed(env, d, [for (final x in list) Endpoint(x.host, x.port)], probeRun))
+      _enrichJsonVersion(f, byAddr),
+  ];
   final got = {for (final f in asked) '${f.host}:${f.port}'};
+  final byQp = {for (final f in asked) '${f.host}:${f.queryPort > 0 ? f.queryPort : f.port}'};
   return MasterResult([
     ...asked,
     for (final x in list)
-      if (!got.contains('${x.host}:${x.port}')) x,
+      if (!got.contains('${x.host}:${x.port}') && !byQp.contains('${x.host}:${x.port}')) x,
   ]);
 }
 
@@ -990,8 +1076,9 @@ final Expando<Map<String, ({String etag, List<ServerRecord> rows})>> _wardogsEta
     Expando<Map<String, ({String etag, List<ServerRecord> rows})>>('wardogsEtagCache');
 final Expando<LinkedHashMap<String, ({int atMs, WardogsDetail detail})>> _wardogsDetailCache =
     Expando<LinkedHashMap<String, ({int atMs, WardogsDetail detail})>>('wardogsDetailCache');
-final Expando<Map<String, Completer<WardogsDetail?>>> _wardogsDetailInFlight =
-    Expando<Map<String, Completer<WardogsDetail?>>>('wardogsDetailInFlight');
+final Expando<Map<String, Completer<({WardogsDetail? detail, int? status, int? retryAfterSec})>>>
+    _wardogsDetailInFlight =
+    Expando<Map<String, Completer<({WardogsDetail? detail, int? status, int? retryAfterSec})>>>('wardogsDetailInFlight');
 final LinkedHashMap<String, String> _wardogsCanonicalIds = LinkedHashMap<String, String>();
 
 /// Parsed detail response from `GET https://api.wardogservers.com/v1/servers/{serverId}`.
@@ -1085,6 +1172,45 @@ bool _allowedWardogsDetailUrl(String url) {
 void clearWardogsDetailCache(QueryEnv env, {bool clearIdMap = false}) {
   _wardogsDetailCache[env]?.clear();
   if (clearIdMap) _wardogsCanonicalIds.clear();
+}
+
+/// Evicts cached detail entries for one WARDOGS [serverKey] in [env] so the next lookup fetches fresh data.
+void evictWardogsDetailCache(QueryEnv env, String serverKey) {
+  final cache = _wardogsDetailCache[env];
+  if (cache == null || cache.isEmpty) return;
+  final resolved = _resolveWardogsDetailIds(serverKey);
+  if (resolved.primary.isNotEmpty) cache.remove(resolved.primary);
+  if (resolved.fallback.isNotEmpty) cache.remove(resolved.fallback);
+}
+
+int? _parseRetryAfterSeconds(String? raw, DateTime? nowUtc) {
+  final t = (raw ?? '').trim();
+  if (t.isEmpty) return null;
+  final secs = tryInt(t);
+  if (secs != null) {
+    return secs <= 0 ? null : secs.clamp(1, 600);
+  }
+  final parsed = _parseHttpDateUtc(t);
+  if (parsed == null) return null;
+  final diff = parsed.difference(nowUtc ?? DateTime.now().toUtc()).inSeconds;
+  return diff <= 0 ? null : diff.clamp(1, 600);
+}
+
+DateTime? _parseHttpDateUtc(String raw) {
+  const months = <String, int>{
+    'jan': 1, 'feb': 2, 'mar': 3, 'apr': 4, 'may': 5, 'jun': 6,
+    'jul': 7, 'aug': 8, 'sep': 9, 'oct': 10, 'nov': 11, 'dec': 12,
+  };
+  final m = RegExp(
+    r'^[A-Za-z]{3},\s+(\d{1,2})\s+([A-Za-z]{3})\s+(\d{4})\s+(\d{2}):(\d{2}):(\d{2})\s+GMT$',
+    caseSensitive: false,
+  ).firstMatch(raw.trim());
+  if (m == null) return null;
+  final day = tryInt(m.group(1)), mon = months[m.group(2)!.toLowerCase()], year = tryInt(m.group(3));
+  final hh = tryInt(m.group(4)), mm = tryInt(m.group(5)), ss = tryInt(m.group(6));
+  if (day == null || mon == null || year == null || hh == null || mm == null || ss == null) return null;
+  if (day < 1 || day > 31 || hh > 23 || mm > 59 || ss > 59) return null;
+  return DateTime.utc(year, mon, day, hh, mm, ss);
 }
 
 /// In-game display names for WARDOGS map variants and Unreal world names.
@@ -1385,16 +1511,26 @@ String _wardogsDisplayMap(String raw) {
   return _wardogsMapNames[raw.toLowerCase()] ?? raw;
 }
 
-String _wardogsSkyFromItem(Map<dynamic, dynamic> item) {
+String _wardogsRawSkyFromItem(Map<dynamic, dynamic> item) {
   String s(Object? v, int max) => v is String ? TextSafe.clean(v, max).trim() : '';
   final rawMap = item['map'];
   final attrs = item['attributes'];
-  final rawSky = s(
+  var rawSky = s(
     item['sky'] ??
         (rawMap is Map ? rawMap['sky'] : null) ??
         (attrs is Map ? (attrs['Sky'] ?? attrs['sky']) : null),
     64,
   );
+  if (rawSky.toLowerCase().startsWith('str:')) {
+    rawSky = rawSky.substring(4).trim();
+  }
+  return rawSky;
+}
+
+String _wardogsSkyFromItem(Map<dynamic, dynamic> item) {
+  String s(Object? v, int max) => v is String ? TextSafe.clean(v, max).trim() : '';
+  final rawMap = item['map'];
+  final rawSky = _wardogsRawSkyFromItem(item);
   if (rawSky.isNotEmpty) {
     final formatted = formatWardogsSky(rawSky);
     if (formatted.isNotEmpty) return formatted;
@@ -1475,6 +1611,7 @@ ServerRecord? _parseWardogsItem(Map<dynamic, dynamic> item, String gameName) {
   final joinCode = _validWardogsDetailSegment(serverId)
       ? serverId
       : (_validWardogsDetailSegment(id) ? id : '');
+  final rawSky = _wardogsRawSkyFromItem(item);
   return ServerRecord(
     name: name,
     game: gameName,
@@ -1493,6 +1630,7 @@ ServerRecord? _parseWardogsItem(Map<dynamic, dynamic> item, String gameName) {
     host: '',
     port: 0,
     queryPort: 0,
+    raw: rawSky.isEmpty ? null : <String, String>{'wardogs_sky': rawSky},
   );
 }
 
@@ -1647,8 +1785,12 @@ WardogsDetail? _parseWardogsDetailChecked(
   final rec = _parseWardogsItem(item, gameName);
   if (rec == null) return null;
   final rules = _parseWardogsRules(item);
+  final rawSky = _wardogsRawSkyFromItem(item);
+  final recRaw = rawSky.isEmpty
+      ? rules
+      : <String, String>{...rules, 'wardogs_sky': rawSky};
   return WardogsDetail(
-    record: rules.isEmpty ? rec : rec.copyWith(raw: rules),
+    record: recRaw.isEmpty ? rec : rec.copyWith(raw: recRaw),
     rules: rules,
   );
 }
@@ -1666,6 +1808,8 @@ Future<WardogsDetail?> wardogsServerDetail(
   String gameName = 'WARDOGS',
   bool forceRefresh = false,
   void Function(int status)? onStatus,
+  void Function(int seconds)? onRetryAfter,
+  DateTime Function()? wallNow,
 }) async {
   final resolved = _resolveWardogsDetailIds(serverKey);
   final primary = resolved.primary;
@@ -1694,11 +1838,17 @@ Future<WardogsDetail?> wardogsServerDetail(
     if (hit != null) return hit;
   }
 
-  final inFlight = _wardogsDetailInFlight[env] ??= <String, Completer<WardogsDetail?>>{};
+  final inFlight =
+      _wardogsDetailInFlight[env] ??= <String, Completer<({WardogsDetail? detail, int? status, int? retryAfterSec})>>{};
   final existing = inFlight[primary];
-  if (existing != null) return existing.future;
+  if (existing != null) {
+    final shared = await existing.future;
+    if (shared.status != null) onStatus?.call(shared.status!);
+    if (shared.retryAfterSec != null) onRetryAfter?.call(shared.retryAfterSec!);
+    return shared.detail;
+  }
 
-  Future<WardogsDetail?> load() async {
+  Future<({WardogsDetail? detail, int? status, int? retryAfterSec})> load() async {
     try {
       Future<HttpAnswer?> getId(String id) async {
         final url = '$wardogsDetailBaseUrl${Uri.encodeComponent(id)}';
@@ -1716,11 +1866,13 @@ Future<WardogsDetail?> wardogsServerDetail(
         answer = await getId(fallback);
       }
       if (answer == null) {
-        return null;
+        return const (detail: null, status: null, retryAfterSec: null);
       }
-      onStatus?.call(answer.status);
+      final retryAfter = (answer.status == 429 || answer.status == 503)
+          ? _parseRetryAfterSeconds(answer.headers['retry-after'], wallNow?.call().toUtc())
+          : null;
       if (answer.status < 200 || answer.status > 299) {
-        return null;
+        return (detail: null, status: answer.status, retryAfterSec: retryAfter);
       }
       final detail = _parseWardogsDetailChecked(
         utf8.decode(answer.body, allowMalformed: true),
@@ -1728,7 +1880,9 @@ Future<WardogsDetail?> wardogsServerDetail(
         expectedPrimary: primary,
         expectedFallback: fallback,
       );
-      if (detail == null) return null;
+      if (detail == null) {
+        return (detail: null, status: answer.status, retryAfterSec: null);
+      }
 
       final storedAt = env.clock.nowMs();
       void put(String k) {
@@ -1742,26 +1896,31 @@ Future<WardogsDetail?> wardogsServerDetail(
 
       put(primary);
       put(fallback);
-      return detail;
+      return (detail: detail, status: answer.status, retryAfterSec: null);
     } on Object {
-      return null;
+      return const (detail: null, status: null, retryAfterSec: null);
     }
   }
 
-  final done = Completer<WardogsDetail?>();
+  final done = Completer<({WardogsDetail? detail, int? status, int? retryAfterSec})>();
   inFlight[primary] = done;
+  ({WardogsDetail? detail, int? status, int? retryAfterSec}) result =
+      const (detail: null, status: null, retryAfterSec: null);
   try {
-    final result = await load();
+    result = await load();
     done.complete(result);
-    return result;
   } on Object {
-    if (!done.isCompleted) done.complete(null);
-    return null;
+    if (!done.isCompleted) {
+      done.complete(const (detail: null, status: null, retryAfterSec: null));
+    }
   } finally {
     if (identical(inFlight[primary], done)) {
       inFlight.remove(primary);
     }
   }
+  if (result.status != null) onStatus?.call(result.status!);
+  if (result.retryAfterSec != null) onRetryAfter?.call(result.retryAfterSec!);
+  return result.detail;
 }
 
 /// Parses the WARDOGS `/v1/snapshot` JSON payload into invite-only [ServerRecord] rows.

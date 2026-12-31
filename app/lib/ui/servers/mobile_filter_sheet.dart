@@ -26,12 +26,23 @@ class MobileFilterSheet extends StatefulWidget {
 }
 
 class _MobileFilterSheetState extends State<MobileFilterSheet> {
-  late final FilterTyping _typing = FilterTyping(widget.model);
+  late FilterTyping _typing = FilterTyping(widget.model);
   double _dragDy = 0;
 
   void _close() {
     _typing.flush();
     widget.onClose();
+  }
+
+  @override
+  void didUpdateWidget(MobileFilterSheet oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.model, widget.model)) {
+      _typing
+        ..flush()
+        ..dispose();
+      _typing = FilterTyping(widget.model);
+    }
   }
 
   @override

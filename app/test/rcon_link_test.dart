@@ -2,11 +2,13 @@
 // the next one, and a live log started on a link closed meanwhile is stopped. Every case fails first when its rule breaks.
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io' show InternetAddress, RawDatagramSocket;
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:rehlsw/core/rcon.dart';
 import 'package:rehlsw/core/rows.dart';
+import 'package:rehlsw_core/io.dart' show FirewallDiagnosis, FirewallStatus, IoNetwork, SystemClock;
 import 'package:rehlsw_core/rehlsw_core.dart';
 import 'package:rehlsw_core/testing.dart';
 
@@ -268,6 +270,156 @@ void main() {
       expect(secondSock.closed, isTrue);
     });
   });
+
+  test('RconController extracts status tcp/ip on connect and forwards it to RconLogServerIp on startLog', () async {
+    final clock = FakeClock();
+    final net = FakeNetwork(clock);
+    final s = net.udpServer('127.0.0.1', 27104)
+      ..on([0xFF, 0xFF, 0xFF, 0xFF, ...latin1.encode('challenge rcon\n')], [
+        [0xFF, 0xFF, 0xFF, 0xFF, ...latin1.encode('challenge rcon 55\n')],
+      ])
+      ..on([0xFF, 0xFF, 0xFF, 0xFF, ...latin1.encode('rcon 55 "pw" status\n')], [
+        [
+          0xFF,
+          0xFF,
+          0xFF,
+          0xFF,
+          0x6C,
+          ...latin1.encode(
+            'hostname:  pt-hldm1016\nversion :  43/1.0.1.6 1054 insecure\ntcp/ip  :  172.18.0.4:27104\nmap     :  crossfire at: 0 x, 0 y, 0 z\n',
+          ),
+          0,
+        ],
+      ]);
+    s.onPrefix([0xFF, 0xFF, 0xFF, 0xFF, ...latin1.encode('rcon 55 "pw" ')], [
+      [0xFF, 0xFF, 0xFF, 0xFF, 0x6C, ...latin1.encode('ok\n'), 0],
+    ]);
+
+    late _CapturingServerIpLink link;
+    final c = RconController(
+      catalog: catalog,
+      store: MemStore(),
+      open: (host, port, pw, set, {user = ''}) => link = _CapturingServerIpLink(
+        RconClient(
+          net,
+          clock,
+          host,
+          port,
+          pw,
+          set,
+          hlEchoSentinel: true,
+          goldsrcFallback: true,
+          gameKey: catalog.byName('Half-Life (Steam)')!.key,
+        ),
+        openLog: (_) async => _LogSock(),
+      ),
+    );
+    addTearDown(c.dispose);
+    c
+      ..follow(_row('Docker HL', '127.0.0.1', 27104, 'Half-Life (Steam)'))
+      ..password = 'pw';
+
+    await clock.run(c.connect);
+    expect(c.connected, isTrue);
+    await clock.run(c.startLog);
+    expect(link.capturedServerReportedIp, '172.18.0.4');
+    await clock.run(c.stopLog);
+  });
+
+  test('formatNoLogDiagnosis adds Docker/WSL/VM loopback hint only for 127.x listeners', () {
+    const diag = FirewallDiagnosis(
+      status: FirewallStatus.unknown,
+      backend: 'Windows Firewall',
+      port: 41234,
+      protocol: 'udp',
+      summary: 'Unable to determine status.',
+      allowCommand: '',
+    );
+    final loopLines = formatNoLogDiagnosis(
+      diagnosis: diag,
+      listeningWhere: '127.0.0.1:41234',
+      isHttp: false,
+      mode: RconLogAddressMode.lan,
+    );
+    expect(loopLines.any((l) => l.contains('Docker') && l.contains('LAN IP')), isTrue);
+
+    final httpLoopLines = formatNoLogDiagnosis(
+      diagnosis: diag,
+      listeningWhere: 'http://127.0.0.1:41234/log/****/srv',
+      isHttp: true,
+      mode: RconLogAddressMode.lan,
+    );
+    expect(httpLoopLines.any((l) => l.contains('Docker') && l.contains('LAN IP')), isTrue);
+
+    final lanLines = formatNoLogDiagnosis(
+      diagnosis: diag,
+      listeningWhere: '192.168.1.196:41234',
+      isHttp: false,
+      mode: RconLogAddressMode.lan,
+    );
+    expect(lanLines.any((l) => l.contains('Docker')), isFalse);
+  });
+
+  test('CoreRconLink reports clear error when fixed Live Log UDP port is already bound by another session', () async {
+    Future<RawDatagramSocket> startFakeHl() async {
+      final srv = await RawDatagramSocket.bind(InternetAddress.loopbackIPv4, 0);
+      srv.listen((_) {
+        final d = srv.receive();
+        if (d == null) return;
+        final text = latin1.decode(d.data.sublist(4));
+        final reply = text.startsWith('challenge')
+            ? [0xFF, 0xFF, 0xFF, 0xFF, ...latin1.encode('challenge rcon 77\n')]
+            : [0xFF, 0xFF, 0xFF, 0xFF, 0x6C, ...latin1.encode('ok\n'), 0];
+        srv.send(reply, d.address, d.port);
+      });
+      return srv;
+    }
+
+    final srvA = await startFakeHl();
+    final srvB = await startFakeHl();
+    addTearDown(srvA.close);
+    addTearDown(srvB.close);
+
+    final clock = SystemClock();
+    final net = IoNetwork(clock);
+    final set = rconSetFor(catalog, catalog.byName('Half-Life (Steam)'))!.$1;
+    final linkA = CoreRconLink(RconClient(net, clock, '127.0.0.1', srvA.port, 'pw', set));
+    final linkB = CoreRconLink(RconClient(net, clock, '127.0.0.1', srvB.port, 'pw', set));
+    addTearDown(linkA.close);
+    addTearDown(linkB.close);
+
+    await linkA.startLog((_) {}, MatchLog());
+    final port = linkA.listeningPort;
+    expect(port, greaterThan(0));
+
+    linkB.bindPort = port;
+    await expectLater(
+      () => linkB.startLog((_) {}, MatchLog()),
+      throwsA(
+        isA<RconLogPortInUseError>().having(
+          (e) => e.message,
+          'message',
+          'Log port $port is already in use by another RCON session.',
+        ),
+      ),
+    );
+
+    await linkA.stopLog();
+    await linkB.startLog((_) {}, MatchLog());
+    expect(linkB.listeningPort, port);
+    await linkB.stopLog();
+  });
+}
+
+class _CapturingServerIpLink extends CoreRconLink {
+  _CapturingServerIpLink(super.client, {super.openLog});
+  String capturedServerReportedIp = '';
+
+  @override
+  set serverReportedIp(String value) {
+    capturedServerReportedIp = value;
+    super.serverReportedIp = value;
+  }
 }
 
 class _FakeHttpLogReceiver implements HttpLogReceiver {

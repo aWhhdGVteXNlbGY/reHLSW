@@ -349,11 +349,10 @@ LiveResult? _plutoniumEntryToLive(Map<dynamic, dynamic> e, String game, Set<Stri
   if (desc.isNotEmpty) res.rules.add(('description', desc));
   final codInfo = e['codInfo'];
   if (codInfo is String && codInfo.isNotEmpty) {
-    final parts = codInfo.split(r'\');
-    final start = codInfo.startsWith(r'\') ? 1 : 0;
-    for (var i = start; i + 1 < parts.length; i += 2) {
-      final k = _cleanStr(parts[i], 40);
-      final v = _cleanStr(parts[i + 1], 120);
+    final normalized = codInfo.startsWith(r'\') ? codInfo : '\\$codInfo';
+    for (final (rawK, rawV) in keyValPairs(normalized)) {
+      final k = _cleanStr(rawK, 40);
+      final v = _cleanStr(rawV, 120);
       if (k.isNotEmpty && v.isNotEmpty) res.rules.add((k, v));
     }
   }
@@ -657,19 +656,25 @@ LiveResult _iw4xEntryToLive(Map<dynamic, dynamic> e, GameDef d, String host, int
   final name = _cleanStr(rawHost, 128);
   final gt = _cleanStr(e['gametype'], 32);
   final gtDisplay = _cleanStr(e['gametype_display'], 48);
-  final mode = gt.isNotEmpty && d.modes != null ? tableMode(d, gt) : (gtDisplay.isNotEmpty ? gtDisplay : gt);
+  final mapped = gt.isNotEmpty && d.modes != null ? tableMode(d, gt) : '';
+  final mode = (mapped.isNotEmpty && mapped != gt) ? mapped : (gtDisplay.isNotEmpty ? gtDisplay : gt);
   final protoRaw = e['protocol'];
   final proto = protoRaw is int && protoRaw > 0 && protoRaw < 100000 ? protoRaw : 0;
   final ver = _cleanStr(e['version'], 24);
   final priv = e['isPrivate'];
   final locked = priv == 1 || priv == true || e['password'] == true;
+  final rawBots = e['bots'];
+  final parsedBots = rawBots is int ? rawBots : (rawBots is String ? tryInt(rawBots.trim()) : null);
+  final hasBots = parsedBots != null && parsedBots >= 0 && parsedBots <= 1000;
   final res = LiveResult()
     ..info = ServerRecord(
       name: name.isNotEmpty ? name : '$host:$port',
       game: d.name,
       players: _clampInt(e['clients'], 0, 1000),
       max: _clampInt(e['sv_maxclients'], 0, 1000),
-      bots: _clampInt(e['bots'], 0, 1000),
+      bots: hasBots ? parsedBots : 0,
+      botsByServer: hasBots,
+      playersExcludeBots: true,
       map: _cleanStr(e['mapname'], 64),
       folder: _cleanStr(e['fs_game'], 64),
       mode: mode,
@@ -708,7 +713,9 @@ Map<String, Object?> _indexIw4x(String json) {
   for (final e in (doc['servers'] as List).take(iw4xEntries)) {
     if (e is! Map) continue;
     final eip = e['ip'], ep = e['port'];
-    if (eip is String && ep is int) idx.putIfAbsent('$eip:$ep', () => e);
+    if (eip is String && v4Bytes(eip) != null && publicV4(eip) && ep is int && ep >= 1 && ep <= 65535) {
+      idx.putIfAbsent('$eip:$ep', () => e);
+    }
   }
   return idx;
 }

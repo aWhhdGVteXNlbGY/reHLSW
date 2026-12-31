@@ -189,6 +189,9 @@ class AppServices extends ChangeNotifier {
 
   /// 14 U38: Settings "Check for updates": the line to show. No source: its own line without a network call.
   Future<String> checkNow(void Function(plat.UpdateInfo info, bool badBefore) offer) async {
+    if (updater.isMsStoreManaged) {
+      return updater.packageManagedMessage;
+    }
     if (updateSource.list.isEmpty) {
       return plat.UpdateFlow.noSource;
     }

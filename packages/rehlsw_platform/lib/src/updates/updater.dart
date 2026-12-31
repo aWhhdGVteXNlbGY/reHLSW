@@ -248,8 +248,8 @@ class Updater {
         p.startsWith('/app/lib/rehlsw/');
   }
 
-  /// True when reHLSW was installed by a package manager (APT .deb, DNF .rpm, Flatpak, Snap, AppImage)
-  /// or carries a package marker beside its bundle or under /usr/share/rehlsw/.
+  /// True when reHLSW was installed by a package manager (APT .deb, DNF .rpm, Flatpak, Snap, AppImage,
+  /// or Microsoft Store MSIX) or carries a package marker beside its bundle or under /usr/share/rehlsw/.
   bool get isPackageManaged {
     if ((environment['FLATPAK_ID'] ?? '').trim().isNotEmpty) return true;
     if ((environment['SNAP'] ?? '').trim().isNotEmpty) return true;
@@ -273,6 +273,14 @@ class Updater {
     return false;
   }
 
+  /// True when `.packaged` next to [program] marks a Microsoft Store MSIX install (`package=msstore`).
+  bool get isMsStoreManaged {
+    if (program.isEmpty) return false;
+    final raw = fs.read(joinPath(parentOf(program), '.packaged'));
+    if (raw == null) return false;
+    return utf8Lenient(raw).toLowerCase().contains('package=msstore');
+  }
+
   /// Package-specific update instruction parsed from `.packaged` or environment markers.
   String get packageManagedMessage {
     if ((environment['FLATPAK_ID'] ?? '').trim().isNotEmpty || fs.exists(flatpakInfoFile)) {
@@ -291,6 +299,7 @@ class Updater {
       final raw = fs.read(marker);
       if (raw == null) continue;
       final text = utf8Lenient(raw).toLowerCase();
+      if (text.contains('package=msstore')) return 'reHLSW is managed by Microsoft Store. Update it in Microsoft Store.';
       if (text.contains('package=deb')) return 'reHLSW is managed by APT. Update it with sudo apt update && sudo apt upgrade.';
       if (text.contains('package=rpm')) return 'reHLSW is managed by DNF/RPM. Update it with sudo dnf upgrade rehlsw.';
     }

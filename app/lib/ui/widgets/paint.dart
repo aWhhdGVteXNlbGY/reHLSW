@@ -200,12 +200,26 @@ abstract final class GameIconCache {
     if (dir.isEmpty) {
       return;
     }
+    if (warmedDir == dir && (atlas != null || images.value.isNotEmpty)) {
+      return;
+    }
     final sw = Stopwatch()..start();
     final (out, sheet) = await loadIcons(dir);
+    final prevImages = images.value;
     warmedDir = dir;
     atlas = sheet;
     images.value = Map<String, ui.Image>.unmodifiable(out);
     warmMicros = sw.elapsedMicroseconds;
+    if (prevImages.isNotEmpty) {
+      final keep = Set<ui.Image>.identity()..addAll(out.values);
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        for (final img in prevImages.values) {
+          if (!keep.contains(img)) {
+            img.dispose();
+          }
+        }
+      });
+    }
   }
 }
 
@@ -219,13 +233,22 @@ class GameIcon extends StatelessWidget {
   /// Opacity applied directly to the image/placeholder without an offscreen Opacity saveLayer.
   final double opacity;
 
+  static final RegExp _safeIconNameRx = RegExp(r'^[A-Za-z0-9_.\-]+$');
+
+  static bool _isSafeIconName(String name) =>
+      name.isNotEmpty &&
+      name != '.' &&
+      name != '..' &&
+      !name.contains('..') &&
+      _safeIconNameRx.hasMatch(name);
+
   /// The picture of [name] exists.
   static bool exists(String name) {
     if (name.startsWith('file:')) {
       final p = '${name.substring(5)}-16.png';
       return _checkHave(p);
     }
-    if (name.isEmpty || dir.isEmpty) {
+    if (!_isSafeIconName(name) || dir.isEmpty) {
       return false;
     }
     if (GameIconCache.images.value.containsKey(name) || (GameIconCache.atlas?.places.containsKey(name) ?? false)) {
@@ -293,6 +316,19 @@ class GameIcon extends StatelessWidget {
     return (RehlswTheme.maybeOf(context)?.colors.kit?.pixelArt ?? false) ? PixelSnap(child: w) : PixelSnap(loose: false, child: w);
   }
 
+  Widget _missingIcon(BuildContext context) {
+    if (DebugLog.enabled && name.isNotEmpty) {
+      DebugLog.logOnce('asset:icon:$name', 'asset', 'miss kind=icon key=$name');
+    }
+    final base = RehlswTheme.of(context).textDisabled;
+    return SizedBox(
+      key: placeholder ? const ValueKey<String>('icon-placeholder') : null,
+      width: size.toDouble(),
+      height: size.toDouble(),
+      child: placeholder ? CustomPaint(painter: _NoIconPainter(opacity >= 1.0 ? base : base.withValues(alpha: base.a * opacity))) : null,
+    );
+  }
+
   Widget _build(BuildContext context) {
     final op = opacity >= 1.0 ? null : AlwaysStoppedAnimation<double>(opacity);
     if (name.startsWith('file:')) {
@@ -301,6 +337,10 @@ class GameIcon extends StatelessWidget {
       if (_checkHave(p)) {
         return iconFile(p, size: s.toDouble(), opacity: op, filterQuality: FilterQuality.medium);
       }
+      return _missingIcon(context);
+    }
+    if (!_isSafeIconName(name)) {
+      return _missingIcon(context);
     }
     // Check warmed memory cache before falling back to synchronous File.existsSync() on the UI thread.
     final cache = GameIconCache.images.value;
@@ -312,20 +352,9 @@ class GameIcon extends StatelessWidget {
       return size < 32 ? icon : SizedBox(width: 32, height: 32, child: Center(child: icon));
     }
     final path = '$dir/$name.png';
-    final ok = name.isNotEmpty &&
-        dir.isNotEmpty &&
-        (cache.containsKey(name) || (!warmed && _checkHave(path)));
+    final ok = dir.isNotEmpty && (cache.containsKey(name) || (!warmed && _checkHave(path)));
     if (!ok) {
-      if (DebugLog.enabled && name.isNotEmpty) {
-        DebugLog.logOnce('asset:icon:$name', 'asset', 'miss kind=icon key=$name');
-      }
-      final base = RehlswTheme.of(context).textDisabled;
-      return SizedBox(
-        key: placeholder ? const ValueKey<String>('icon-placeholder') : null,
-        width: size.toDouble(),
-        height: size.toDouble(),
-        child: placeholder ? CustomPaint(painter: _NoIconPainter(opacity >= 1.0 ? base : base.withValues(alpha: base.a * opacity))) : null,
-      );
+      return _missingIcon(context);
     }
     Widget image(String key, String p, double s) {
       final img = cache[key];

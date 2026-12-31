@@ -60,6 +60,8 @@ class _StubJoinSystem implements JoinSystem {
   @override
   Set<String> runningNames() => const <String>{};
   @override
+  bool? isSteamAppRunning(int appId, {String exePath = '', String modFolder = ''}) => null;
+  @override
   Future<String?> pickExe(String title) async => pickedExe;
 }
 

@@ -86,9 +86,21 @@ gzip -n -9 -c %{repo_root}/packaging/linux/rehlsw.1 > %{buildroot}%{_mandir}/man
 chmod 0644 %{buildroot}%{_mandir}/man1/rehlsw.1.gz
 
 install -m 0644 %{repo_root}/LICENSE.txt %{buildroot}%{_datadir}/doc/rehlsw/LICENSE.txt
+if [ -f %{repo_root}/TRADEMARKS.md ]; then
+  install -m 0644 %{repo_root}/TRADEMARKS.md \
+    %{buildroot}%{_datadir}/doc/rehlsw/TRADEMARKS.md
+fi
 if [ -f %{repo_root}/LICENSES/THIRD-PARTY-NOTICES.md ]; then
   install -m 0644 %{repo_root}/LICENSES/THIRD-PARTY-NOTICES.md \
     %{buildroot}%{_datadir}/doc/rehlsw/THIRD-PARTY-NOTICES.md
+fi
+if [ -d %{repo_root}/LICENSES ]; then
+  install -d %{buildroot}%{_datadir}/doc/rehlsw/LICENSES
+  for lic in %{repo_root}/LICENSES/*; do
+    if [ -f "${lic}" ]; then
+      install -m 0644 "${lic}" "%{buildroot}%{_datadir}/doc/rehlsw/LICENSES/$(basename "${lic}")"
+    fi
+  done
 fi
 %endif
 

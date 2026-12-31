@@ -266,6 +266,39 @@ void main() {
         baselineDetailLines(catalog, hlWon, wonP0.copyWith(version: '1.1.1.0 (P0)')).where((x) => x.$1 == 'Version').single.$2,
         '1.1.1.0',
       );
+
+      // L4D1 / L4D2 wire z_difficulty values Hard -> Advanced and Impossible -> Expert survive in baselineDetailLines.
+      final l4d1 = catalog.byKey('left4dead')!;
+      final l4d2 = catalog.byKey('left4dead2')!;
+      final l4d1Hard = ServerRecord(
+        name: 'L4D1 Advanced',
+        game: l4d1.name,
+        players: 2,
+        max: 4,
+        map: 'l4d_hospital01_apartment',
+        pingMs: 25,
+        host: '198.51.100.7',
+        port: 27015,
+        folder: 'left4dead',
+        appId: 500,
+        raw: const <String, String>{'z_difficulty': 'Hard'},
+      );
+      expect(baselineDetailLines(catalog, l4d1, l4d1Hard), contains(('Difficulty', 'Advanced')));
+
+      final l4d2Expert = ServerRecord(
+        name: 'L4D2 Expert',
+        game: l4d2.name,
+        players: 4,
+        max: 4,
+        map: 'c1m1_hotel',
+        pingMs: 25,
+        host: '198.51.100.8',
+        port: 27015,
+        folder: 'left4dead2',
+        appId: 550,
+        raw: const <String, String>{'z_difficulty': 'Impossible'},
+      );
+      expect(baselineDetailLines(catalog, l4d2, l4d2Expert), contains(('Difficulty', 'Expert')));
     });
   });
 

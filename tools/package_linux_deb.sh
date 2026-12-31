@@ -189,9 +189,21 @@ EOF
     awk '{ sub(/\r$/, ""); if ($0 == "") print " ."; else print " " $0 }' "${REPO_ROOT}/LICENSE.txt"
   } > "${pkg}/usr/share/doc/rehlsw/copyright"
   chmod 0644 "${pkg}/usr/share/doc/rehlsw/copyright"
+  if [[ -f "${REPO_ROOT}/TRADEMARKS.md" ]]; then
+    install -m 0644 "${REPO_ROOT}/TRADEMARKS.md" \
+      "${pkg}/usr/share/doc/rehlsw/TRADEMARKS.md"
+  fi
   if [[ -f "${REPO_ROOT}/LICENSES/THIRD-PARTY-NOTICES.md" ]]; then
     install -m 0644 "${REPO_ROOT}/LICENSES/THIRD-PARTY-NOTICES.md" \
       "${pkg}/usr/share/doc/rehlsw/THIRD-PARTY-NOTICES.md"
+  fi
+  if [[ -d "${REPO_ROOT}/LICENSES" ]]; then
+    install -d "${pkg}/usr/share/doc/rehlsw/LICENSES"
+    for lic in "${REPO_ROOT}/LICENSES"/*; do
+      if [[ -f "${lic}" ]]; then
+        install -m 0644 "${lic}" "${pkg}/usr/share/doc/rehlsw/LICENSES/$(basename "${lic}")"
+      fi
+    done
   fi
 
   local installed_kb

@@ -255,27 +255,43 @@ void main() {
     expect(pages, contains("if: github.event_name != 'release' || (!github.event.release.draft && !github.event.release.prerelease)"));
   });
 
-  test('ci.yml keeps guard always-on, gates builds on run_builds, and sets compression-level 0 only on Linux', () {
+  test('ci.yml keeps guard always-on, gates builds on run_builds, avoids cancelling main, and sets compression-level 0 only on Linux', () {
     final ci = File('../../.github/workflows/ci.yml').readAsStringSync().replaceAll('\r\n', '\n');
     expect(ci, isNot(contains('paths-ignore')));
-    final guardJob = ci.substring(ci.indexOf('  guard:'), ci.indexOf('  windows-build:'));
+    expect(ci, contains("cancel-in-progress: \${{ github.event_name == 'pull_request' }}"));
+    final guardJob = ci.substring(ci.indexOf('  guard:'), ci.indexOf('  static:'));
     expect(guardJob, contains('outputs:\n      run_builds: \${{ steps.changes.outputs.run_builds }}'));
     expect(guardJob, contains('fetch-depth: 0'));
     expect(guardJob, contains('site/*|docs/*'));
     expect(guardJob, contains('?*.md'));
 
-    final jobs = ['windows-build', 'windows-core', 'windows-app', 'linux', 'web'];
+    final jobs = ['static', 'windows-build', 'windows-core', 'windows-app', 'linux-tests', 'linux-build', 'web'];
     for (var i = 0; i < jobs.length; i++) {
       final start = ci.indexOf('  ${jobs[i]}:');
-      final end = i + 1 < jobs.length ? ci.indexOf('  ${jobs[i + 1]}:') : ci.length;
+      final end = i + 1 < jobs.length ? ci.indexOf('  ${jobs[i + 1]}:') : ci.indexOf('  linux-app-trial:');
+      expect(start, greaterThan(0), reason: jobs[i]);
+      expect(end, greaterThan(start), reason: jobs[i]);
       final section = ci.substring(start, end);
       expect(section, contains('needs: [guard]'), reason: jobs[i]);
       expect(section, contains("if: needs.guard.outputs.run_builds == 'true'"), reason: jobs[i]);
-      if (jobs[i] == 'linux') {
+      if (jobs[i] == 'linux-build') {
         expect(section, contains('compression-level: 0'));
       } else if (jobs[i] == 'windows-build') {
         expect(section, isNot(contains('compression-level: 0')));
       }
+    }
+
+    final trialSection = ci.substring(ci.indexOf('  linux-app-trial:'), ci.indexOf('  ci-required:'));
+    expect(trialSection, contains('needs: [guard]'));
+    expect(trialSection, contains("if: needs.guard.outputs.run_builds == 'true'"));
+    expect(trialSection, contains('continue-on-error: true'));
+
+    final reqSection = ci.substring(ci.indexOf('  ci-required:'));
+    expect(reqSection, contains('name: ci / required'));
+    expect(reqSection, contains('if: always()'));
+    expect(reqSection, isNot(contains('linux-app-trial')));
+    for (final j in ['guard', ...jobs]) {
+      expect(reqSection, contains(j));
     }
   });
 }

@@ -73,8 +73,14 @@ items:
     expect(unpackable('engine.rar'), isFalse);
     expect(unpackable('engine.tar.zst'), isFalse);
 
+    final prevFinder = debugFindSevenZipTool;
+    final prevOutdated = debugOutdatedSevenZipVersion;
     debugFindSevenZipTool = () => null;
-    addTearDown(() => debugFindSevenZipTool = null);
+    debugOutdatedSevenZipVersion = () => null;
+    addTearDown(() {
+      debugFindSevenZipTool = prevFinder;
+      debugOutdatedSevenZipVersion = prevOutdated;
+    });
 
     final m = ClientManifest()
       ..game = 'quake3'
@@ -108,7 +114,7 @@ items:
     );
     final job = JobState();
     expect(await runInstall(plan, '/games/Q3', env, job), isNull);
-    expect(job.problem, contains('7-Zip is required'));
+    expect(job.problem, contains('7-Zip 26.06 or newer is required'));
     expect(dl.asked, isEmpty);
   });
 

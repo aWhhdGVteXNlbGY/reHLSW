@@ -1,10 +1,13 @@
 import 'dart:async';
+import 'dart:io' show Directory;
 
 import 'package:flutter/foundation.dart';
-import 'package:rehlsw_core/io.dart' show FirewallDiagnosis, UpnpIgdClient, UpnpLeaseManager, checkLocalFirewall;
+import 'package:rehlsw_core/io.dart' show FirewallDiagnosis, IoLibFs, UpnpIgdClient, UpnpLeaseManager, checkLocalFirewall;
 import 'package:rehlsw_core/rehlsw_core.dart';
 
+import 'desktop_platform.dart';
 import 'error_log.dart';
+import 'mono.dart';
 import 'rcon_link.dart';
 import 'rcon_log_helper.dart';
 import 'rows.dart';
@@ -19,6 +22,22 @@ part 'rcon_live_log_ext.dart';
 enum RconState { off, connecting, connected }
 
 /// The rcon band (12-rcon R15 to R34, R42): one server, its password, console, chat, players, maps, bans, live log, stats.
+/// Whether two [RconPlayer] snapshots identify the same player on a server (survives renames when ID or address matches).
+bool rconSamePlayer(RconPlayer a, RconPlayer b) {
+  if (a.slot != b.slot) {
+    return false;
+  }
+  final aid = a.id.trim(), bid = b.id.trim();
+  if (aid.isNotEmpty && bid.isNotEmpty && rconBannableId(aid) && rconBannableId(bid)) {
+    return aid == bid;
+  }
+  final aa = a.address.trim(), ba = b.address.trim();
+  if (aa.isNotEmpty && ba.isNotEmpty) {
+    return aa == ba;
+  }
+  return a.name == b.name;
+}
+
 class RconController extends ChangeNotifier {
   RconController({
     required this.catalog,
@@ -35,6 +54,11 @@ class RconController extends ChangeNotifier {
     UpnpIgdClient? upnpClient,
     Future<FirewallDiagnosis> Function({required int port, String protocol})? firewallChecker,
     this.noLogTimeout = const Duration(seconds: 15),
+    this.relogCooldown = const Duration(seconds: 5),
+    this.adminAlertCooldown = const Duration(seconds: 5),
+    RconDiskArchiver? archiver,
+    RconHistoryStore? historyStore,
+    this.openFolder,
   }) : passwords = RconPasswords(store),
        _dataDir = dataDir ?? (matches == null ? '' : rconParentDir(matches.folder)),
        _fs = fs ?? matches?.fs,
@@ -46,6 +70,7 @@ class RconController extends ChangeNotifier {
     upnpEnabled = store.read(_kUpnp) == '1';
     relogOnMapChange = store.read(_kRelog) == '1';
     archiveLogs = store.read(_kArchive) == '1';
+    startLogOnConnect = store.read(_kStartLogOnConnect) == '1';
     autoStatus = store.read(_kAutoStatus) == '1';
     final savedSec = int.tryParse(store.read(_kAutoStatusSec) ?? '');
     if (savedSec != null) {
@@ -55,8 +80,9 @@ class RconController extends ChangeNotifier {
     if (savedSplit != null && savedSplit.isFinite) {
       undockedSplitRatio = savedSplit.clamp(0.20, 0.90);
     }
-    _archiver = RconDiskArchiver(dataDir: _dataDir, fs: _fs);
-    _historyStore = RconHistoryStore(dataDir: _dataDir, fs: _fs)..load();
+    _archiver = archiver ?? RconDiskArchiver.sharedFor(_dataDir, fs: _fs);
+    _archiver.addWarningListener(_onArchiverWarning);
+    _historyStore = historyStore ?? (RconHistoryStore(dataDir: _dataDir, fs: _fs)..load());
     logRedactors.add(_secretLog.redact);
     _registry.register(this);
     _unregisterShutdown = ShutdownHooks.register(_onAppShutdown);
@@ -65,6 +91,7 @@ class RconController extends ChangeNotifier {
   static const String _kUpnp = 'rconopt.upnp';
   static const String _kRelog = 'rconopt.relog';
   static const String _kArchive = 'rconopt.archive';
+  static const String _kStartLogOnConnect = 'rconopt.start_log_on_connect';
   static const String _kAutoStatus = 'rconopt.autostatus';
   static const String _kAutoStatusSec = 'rconopt.autostatus_sec';
   static const String _kUndockSplit = 'rconopt.undock_split';
@@ -110,6 +137,15 @@ class RconController extends ChangeNotifier {
   /// Timeout before running the local firewall/NAT no-log diagnosis (15 s default).
   final Duration noLogTimeout;
 
+  /// Minimum interval between automatic map-change `relog()` calls (5 s default).
+  final Duration relogCooldown;
+
+  /// Per-sender rate-limit cooldown for `@` admin chat alerts (5 s default).
+  final Duration adminAlertCooldown;
+
+  /// Optional folder opener override (defaults to [DesktopPlatform.current.openFolder]).
+  final void Function(String path)? openFolder;
+
   /// Saved matches (`matches/` of the data folder); null: not saved.
   final MatchStore? matches;
 
@@ -122,8 +158,8 @@ class RconController extends ChangeNotifier {
   /// Called when an `@`-prefixed admin alert arrives in the live chat stream.
   void Function(RconChatMessage msg)? onAdminAlert;
 
-  /// Called after `setCvar` so an attached `DetailsController` refreshes A2S rules immediately.
-  VoidCallback? onRulesRefresh;
+  /// Called after `setCvar` so an attached `DetailsController` refreshes A2S rules immediately for [row].
+  void Function(ListRow row)? onRulesRefresh;
 
   late final RconDiskArchiver _archiver;
   late final RconHistoryStore _historyStore;
@@ -132,6 +168,9 @@ class RconController extends ChangeNotifier {
   String draft = '';
   int startTab = 0;
   int prefilled = 0;
+
+  /// Monotonic counter incremented when a saved password is forgotten so bound fields clear immediately.
+  int passwordSyncSeq = 0;
 
   int _consoleSearchSeq = 0;
   int _consoleSearchConsumed = 0;
@@ -227,15 +266,33 @@ class RconController extends ChangeNotifier {
   bool upnpEnabled = false;
   bool relogOnMapChange = false;
   bool archiveLogs = false;
+  bool startLogOnConnect = false;
   bool logging = false;
   bool loggingHttp = false;
   bool _startingLog = false;
+  bool _logWanted = false;
+  bool _logPausedByUser = false;
+  bool _logSuspendedByPopout = false;
+  bool _logAutoFailed = false;
+  int? _activeWorkspaceTab;
+  bool? _logTabActive;
+  bool _noLogTimedOut = false;
+  bool _diagnosisShownForLog = false;
+  int _startingLogSession = 0;
+  final List<String> _pendingStartLogLines = <String>[];
+  int logDroppedPackets = 0;
+  String logLastDroppedHost = '';
+  int? logPortInUseError;
+  String logAutoSkipHint = '';
   int _listeningPort = 0;
   String _listeningProtocol = 'udp';
   int _logLinesReceived = 0;
-  String _lastLogMap = '';
+  Duration? _lastRelogAt;
+  Duration? _lastChatProbeAt;
+  final Map<String, Duration> _adminAlertTimes = <String, Duration>{};
   Timer? _noLogTimer;
   Timer? _logNotifyTimer;
+  Timer? _pendingMapRelogTimer;
   UpnpLeaseManager? _upnpLease;
 
   /// Persisted split ratio for the undocked Console + Chat window.
@@ -266,16 +323,98 @@ class RconController extends ChangeNotifier {
   String _connUser = '';
   String _connKey = '';
   String _connGameKey = '';
+  String _connResolvedIp = '';
+  String _serverReportedIp = '';
   bool _typing = false;
   bool _disposed = false;
   void Function()? _unregisterShutdown;
 
+  bool get isDisposed => _disposed;
   bool get connected => state == RconState.connected;
+  bool get startingLog => _startingLog;
+  bool get logWanted => _logWanted;
+  bool get logPausedByUser => _logPausedByUser;
   String get protocol => _link?.protocol ?? _setOf(row)?.$1.protocol ?? '';
   bool get canLog => _link?.canLog ?? false;
   bool get hasKickChange => _link?.hasKickChange ?? false;
   bool get isHttpLogTarget => RconLiveLog.shouldUseHttpLog(gameId: _gameIdOf(row), appId: row?.rec.appId ?? 0);
   bool get _effectiveTrafficPaused => _trafficPaused || (isTrafficPausedCallback?.call() ?? false);
+
+  /// True when the active target server host or its resolved peer IP is loopback or an RFC 1918 / local network address.
+  bool get isTargetLanOrLocal {
+    if (_connResolvedIp.isNotEmpty && isOwnNetwork(_connResolvedIp)) {
+      return true;
+    }
+    final host = (row?.rec.host ?? _connHost).trim();
+    if (host.isEmpty) {
+      return false;
+    }
+    return host.toLowerCase() == 'localhost' || isOwnNetwork(host);
+  }
+
+  /// Compact live-log status label for Chat and Log bars.
+  String get logCompactStatus {
+    if (_startingLog) {
+      return 'Starting ...';
+    }
+    if (!logging) {
+      return 'Log off';
+    }
+    if (_logLinesReceived > 0) {
+      return 'Live';
+    }
+    if (logDroppedPackets > 0) {
+      return 'Ignored $logDroppedPackets packets from $logLastDroppedHost';
+    }
+    if (_noLogTimedOut) {
+      return 'No log data received';
+    }
+    return 'Listening';
+  }
+
+  /// Existing disk logs directory for the selected server (falling back to `<dataDir>/logs`), or empty if none exists.
+  String get existingLogsFolderPath {
+    if (_dataDir.isEmpty) {
+      return '';
+    }
+    if (_fs != null && _fs is! IoLibFs) {
+      return '';
+    }
+    final r = row;
+    if (r != null) {
+      final serverDir = _archiver.serverLogsDir(r.key);
+      if (serverDir.isNotEmpty && Directory(serverDir).existsSync()) {
+        return serverDir;
+      }
+    }
+    final rootDir = pjoin(_dataDir, 'logs');
+    if (Directory(rootDir).existsSync()) {
+      return rootDir;
+    }
+    return '';
+  }
+
+  bool get logsFolderExists => existingLogsFolderPath.isNotEmpty;
+
+  /// Opens the server's logs folder in the OS file manager when it exists on disk.
+  void openLogsFolder() {
+    final path = existingLogsFolderPath;
+    if (path.isEmpty) {
+      return;
+    }
+    (openFolder ?? DesktopPlatform.current.openFolder)(path);
+  }
+
+  void _onArchiverWarning(String warning) {
+    if (_disposed) {
+      return;
+    }
+    _say(warning, bad: true);
+  }
+
+  void markLogWanted() {
+    _logWanted = true;
+  }
 
   GameMatch? get match => _matchLog?.current ?? _last;
   int get matchSeconds => _matchLog?.current != null ? _matchLog!.matchSeconds : (match?.seconds ?? 0);
@@ -306,21 +445,105 @@ class RconController extends ChangeNotifier {
     _notify();
   }
 
+  /// Creates an independent [RconController] pinned to [target] (defaulting to [row]) for an undocked
+  /// popout window so multiple servers can be managed simultaneously without sharing mutable state.
+  RconController spawnPopout([ListRow? target]) {
+    final bound = target ?? row;
+    final pop = RconController(
+      catalog: catalog,
+      store: passwords.store,
+      open: open,
+      matches: matches,
+      onVersion: onVersion,
+      onChanged: onChanged,
+      onAdminAlert: onAdminAlert,
+      onRulesRefresh: onRulesRefresh,
+      isTrafficPausedCallback: isTrafficPausedCallback,
+      dataDir: _dataDir,
+      fs: _fs,
+      upnpClient: _upnpClient,
+      firewallChecker: _firewallChecker,
+      noLogTimeout: noLogTimeout,
+      relogCooldown: relogCooldown,
+      adminAlertCooldown: adminAlertCooldown,
+      archiver: _archiver,
+      historyStore: _historyStore,
+      openFolder: openFolder,
+    );
+    if (bound != null) {
+      pop.follow(bound);
+      final cachedRules = _serverRules[bound.key];
+      if (cachedRules != null) {
+        pop._serverRules[bound.key] = cachedRules;
+      }
+      if (row != null && bound.key == row!.key) {
+        if (password.isNotEmpty) {
+          pop.password = password;
+        }
+        if (user.isNotEmpty) {
+          pop.user = user;
+        }
+        if (rconPort.isNotEmpty) {
+          pop.rconPort = rconPort;
+        }
+        pop.remember = remember;
+        pop.version = version;
+        for (final line in console.lines) {
+          pop.console.add(line);
+        }
+        pop.consoleRevision = pop.console.lines.length;
+        pop.chatMessages.addAll(chatMessages);
+        pop.chatRevision = pop.chatMessages.length;
+        if (players.isNotEmpty) {
+          pop.players = List<RconPlayer>.of(players);
+        }
+        if (maps.isNotEmpty) {
+          pop.maps = List<(String, String)>.of(maps);
+        }
+        if (bans.isNotEmpty) {
+          pop.bans = List<RconBan>.of(bans);
+        }
+      }
+      pop.pinned = true;
+    }
+    return pop;
+  }
+
   void setRemember(bool v) {
     if (remember == v) {
       return;
     }
     remember = v;
     final r = row;
-    if (!v && r != null && hasSavedPassword) {
-      passwords.connected(r.rec.host, r.rec.port, '', remember: false);
+    if (!v && r != null) {
+      if (hasSavedPassword) {
+        passwords.connected(r.rec.host, r.rec.port, '', remember: false);
+      }
+      _notify();
+      _registry.onPasswordPolicyChanged(r.rec.host, r.rec.port, forgot: false, exclude: this);
+      return;
     }
     _notify();
   }
 
+  void setLogAddress(String value) {
+    if (logAddress == value) {
+      return;
+    }
+    logAddress = value;
+    _logAutoFailed = false;
+    logAutoSkipHint = '';
+  }
+
   void setLogBindPort(int port) {
     final clamped = port <= 0 ? 0 : port.clamp(1, 65535);
+    _logAutoFailed = false;
+    logAutoSkipHint = '';
+    if (clamped == 0) {
+      logPortInUseError = null;
+    }
     if (logBindPort == clamped) {
+      _notify();
       return;
     }
     logBindPort = clamped;
@@ -329,6 +552,9 @@ class RconController extends ChangeNotifier {
   }
 
   void setLogMode(RconLogAddressMode mode) {
+    _logAutoFailed = false;
+    logAutoSkipHint = '';
+    logPortInUseError = null;
     if (logMode == mode) {
       return;
     }
@@ -338,6 +564,9 @@ class RconController extends ChangeNotifier {
   }
 
   void setUpnpEnabled(bool v) {
+    _logAutoFailed = false;
+    logAutoSkipHint = '';
+    logPortInUseError = null;
     if (upnpEnabled == v) {
       return;
     }
@@ -361,6 +590,15 @@ class RconController extends ChangeNotifier {
     }
     archiveLogs = v;
     passwords.store.write(_kArchive, v ? '1' : '0');
+    _notify();
+  }
+
+  void setStartLogOnConnect(bool v) {
+    if (startLogOnConnect == v) {
+      return;
+    }
+    startLogOnConnect = v;
+    passwords.store.write(_kStartLogOnConnect, v ? '1' : '0');
     _notify();
   }
 
@@ -397,7 +635,9 @@ class RconController extends ChangeNotifier {
     passwords.connected(r.rec.host, r.rec.port, '', remember: false);
     password = '';
     remember = false;
+    passwordSyncSeq++;
     _notify();
+    _registry.onPasswordPolicyChanged(r.rec.host, r.rec.port, forgot: true, exclude: this);
   }
 
   void follow(ListRow? r) {
@@ -424,6 +664,23 @@ class RconController extends ChangeNotifier {
     mapsHint = _mapsUnasked;
     bansHint = _bansUnasked;
     _serverCommands.clear();
+    _serverReportedIp = '';
+    _connResolvedIp = '';
+    _lastRelogAt = null;
+    _lastChatProbeAt = null;
+    _cancelPendingMapRelog();
+    _adminAlertTimes.clear();
+    _logWanted = _activeWorkspaceTab == 1 || _activeWorkspaceTab == 5 || _activeWorkspaceTab == 6;
+    _logPausedByUser = false;
+    _logSuspendedByPopout = false;
+    _logAutoFailed = false;
+    _noLogTimedOut = false;
+    _diagnosisShownForLog = false;
+    _pendingStartLogLines.clear();
+    logDroppedPackets = 0;
+    logLastDroppedHost = '';
+    logPortInUseError = null;
+    logAutoSkipHint = '';
     console.lines.clear();
     consoleRevision++;
     log.clear();
@@ -606,6 +863,12 @@ class RconController extends ChangeNotifier {
       _connUser = user;
       _connKey = r.key;
       _connGameKey = gameKey;
+      _connResolvedIp = link is RconResolvedPeer ? (link as RconResolvedPeer).resolvedIp : '';
+      _serverReportedIp = parseRconStatusIp(text);
+      _logPausedByUser = false;
+      _logAutoFailed = false;
+      logAutoSkipHint = '';
+      logPortInUseError = null;
       state = RconState.connected;
       if (DebugLog.enabled) {
         DebugLog.log('rcon', 'event=connect_ok ${r.rec.host}:$port game=$gameKey proto=${set.$1.protocol} ms=${rconStart?.elapsedMilliseconds ?? 0}');
@@ -625,6 +888,9 @@ class RconController extends ChangeNotifier {
         var statusText = text;
         if (set.$1.cmd('listplayers').toLowerCase() != 'status') {
           statusText = await link.exec('status');
+        }
+        if (_serverReportedIp.isEmpty) {
+          _serverReportedIp = parseRconStatusIp(statusText);
         }
         var v = await link.version();
         if (v.isEmpty) {
@@ -666,6 +932,9 @@ class RconController extends ChangeNotifier {
         _notify();
       }
     }
+    if (!_disposed && connected && mine == _attempt && (_logWanted || startLogOnConnect)) {
+      unawaited(ensureLog());
+    }
   }
 
   void _clearSession() {
@@ -676,6 +945,8 @@ class RconController extends ChangeNotifier {
     _connUser = '';
     _connKey = '';
     _connGameKey = '';
+    _connResolvedIp = '';
+    _serverReportedIp = '';
   }
 
   void _stopAutoStatusTimer() {
@@ -701,6 +972,11 @@ class RconController extends ChangeNotifier {
     _noLogTimer = null;
   }
 
+  void _cancelPendingMapRelog() {
+    _pendingMapRelogTimer?.cancel();
+    _pendingMapRelogTimer = null;
+  }
+
   void _closeUpnp() {
     final lease = _upnpLease;
     _upnpLease = null;
@@ -721,6 +997,7 @@ class RconController extends ChangeNotifier {
     _clearSession();
     _stopAutoStatusTimer();
     _cancelNoLogTimer();
+    _cancelPendingMapRelog();
     _closeUpnp();
     _trying?.close();
     _trying = null;
@@ -730,6 +1007,20 @@ class RconController extends ChangeNotifier {
     logging = false;
     loggingHttp = false;
     _startingLog = false;
+    _startingLogSession = 0;
+    _pendingStartLogLines.clear();
+    _logPausedByUser = false;
+    _logSuspendedByPopout = false;
+    _logAutoFailed = false;
+    _noLogTimedOut = false;
+    _diagnosisShownForLog = false;
+    logDroppedPackets = 0;
+    logLastDroppedHost = '';
+    logPortInUseError = null;
+    logAutoSkipHint = '';
+    _lastRelogAt = null;
+    _lastChatProbeAt = null;
+    _adminAlertTimes.clear();
     logWhere = '';
     _listeningPort = 0;
     l?.close();
@@ -743,7 +1034,12 @@ class RconController extends ChangeNotifier {
     _notify();
   }
 
+  int _playersRev = 0;
+
+  bool _playerStillPresent(RconPlayer p) => players.any((x) => rconSamePlayer(x, p));
+
   void _fillPlayers(List<RconPlayer> l) {
+    _playersRev++;
     players = l;
     playersHint = l.isEmpty ? noPlayersText : '';
   }
@@ -782,14 +1078,19 @@ class RconController extends ChangeNotifier {
     _notify();
     final rconSw = DebugLog.enabled ? (Stopwatch()..start()) : null;
     try {
-      await next.connect();
+      final text = await next.connect();
       if (_disposed || mine != _attempt || _key != key || !identical(_link, lost)) {
         next.close();
         return null;
       }
+      final rep = parseRconStatusIp(text);
+      if (rep.isNotEmpty) {
+        _serverReportedIp = rep;
+      }
       _trying = null;
       next.traffic = _traffic;
       _link = next;
+      _connResolvedIp = next is RconResolvedPeer ? (next as RconResolvedPeer).resolvedIp : _connResolvedIp;
       state = RconState.connected;
       if (DebugLog.enabled) {
         DebugLog.log('rcon', 'event=reconnect_ok $host:$port game=$gameKey ms=${rconSw?.elapsedMilliseconds ?? 0}');
@@ -799,6 +1100,9 @@ class RconController extends ChangeNotifier {
       _consoleAdd('Reconnected.');
       _restartAutoStatusTimer();
       _notify();
+      if (!_startingLog && (_logWanted || startLogOnConnect)) {
+        unawaited(Future<void>.microtask(ensureLog));
+      }
       return next;
     } on RconError catch (e) {
       if (DebugLog.enabled) {
@@ -989,12 +1293,25 @@ class RconController extends ChangeNotifier {
   Future<void> loadMaps() => _guard((l) async => _mapsOf(l, await l.mapFiles()), retryOnReconnect: true);
   Future<void> loadBans() => _guard((l) async => _bansOf(l, await l.bans()), retryOnReconnect: true);
 
-  Future<void> kick(RconPlayer p, {String reason = ''}) => _guard((l) async {
-    await l.kick(p, reason: reason);
-    _consoleAdd('Kicked ${Q3Text.plain(p.name)}.');
-    _changed();
-    _playersOf(l, await l.players());
-  });
+  Future<void> kick(RconPlayer p, {String reason = ''}) {
+    final rev0 = _playersRev;
+    return _guard((l) async {
+      if (_playersRev != rev0 && !_playerStillPresent(p)) {
+        _say('Player left before command ran.', bad: true);
+        return;
+      }
+      await l.kick(p, reason: reason);
+      _consoleAdd('Kicked ${Q3Text.plain(p.name)}.');
+      _changed();
+      _playersOf(l, await l.players());
+    });
+  }
+
+  static String _hhmmssNow() {
+    final dt = DateTime.now();
+    String two(int n) => n.toString().padLeft(2, '0');
+    return '${two(dt.hour)}:${two(dt.minute)}:${two(dt.second)}';
+  }
 
   Future<void> say(String text) {
     final t = text.trim();
@@ -1003,6 +1320,22 @@ class RconController extends ChangeNotifier {
     }
     return _guard((l) async {
       await l.say(t);
+      if (!logging && identical(_link, l)) {
+        chatMessages.add(
+          RconChatMessage(
+            timestamp: _hhmmssNow(),
+            sender: 'Server',
+            text: t,
+            isServer: true,
+          ),
+        );
+        chatRevision++;
+        if (chatMessages.length > _maxChatMessages) {
+          chatMessages.removeRange(0, chatMessages.length - _maxChatMessages);
+        }
+        status = 'Sent via RCON (live log is off, player replies will not appear here).';
+        statusBad = false;
+      }
       _changed();
     });
   }
@@ -1013,8 +1346,15 @@ class RconController extends ChangeNotifier {
       _say(banMinutesHint, bad: true);
       return false;
     }
-    return _guard((l) async {
+    final rev0 = _playersRev;
+    var executed = false;
+    final ok = await _guard((l) async {
+      if (_playersRev != rev0 && !_playerStillPresent(p)) {
+        _say('Player left before command ran.', bad: true);
+        return;
+      }
       await l.ban(p, min);
+      executed = true;
       _consoleAdd('Banned ${Q3Text.plain(p.name)} (${min == 0 ? 'permanent' : '$min min'}).');
       _changed();
       try {
@@ -1024,6 +1364,7 @@ class RconController extends ChangeNotifier {
       }
       _playersOf(l, await l.players());
     });
+    return ok && executed;
   }
 
   Future<void> unban(RconBan b) => _guard((l) async {
@@ -1063,7 +1404,7 @@ class RconController extends ChangeNotifier {
     _cancelNoLogTimer();
     _cancelLogNotify();
     if (logging) {
-      await stopLog();
+      await stopLog(byUser: false);
     } else {
       final lease = _upnpLease;
       _upnpLease = null;
@@ -1096,9 +1437,11 @@ class RconController extends ChangeNotifier {
     _unregisterShutdown?.call();
     _unregisterShutdown = null;
     _registry.unregister(this);
+    _archiver.removeWarningListener(_onArchiverWarning);
     _cancelLogNotify();
     _stopAutoStatusTimer();
     _cancelNoLogTimer();
+    _cancelPendingMapRelog();
     _closeUpnp();
     unawaited(_archiver.flush());
     _session++;

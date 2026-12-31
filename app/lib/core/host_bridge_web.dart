@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/widgets.dart';
 import 'package:rehlsw_core/rehlsw_core.dart';
 import 'package:rehlsw_platform/pure.dart' as plat;
@@ -52,6 +54,7 @@ abstract class GamesActions {
 
 abstract class JoinSystem {
   Future<String?> pickExe(String title);
+  bool? isSteamAppRunning(int appId, {String exePath = '', String modFolder = ''});
 }
 
 typedef GameIconOf = String Function(String gameKey, [String mod, String entry]);
@@ -61,11 +64,18 @@ abstract class GamesFlows {
 
   static bool isMissingExeError(String err) => false;
   Object? checkMissingExecutable(LibraryEntry e);
-  Future<LibraryEntry?> install(BuildContext context, String gameKey, {LibraryEntry? existing, String client = '', void Function(LibraryEntry entry)? onLaunch});
+  Future<LibraryEntry?> install(
+    BuildContext context,
+    String gameKey, {
+    LibraryEntry? existing,
+    String client = '',
+    FutureOr<void> Function(LibraryEntry entry)? onLaunch,
+  });
   Future<void> showMissingExe(BuildContext context, LibraryEntry e, {Object? info});
+  Future<void> showLaunchError(BuildContext context, LibraryEntry e, String err);
   Future<bool> ensureLinuxRunner(BuildContext context);
   Future<bool> beforeLaunch(BuildContext context, LibraryEntry e);
-  Future<String?> newGame(BuildContext context, String dataDir, {QueryEnv? env});
+  Future<String?> newGame(BuildContext context, String dataDir, {VoidCallback? onFind, QueryEnv? env});
 }
 
 abstract class AddGameFlow {
@@ -144,7 +154,7 @@ LibraryEntry? actEntryOf(AppLibrary lib, String? gameKey, String Function(String
 GameRow? actRowOf(List<GameRow> mine, List<JoinEntry> versions, String pickedId) => null;
 void findServersOf(ServersModel m, String gameName) => _none();
 Future<String?> launchEntry(AppLibrary lib, ProcessLauncher launcher, LibraryEntry e) => _none();
-StartPlan launchPlanOf(AppLibrary lib, LibraryEntry e) => _none();
+StartPlan launchPlanOf(AppLibrary lib, LibraryEntry e, {bool? windows, String? steamClientExe}) => _none();
 String addDesktopShortcut(StartPlan plan, String title, Object sys) => _none();
 String gameFolder(LibraryEntry e) => '';
 Future<String> openGameFolder(LibraryEntry e, Object sys) => _none();
@@ -165,7 +175,7 @@ class RconController extends ChangeNotifier {
     MatchStore? matches,
     void Function(ListRow row, String version)? onVersion,
     void Function(ListRow row)? onChanged,
-    VoidCallback? onRulesRefresh,
+    void Function(ListRow row)? onRulesRefresh,
     void Function(({String sender, String text}) message)? onAdminAlert,
   });
 
@@ -209,7 +219,7 @@ class RconBand extends StatelessWidget {
     required ValueChanged<double> onResize,
     VoidCallback? onResizeEnd,
     required VoidCallback onCollapse,
-    VoidCallback? onConnectServer,
+    void Function(ListRow row)? onConnectServer,
   });
 
   final RconController controller;

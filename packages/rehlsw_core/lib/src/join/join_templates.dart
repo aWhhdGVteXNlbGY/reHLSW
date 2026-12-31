@@ -9,7 +9,7 @@ import '../catalog/game_def.dart';
 import '../catalog/rules.dart';
 import '../common/ip.dart' show isOwnNetwork;
 import '../masters/lists.dart' show lanByText;
-import 'join_args.dart' show cmdSafePassword, splitOptions;
+import 'join_args.dart' show cmdSafePassword, safeJoinHost, splitOptions;
 
 /// Built-in games without a template key: template key and default mod.
 const Map<String, (String, String)> builtInTemplates = {
@@ -37,8 +37,21 @@ final RegExp _wardogsJoinUrlRx = RegExp(
   r'^https://wardogserverlist\.com/join\?key=(?:id|inst)%7C[A-Za-z0-9._\-]{1,128}$',
 );
 
+final RegExp _wardogsJoinUrlCaseRx = RegExp(
+  r'^https://wardogserverlist\.com/join\?key=(id|inst)%7C([A-Za-z0-9._\-]{1,128})$',
+  caseSensitive: false,
+);
+
 /// Allowed browser join URL for a WARDOGS server (`https://wardogserverlist.com/join?key=id%7C...` or `inst%7C...`).
 bool validWardogsJoinUrl(String? s) => s != null && _wardogsJoinUrlRx.hasMatch(s);
+
+/// Extracts the community server ID from a WARDOGS `id%7C<id>` join URL, or empty string otherwise.
+String wardogsCommunityCodeFromInvite(String? s) {
+  if (s == null) return '';
+  final m = _wardogsJoinUrlCaseRx.firstMatch(s.trim());
+  if (m == null || m.group(1)!.toLowerCase() != 'id') return '';
+  return m.group(2)!;
+}
 
 final RegExp _ss14JoinUrlRx = RegExp(
   r'^ss14s?://[A-Za-z0-9](?:[A-Za-z0-9.\-]{0,98}[A-Za-z0-9])?(?::\d{1,5})?(?:/[A-Za-z0-9._\-]{1,64}){0,4}/?$',
@@ -56,6 +69,35 @@ bool validSs14JoinUrl(String? s) {
   if (h.isEmpty || h == 'localhost' || h.endsWith('.localhost')) return false;
   if (lanByText(u.host) == true || isOwnNetwork(u.host)) return false;
   return true;
+}
+
+/// Allowed invite value for saved lists and history (WARDOGS join URL, SS14 URI, or OpenTTD invite code).
+bool validListInvite(String? s) => validWardogsJoinUrl(s) || validSs14JoinUrl(s) || validInviteCode(s);
+
+/// Canonical comparison key for a server invite URL or code.
+/// Normalizes scheme/host/ID casing consistently across list IDs, favorites, history, and row keys
+/// while preserving `%7C` in WARDOGS join URLs and exact case for OpenTTD codes.
+String canonicalInviteKey(String invite) {
+  final inv = invite.trim();
+  if (inv.isEmpty) return '';
+  final wd = _wardogsJoinUrlCaseRx.firstMatch(inv);
+  if (wd != null) {
+    return 'https://wardogserverlist.com/join?key=${wd.group(1)!.toLowerCase()}%7C${wd.group(2)!.toLowerCase()}';
+  }
+  final low = inv.toLowerCase();
+  if (low.startsWith('ss14://') || low.startsWith('ss14s://')) {
+    final u = Uri.tryParse(inv);
+    if (u != null && u.host.isNotEmpty) {
+      final port = u.hasPort ? ':${u.port}' : '';
+      var path = u.path;
+      while (path.endsWith('/')) {
+        path = path.substring(0, path.length - 1);
+      }
+      final norm = '${u.scheme.toLowerCase()}://${u.host.toLowerCase()}$port$path';
+      if (validSs14JoinUrl(norm)) return norm;
+    }
+  }
+  return inv;
 }
 
 /// One selectable parameter of a template list.
@@ -348,15 +390,29 @@ class JoinTemplates {
   static String _scr(String t, (String, String, String) s) =>
       t.replaceAll('<SCREENW>', s.$1).replaceAll('<SCREENH>', s.$2).replaceAll('<SCREENHZ>', s.$3);
 
+  /// Validated template mod arguments (`+set fs_game <mod>`, `+set game <mod>`, `-game <mod>`) for [d] and [mod].
+  List<String> modArgs(GameDef? d, String mod, {bool validate = true}) {
+    final (key, defMod) = keyFor(d);
+    if (key.isEmpty || mod.isEmpty) return const [];
+    final isDefMod = defMod.isNotEmpty && mod.toLowerCase() == defMod.toLowerCase();
+    final okMod = (!validate || templateModRx.hasMatch(mod)) && (isDefMod || !isBaseFolder(d, mod));
+    if (!okMod) return const [];
+    final g = _g(key);
+    final raw = _v(g, 'game');
+    if (raw == null || raw.isEmpty) return const [];
+    return [for (final x in raw) x.replaceAll('<GAMEDIR>', mod)];
+  }
+
   List<String>? _core(GameDef? d, String host, int port, String pw, String mod, String player, List<String> chk, String extra, bool validate, {int qport = 0}) {
     final (key, defMod) = keyFor(d);
     if (key.isEmpty) return null;
     final g = _g(key);
     final connect = _v(g, 'connect');
     if (connect == null) return null;
-    if (validate && (!templateHostRx.hasMatch(host) || port < 1 || port > 65535)) return null;
+    if (validate && (!safeJoinHost(host) || port < 1 || port > 65535)) return null;
     final scr = _screen(chk);
     final qp = qport > 0 ? qport : port;
+    String fmtAddr(int p) => host.contains(':') && !host.startsWith('[') ? '[$host]:$p' : '$host:$p';
     final isDefMod = defMod.isNotEmpty && mod.toLowerCase() == defMod.toLowerCase();
     final okMod = mod.isNotEmpty && (!validate || templateModRx.hasMatch(mod)) && (isDefMod || !isBaseFolder(d, mod));
     final isUrlTpl = _s(g, 'type') == 'URL';
@@ -375,12 +431,12 @@ class JoinTemplates {
     final okName = player.trim().isNotEmpty && (!validate || templatePlayerRx.hasMatch(player));
     final safePlayer = okName ? player : (validate ? 'Player' : player);
     final vars = <String, String>{
-      '<CONNECTADDRPORT>': '$host:$port',
-      '<QADDRPORT>': '$host:$qp',
+      '<CONNECTADDRPORT>': fmtAddr(port),
+      '<QADDRPORT>': fmtAddr(qp),
       '<CONNECTIP>': host,
       '<CONNECTPORT>': '$port',
       '<QPORT>': '$qp',
-      '<SERVERADDRPORT>': '$host:$port',
+      '<SERVERADDRPORT>': fmtAddr(port),
       '<GAMEDIR>': mod,
       '<PASSWORD>': safePw,
       '<PLAYERNAME2>': escapeDataString(safePlayer),

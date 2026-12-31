@@ -115,7 +115,11 @@ abstract class ServerNet {
     String serverKey, {
     bool forceRefresh = false,
     void Function(int status)? onStatus,
+    void Function(int seconds)? onRetryAfter,
   }) async => null;
+
+  /// Evicts any core-level cached detail for one WARDOGS server key so the next fetch reads fresh data.
+  void evictWardogsDetail(String serverKey) {}
 
   bool hasSource(GameDef d);
 
@@ -126,6 +130,8 @@ abstract class ServerNet {
     void Function(String)? status,
     void Function(ServerRecord row)? found,
     bool Function()? cancelled,
+    bool includePingSweep = true,
+    bool forcePingSweep = false,
   });
 
   /// Computers and servers the LAN search remembers (`lan.knownHosts`, `lan.knownServers`).
@@ -133,6 +139,9 @@ abstract class ServerNet {
 
   /// True when this computer has no usable own network after the last search (05 L24i).
   bool get lanNetworkDown;
+
+  /// Monotonic counter incremented when local LAN network interfaces change.
+  int get lanNetworkEpoch => 0;
 }
 
 /// The Steam Web API key as a scan uses it (03 rule 48): 32 hex characters, else none.

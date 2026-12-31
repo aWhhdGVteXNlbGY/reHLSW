@@ -197,21 +197,23 @@ class Catalog {
     }
     // usergames/
     const idxFile = 'usergames/index.yml';
-    final uidx = files.user(idxFile);
-    if (uidx != null) {
-      if ((files.userSize(idxFile) ?? 0) > 256 * 1024) {
-        problems.add(const FileProblem(idxFile, 0, 0, 'The index is larger than 256 KB.'));
-      } else {
+    final uidxSize = files.userSize(idxFile);
+    if (uidxSize != null && uidxSize > 256 * 1024) {
+      problems.add(const FileProblem(idxFile, 0, 0, 'The index is larger than 256 KB.'));
+    } else {
+      final uidx = files.user(idxFile);
+      if (uidx != null) {
         final names = indexNames(uidx, idxFile, problems);
         for (final n in names) {
           final rel = 'usergames/$n';
+          final relSize = files.userSize(rel);
+          if (relSize != null && relSize > 4 * 1024 * 1024) {
+            problems.add(FileProblem(rel, 0, 0, 'The file is larger than 4 MB.'));
+            continue;
+          }
           final t = files.user(rel);
           if (t == null) {
             problems.add(FileProblem(idxFile, 0, 0, '"$n" is in the index but not in the folder.'));
-            continue;
-          }
-          if ((files.userSize(rel) ?? 0) > 4 * 1024 * 1024) {
-            problems.add(FileProblem(rel, 0, 0, 'The file is larger than 4 MB.'));
             continue;
           }
           readGameText(rel, t, entries, problems, state, known);
@@ -224,11 +226,12 @@ class Catalog {
       }
     }
     // games_user.yml
-    final ut = files.user('games_user.yml');
-    if (ut != null) {
-      if ((files.userSize('games_user.yml') ?? 0) > 4 * 1024 * 1024) {
-        problems.add(const FileProblem('games_user.yml', 0, 0, 'The file is larger than 4 MB.'));
-      } else {
+    final utSize = files.userSize('games_user.yml');
+    if (utSize != null && utSize > 4 * 1024 * 1024) {
+      problems.add(const FileProblem('games_user.yml', 0, 0, 'The file is larger than 4 MB.'));
+    } else {
+      final ut = files.user('games_user.yml');
+      if (ut != null) {
         readGameText('games_user.yml', ut, entries, problems, state, known);
       }
     }

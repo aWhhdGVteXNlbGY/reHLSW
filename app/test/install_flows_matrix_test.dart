@@ -192,10 +192,10 @@ Future<void> _openSettingsInSkin(WidgetTester t, String skin) async {
 }
 
 void main() {
-  group('Manifest catalog audit (all 46 files, Windows and Linux)', () {
-    test('all 46 shipped manifests parse cleanly and match data/games keys for both Windows and Linux', () {
+  group('Manifest catalog audit (all 45 files, Windows and Linux)', () {
+    test('all 45 shipped manifests parse cleanly and match data/games keys for both Windows and Linux', () {
       final names = _shippedManifestNames();
-      expect(names.length, 46, reason: 'expected 46 shipped gamedownloader manifests');
+      expect(names.length, 45, reason: 'expected 45 shipped gamedownloader manifests');
 
       final src = DirManifestSource(_manifestDir, '/none');
       for (final name in names) {
@@ -345,7 +345,6 @@ void main() {
           'quake2',
           'crysis',
           'openttd',
-          'smokinguns',
           'redeclipse',
           'samp',
           'doom',

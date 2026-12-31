@@ -266,6 +266,68 @@ void main() {
     expect(askUi.asked, contains(startsWith('ask: Game required')));
     expect(launcher.started, isEmpty);
   });
+
+  test('M10: newer connect supersedes in-flight auto-retry join via isStale', () async {
+    final askGate = Completer<String>();
+    final slowUi = _GatedAskUi(askGate);
+    final gatedJoin = JoinController(
+      model: m,
+      ui: slowUi,
+      launcher: launcher,
+      store: MemStore(),
+      system: FakeSystem(),
+      retryEvery: _every,
+      entries: const <JoinEntry>[],
+    )..onGameLaunched = () => launched++;
+    addTearDown(gatedJoin.dispose);
+
+    // Start auto-retry on a full CS2 server (not installed -> Path A asks when slot frees).
+    const cs2Full = ServerRecord(
+      name: 'CS2 Full',
+      game: 'Counter-Strike 2',
+      players: 16,
+      max: 16,
+      map: 'de_dust2',
+      pingMs: 25,
+      host: '198.51.100.77',
+      port: 27015,
+    );
+    final cs2Row = ListRow(cs2Full, query: const Endpoint('198.51.100.77', 27015));
+    net.held = false;
+    expect((await gatedJoin.connect(cs2Row)).kind, 'autoRetry');
+    net.held = true;
+    await _until(() => net.asks.isNotEmpty);
+
+    // Slot frees -> auto-retry triggers flow.connect and pauses on Not installed ask dialog.
+    net.asks.last.complete(cs2Full.copyWith(players: 10));
+    await _until(() => slowUi.askedCount > 0);
+
+    // User moves on and joins a Quake 3 server before answering the old dialog.
+    gatedJoin.entries = const <JoinEntry>[
+      JoinEntry(id: 'q3a', title: 'Quake 3 Arena', exe: r'C:\Games\Quake3\quake3.exe', gameKey: 'quake3'),
+    ];
+    final q3Out = await gatedJoin.connect(row, force: true);
+    expect(q3Out.kind, 'started');
+    expect(launcher.started.length, 1);
+
+    // Answering the stale auto-retry dialog must NOT open Steam Store or overwrite model.note.
+    final noteAfterQ3 = m.note;
+    askGate.complete('Steam Store');
+    await pumpEventQueue();
+    expect(launcher.opened, isEmpty);
+    expect(m.note, noteAfterQ3);
+  });
+}
+
+class _GatedAskUi extends ScriptUi {
+  _GatedAskUi(this.gate);
+  final Completer<String> gate;
+  int askedCount = 0;
+  @override
+  Future<String> ask(String title, String text, List<String> buttons) {
+    askedCount++;
+    return gate.future;
+  }
 }
 
 class _CloseTrackingJob implements JobObject {

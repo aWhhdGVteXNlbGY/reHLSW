@@ -73,6 +73,7 @@ void main() {
       expect(t.widget<ClipRRect>(clipFinder).borderRadius, BorderRadius.circular(RehlswSize.radiusWindow));
     },
     skip: !NativeWindow.custom,
+    tags: const <String>['win-only'],
   );
 
   testWidgets(
@@ -116,6 +117,7 @@ void main() {
       expect(find.byKey(const ValueKey<String>('window-shadow')), findsNothing);
     },
     skip: !NativeWindow.custom,
+    tags: const <String>['win-only'],
   );
 
   test('handleTrayAction closedToTray skips trayNotice when non-composited', () async {

@@ -26,22 +26,22 @@ Uint8List sampPacket(String ip, int port, int opcode) {
 bool _isSampHeader(Uint8List r, int opcode) =>
     r.length >= 11 && r[0] == 0x53 && r[1] == 0x41 && r[2] == 0x4D && r[3] == 0x50 && r[10] == opcode;
 
-String _readStr32(ByteReader rd, int maxLen) {
-  if (rd.left < 4) return '';
+String? _readStr32(ByteReader rd, int maxLen) {
+  if (rd.left < 4) return null;
   final n = rd.u32le();
-  if (n > rd.left) return '';
-  final b = rd.b.sublist(rd.pos, rd.pos + n);
+  if (n > rd.left) return null;
+  final s = utf8Of(rd.b, rd.pos, rd.pos + n);
   rd.skip(n);
-  return TextSafe.clean(stripSampColorTags(utf8Of(b)), maxLen);
+  return TextSafe.clean(stripSampColorTags(s), maxLen);
 }
 
-String _readStr8(ByteReader rd, int maxLen) {
-  if (rd.left < 1) return '';
+String? _readStr8(ByteReader rd, int maxLen) {
+  if (rd.left < 1) return null;
   final n = rd.u8();
-  if (n > rd.left) return '';
-  final b = rd.b.sublist(rd.pos, rd.pos + n);
+  if (n > rd.left) return null;
+  final s = utf8Of(rd.b, rd.pos, rd.pos + n);
   rd.skip(n);
-  return TextSafe.clean(stripSampColorTags(utf8Of(b)), maxLen);
+  return TextSafe.clean(stripSampColorTags(s), maxLen);
 }
 
 /// Parses a SA-MP info (`'i'`) packet into a [ServerRecord].
@@ -54,6 +54,7 @@ ServerRecord? parseSampInfo(GameDef d, Uint8List r, Endpoint from, int pingMs) {
   final host = _readStr32(rd, 128);
   final mode = _readStr32(rd, 64);
   final lang = _readStr32(rd, 64);
+  if (host == null || mode == null || lang == null) return null;
   return ServerRecord(
     name: host,
     game: d.name,
@@ -77,7 +78,9 @@ List<(String, String)> parseSampRules(Uint8List r) {
   final out = <(String, String)>[];
   for (var i = 0; i < count && rd.left >= 2; i++) {
     final k = _readStr8(rd, 64);
+    if (k == null) break;
     final v = _readStr8(rd, 128);
+    if (v == null) break;
     if (k.isNotEmpty) out.add((k, v));
   }
   return out;
@@ -97,7 +100,7 @@ List<PlayerInfo> parseSampPlayers(Uint8List r) {
       if (rd.left < 10) break;
       rd.u8(); // player id
       final name = _readStr8(rd, 64);
-      if (rd.left < 8) break;
+      if (name == null || rd.left < 8) break;
       final rawScore = rd.u32le();
       final score = rawScore >= 0x80000000 ? rawScore - 0x100000000 : rawScore;
       final ping = rd.u32le();
@@ -105,7 +108,7 @@ List<PlayerInfo> parseSampPlayers(Uint8List r) {
     } else {
       if (rd.left < 5) break;
       final name = _readStr8(rd, 64);
-      if (rd.left < 4) break;
+      if (name == null || rd.left < 4) break;
       final rawScore = rd.u32le();
       final score = rawScore >= 0x80000000 ? rawScore - 0x100000000 : rawScore;
       out.add(PlayerInfo(name, score, ''));

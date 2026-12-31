@@ -190,5 +190,18 @@ void main() {
       expect(hidden.problems, isEmpty);
       expect(hidden.games, isEmpty);
     });
+
+    test('oversized games_user.yml reports a FileProblem even when user() returns null', () {
+      final dir = Directory.systemTemp.createTempSync('rehlsw_oversized_user_');
+      addTearDown(() => dir.deleteSync(recursive: true));
+      Directory('${dir.path}/games').createSync();
+      File('${dir.path}/games/index.yml').writeAsStringSync('files:\n  - q3.yml\n');
+      File('${dir.path}/games/q3.yml').writeAsStringSync('games:\n  quake3:\n    title: Quake 3 Arena\n    query:\n      family: q3\n');
+      File('${dir.path}/games_user.yml').writeAsBytesSync(List<int>.filled(4 * 1024 * 1024 + 32, 0x20));
+
+      final cat = Catalog.build(DirCatalogFiles(dir.path, userDir: dir.path));
+      expect(cat.games, hasLength(1));
+      expect(cat.problems.any((p) => p.file == 'games_user.yml' && p.detail.contains('4 MB')), isTrue);
+    });
   });
 }

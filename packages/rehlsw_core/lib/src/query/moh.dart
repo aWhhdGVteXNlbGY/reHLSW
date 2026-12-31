@@ -29,9 +29,8 @@ NativeAnswer? buildMoh(GameDef d, List<Uint8List?> r, Endpoint from, int ping) {
   final lines = latin1Of(b, 5).split('\n');
   if (lines.length < 2 || !lines[0].startsWith('statusResponse')) return null;
   final kv = ciMap<String>();
-  final parts = lines[1].split(r'\');
-  for (var i = 1; i + 1 < parts.length; i += 2) {
-    kv[parts[i]] = rawText(parts[i + 1], RawText.q3);
+  for (final (k, v) in keyValPairs(lines[1])) {
+    kv[k] = rawText(v, RawText.q3);
   }
   String v(String k) => kv[k] ?? '';
   final mx = tryInt(v('sv_maxclients')) ?? 0;

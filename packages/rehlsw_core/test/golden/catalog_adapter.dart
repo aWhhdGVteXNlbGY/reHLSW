@@ -318,10 +318,21 @@ class CatalogAdapter extends AreaAdapter {
           g['Match'] = s['Match'];
           g['Priority'] = s['Priority'];
         }
-        // data fix (02 rule 35b, live CoD4X server): the Call of Duty 4 modes table
+        // data fix (02 rule 35b, live CoD4X server): the Call of Duty 4 modes table and CoD4X protocol match
         if (g['Key'] == 'callofduty_uo') g['Modes'] = cat.byKey('callofduty_uo')!.modes; // live 1.51 server
         if (g['Key'] == 'callofduty4') {
           g['Modes'] = {'dm': 'Free-for-all', 'war': 'Team Deathmatch', 'sd': 'Search and Destroy', 'dom': 'Domination', 'koth': 'Headquarters', 'sab': 'Sabotage'};
+          g['Match'] = cat.byKey('callofduty4')!.toJson()['Match'];
+        }
+        if (g['Key'] == 'callofduty_waw') {
+          g['Modes'] = cat.byKey('callofduty_waw')!.modes;
+          g['Match'] = cat.byKey('callofduty_waw')!.toJson()['Match'];
+        }
+        if (g['Key'] == 'callofduty_mw3') {
+          g['Modes'] = cat.byKey('callofduty_mw3')!.modes;
+        }
+        if (g['Key'] == 'cs_source') {
+          g['Folders'] = cat.byKey('cs_source')!.folders;
         }
         // data fix (02 rule 35b, public servers): the Xonotic modes of the qcstatus game type
         if (g['Key'] == 'xonotic') g['Modes'] = cat.byKey('xonotic')!.modes;

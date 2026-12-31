@@ -273,7 +273,9 @@ Future<MasterResult> w3dMaster(QueryEnv env, GameDef d, String source, [MasterRu
     }
   }
   final uri = Uri.tryParse(url);
-  if (uri == null || uri.scheme != 'https' || uri.host.isEmpty) return const MasterResult([], 'The W3D Hub list address must be https.');
+  if (uri == null || uri.scheme != 'https' || uri.host.isEmpty || uri.userInfo.isNotEmpty || isOwnMasterHost(uri.host)) {
+    return const MasterResult([], 'The W3D Hub list address must be https.');
+  }
   final a = await env.net.getUrl(url, maxBytes: w3dMax, timeoutMs: 15000);
   if (a == null) return const MasterResult([], 'The W3D Hub list could not be read.');
   if (a.status < 200 || a.status > 299) return MasterResult([], 'The W3D Hub list answered ${a.status}.');
@@ -329,7 +331,9 @@ Future<MasterResult> crympMaster(QueryEnv env, GameDef d, String source, [Master
     }
   }
   final uri = Uri.tryParse(url);
-  if (uri == null || uri.scheme != 'https' || uri.host.isEmpty) return const MasterResult([], 'The CryMP list address must be https.');
+  if (uri == null || uri.scheme != 'https' || uri.host.isEmpty || uri.userInfo.isNotEmpty || isOwnMasterHost(uri.host)) {
+    return const MasterResult([], 'The CryMP list address must be https.');
+  }
   final a = await env.net.getUrl(url, maxBytes: crympMax, timeoutMs: 15000);
   if (a == null) return const MasterResult([], 'The CryMP list could not be read.');
   if (a.status < 200 || a.status > 299) return MasterResult([], 'The CryMP list answered ${a.status}.');

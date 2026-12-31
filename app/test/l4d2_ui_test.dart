@@ -442,4 +442,57 @@ void main() {
     expect(t.getSize(mapHeader).width, greaterThanOrEqualTo(110));
     await t.pumpWidget(const SizedBox());
   });
+
+  testWidgets('DetailsBand shows official Valve reservation hint and evidence-based z_difficulty only when present', (t) async {
+    const officialWithDiff = ServerRecord(
+      name: 'Valve Left4Dead 2 Falkenstein Server (srcds1005-fsn-hetz.421.10',
+      game: _l4d2,
+      players: 3,
+      max: 4,
+      map: 'c2m1_highway',
+      pingMs: 24,
+      host: '138.199.142.210',
+      port: 27015,
+      folder: 'left4dead2',
+      mode: 'Hard Eight',
+      appId: 550,
+      version: '2.2.4.3',
+      raw: <String, String>{'z_difficulty': 'Impossible'},
+    );
+    const communityNoDiff = ServerRecord(
+      name: 'Community Modded L4D2',
+      game: _l4d2,
+      players: 6,
+      max: 12,
+      map: 'c1m1_hotel',
+      pingMs: 40,
+      host: '198.51.100.99',
+      port: 27015,
+      folder: 'left4dead2',
+      mode: 'Coop',
+      appId: 550,
+      version: '2.2.4.3',
+    );
+    final m = model(net: FakeNet(internet: <String, List<ServerRecord>>{_l4d2: [officialWithDiff, communityNoDiff]}));
+    m.chooseGame(_l4d2);
+    await t.runAsync(() => Future<void>.delayed(Duration.zero));
+    final uiSettings = UiSettings(m.settings)..setInfo(true)..setFilters(false);
+
+    // Select official Valve server with z_difficulty -> shows Difficulty Expert and reservation hint.
+    m.select(m.view.firstWhere((r) => r.rec.host == '138.199.142.210'));
+    await pumpApp(t, m, ui: uiSettings, size: const Size(1280, 760));
+    await t.pump();
+    await t.pump();
+    expect(find.descendant(of: find.byType(DetailsBand), matching: find.text('Difficulty')), findsOneWidget);
+    expect(find.descendant(of: find.byType(DetailsBand), matching: find.text('Expert')), findsOneWidget);
+    expect(find.descendant(of: find.byType(DetailsBand), matching: find.text(l4d2OfficialServerHint)), findsOneWidget);
+
+    // Switch to community server without z_difficulty -> neither Difficulty nor official Valve hint is shown.
+    m.select(m.view.firstWhere((r) => r.rec.host == '198.51.100.99'));
+    await t.pump();
+    await t.pump();
+    expect(find.descendant(of: find.byType(DetailsBand), matching: find.text('Difficulty')), findsNothing);
+    expect(find.descendant(of: find.byType(DetailsBand), matching: find.text(l4d2OfficialServerHint)), findsNothing);
+    await t.pumpWidget(const SizedBox());
+  });
 }

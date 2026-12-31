@@ -918,5 +918,35 @@ void main() {
 
       await t.pumpWidget(const SizedBox());
     });
+
+    testWidgets('mobile and tablet overflow menus offer Source (GitHub) opening the repository', (t) async {
+      opened.clear();
+      await _pumpResponsive(t, page: const Size(375, 812), skin: 'reHLSW', webLite: true);
+      final mobileMore = find.descendant(
+        of: key('mobile:topbar'),
+        matching: find.byWidgetPredicate((w) => w is CompactIconButton && w.tip == 'View'),
+      );
+      await t.tap(mobileMore);
+      await t.pumpAndSettle();
+      expect(key('mobile-menu:source'), findsOneWidget);
+      await t.tap(key('mobile-menu:source'));
+      await t.pumpAndSettle();
+      expect(opened, <String>[desktopAppUrl]);
+      await _end(t);
+
+      opened.clear();
+      await _pumpResponsive(t, page: const Size(768, 1024), skin: 'reHLSW', webLite: true);
+      final tabletMore = find.descendant(
+        of: key('tablet:toolbar'),
+        matching: find.byWidgetPredicate((w) => w is CompactIconButton && w.tip == 'View'),
+      );
+      await t.tap(tabletMore);
+      await t.pumpAndSettle();
+      expect(key('tablet-menu:source'), findsOneWidget);
+      await t.tap(key('tablet-menu:source'));
+      await t.pumpAndSettle();
+      expect(opened, <String>[desktopAppUrl]);
+      await _end(t);
+    });
   });
 }

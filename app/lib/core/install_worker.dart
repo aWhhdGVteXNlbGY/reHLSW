@@ -49,6 +49,7 @@ Future<UnpackWorkerResult> unpackItemInWorker({
       'op': 'unpack',
       'kind': kind,
       'target': target,
+      'stageDir': staged.stage,
       'archivePath': archivePath,
       'archiveName': archiveName,
       'item': item,
@@ -87,6 +88,7 @@ Future<void> commitStagedInWorker({
     <String, Object?>{
       'op': 'commit',
       'target': target,
+      'stageDir': staged.stage,
       'files': staged.files.toList(growable: false),
       'executables': staged.executables.toList(growable: false),
       'bytes': staged.bytes,
@@ -268,6 +270,7 @@ Future<void> _unpackIsolateMain(List<Object?> init) async {
     final staged = StagedFiles.resume(
       fs,
       target,
+      stageDir: args['stageDir'] as String?,
       files: (args['files']! as List<Object?>).cast<String>(),
       executables: (args['executables']! as List<Object?>).cast<String>(),
       bytes: args['bytes']! as int,

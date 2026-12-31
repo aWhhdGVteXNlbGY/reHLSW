@@ -280,11 +280,35 @@ class SettingsStore {
     }
     try {
       fs.mkdirs(dir);
+      // Re-check the file on disk before writing so post-load corruption or locks are never silently overwritten.
+      var merged = false;
+      if (!_broken && fs.exists(path)) {
+        final diskSize = fs.size(path);
+        if (diskSize != null && diskSize > maxBytes) {
+          _broken = true;
+        } else {
+          final diskBytes = fs.read(path, max: maxBytes);
+          if (diskBytes == null) {
+            _error('Settings: $fileName is in use by another program, changes were not written');
+            _lastOk = false;
+            onSaved?.call(false);
+            return;
+          }
+          final diskJson = _parse(diskBytes);
+          if (diskJson == null) {
+            _broken = true;
+          } else {
+            _mergeFrom(Settings.fromJson(diskJson));
+            merged = true;
+          }
+        }
+      }
       if (_broken && fs.exists(path)) {
         fs.move(path, '$path.bad', overwrite: true);
         _broken = false;
+      } else if (!merged) {
+        takeOver();
       }
-      takeOver();
       final json = current.toJson();
       fs.writeAtomic(path, utf8.encode(const JsonEncoder.withIndent('  ').convert(json)), mode: 0x180);
       // as a reader has it: a value over the bounds is not in there

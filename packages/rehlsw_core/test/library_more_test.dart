@@ -363,9 +363,42 @@ void main() {
   test('options parameters (G23): on when their values stand in the launch options; switching adds at the end or takes out', () {
     const p = TemplateParam('-noforcemaccel', ['-noforcemaccel'], '', '');
     const two = TemplateParam('-zone 4096', ['-zone', '4096'], '', '');
+    const ua = TemplateParam('Half-Life user agent', ['+http_useragent', 'Half-Life'], '', '');
+    const setConsole = TemplateParam('Console on startup', ['+set', 'cl_onload', 'console'], '', '');
     expect(GameOptions.paramOn(p, '-console -noforcemaccel'), isTrue);
     expect(GameOptions.paramOn(two, '-zone 2048'), isFalse);
     expect(GameOptions.setParam(two, '-console', true), '-console -zone 4096');
     expect(GameOptions.setParam(p, '-noforcemaccel -console -noforcemaccel', false), '-console');
+    // Toggling a +cvar value replaces an existing +cvar <old> rather than duplicating the cvar.
+    expect(
+      GameOptions.setParam(ua, '-game cstrike +http_useragent CustomAgent -console', true),
+      '-game cstrike -console +http_useragent Half-Life',
+    );
+    // Multi-value +set flags leave unrelated +set cvars untouched.
+    expect(
+      GameOptions.setParam(setConsole, '+set r_mode 6', true),
+      '+set r_mode 6 +set cl_onload console',
+    );
+  });
+
+  test('OptionsDraft trims exe for Xash3D params and sets Xash3D FWGS clientName on apply', () {
+    final cat = Catalog.build(DirCatalogFiles('${_root()}/data'));
+    final fs = MemLibFs()
+      ..put(r'C:\Games\CS16\hl.exe', [0x4D, 0x5A])
+      ..put(r'C:\Games\CS16\xash3d.exe', [0x4D, 0x5A]);
+    final lib = Library(fs, 'C:/user');
+    final entry = LibraryEntry(id: '11111111-0000-4000-8000-000000000099')
+      ..title = 'Counter-Strike 1.6'
+      ..gameKey = 'counterstrike16'
+      ..path = r'C:\Games\CS16'
+      ..exePath = r'C:\Games\CS16\hl.exe';
+    lib.entries.add(entry);
+    final jt = JoinTemplates(cat);
+    final draft = OptionsDraft(GameOptions(cat, fs, entry), lib)
+      ..exe = '  ${r'C:\Games\CS16\xash3d.exe'}  ';
+    expect(draft.params(jt).any((p) => p.values.contains('+http_useragent')), isTrue);
+    draft.apply();
+    expect(entry.exePath, r'C:\Games\CS16\xash3d.exe');
+    expect(entry.clientName, 'Xash3D FWGS');
   });
 }

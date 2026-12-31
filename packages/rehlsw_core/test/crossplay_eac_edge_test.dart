@@ -803,12 +803,37 @@ void main() {
           final storeOut = await flow.connect(row, asked: true);
           expect(storeOut.kind, 'steam', reason: key);
           expect(storeOut.detail, 'store', reason: key);
-          expect(launcher.opened.single, 'steam://store/$expectedApp', reason: key);
+          expect(launcher.opened.single, 'https://store.steampowered.com/app/$expectedApp/', reason: key);
           expect(history.all, isEmpty, reason: key);
           ui.askDefault = chooseExecutable;
           final pickOut = await flow.connect(row, asked: true);
           expect(pickOut.kind, 'missing', reason: key);
           expect(pickOut.detail, 'pickExe', reason: key);
+        }
+
+        // 2b. Absent library entry when Steam client is present offers Install in Steam (steam://install/<app>).
+        {
+          final ui = _ScriptUi()..askDefault = 'Install in Steam';
+          final launcher = _CapLauncher();
+          final history = History();
+          final flow = JoinFlow(
+            catalog: cat,
+            clock: FakeClock(),
+            ui: ui,
+            launcher: launcher,
+            passwords: SavedPasswords(_MemStore()),
+            settings: <String, String>{},
+            history: history,
+            log: JoinLog(),
+            entries: const [],
+            steamInstalled: (_) => false,
+            hasSteamClient: () => true,
+          );
+          final installOut = await flow.connect(row, asked: true);
+          expect(installOut.kind, 'steam', reason: key);
+          expect(installOut.detail, 'install', reason: key);
+          expect(launcher.opened.single, 'steam://install/$expectedApp', reason: key);
+          expect(history.all, isEmpty, reason: key);
         }
 
         // 3. Absent library entry when installed in Steam uses steam://run (never steam://connect).
@@ -838,11 +863,11 @@ void main() {
       }
     });
 
-    test('Arma 3 launcher mode prompts for password and copies game port while BF1942 launcher mode skips password', () async {
+    test('Arma 3 and BF1942 launcher modes skip password prompt and copy game port', () async {
       final arma = cat.byKey('arma3')!;
       final bf = cat.byKey('battlefield1942')!;
 
-      // Pre-set launcher mode on locked Arma 3 server: prompts for password (-password=), copies game port (not qport).
+      // Pre-set launcher mode on locked Arma 3 server: hands off -connect=/-port= without password prompt, copies game port (not qport).
       {
         final ui = _ScriptUi()..passwordReply = const PasswordReply('armaPw', false);
         final launcher = _CapLauncher();
@@ -863,8 +888,10 @@ void main() {
         );
         expect(out.kind, 'launcher');
         expect(ui.asks, isEmpty);
-        expect(ui.passwordPrompts, 1);
-        expect(launcher.opened.single, contains('-password%3DarmaPw'));
+        expect(ui.passwordPrompts, 0);
+        expect(launcher.opened.single, contains('-connect%3D198.51.100.50'));
+        expect(launcher.opened.single, contains('-port%3D2302'));
+        expect(launcher.opened.single, isNot(contains('-password')));
         expect(ui.clipboards, ['198.51.100.50:2302']);
       }
 

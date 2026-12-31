@@ -1,6 +1,7 @@
 // 05 L28 game menu: Launch (the version choice with several installed), Open game folder (an existing
 // folder, Explorer with the path as one argument), Add desktop shortcut (a link on the desktop under a free name, never
 // overwriting). Fakes for the file system and process start.
+import 'dart:convert' show utf8;
 import 'dart:typed_data';
 
 import 'package:flutter/gestures.dart';
@@ -8,6 +9,7 @@ import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:rehlsw/core/desktop.dart' show DesktopPlatform, StubDesktopPlatform;
 import 'package:rehlsw/core/game_actions.dart';
+import 'package:rehlsw/core/linux_runner.dart' show LinuxRunner, LinuxRunnerFs;
 import 'package:rehlsw/core/ui_settings.dart';
 import 'package:rehlsw/main.dart';
 import 'package:rehlsw/ui/widgets/controls.dart' show Interactive;
@@ -56,6 +58,40 @@ class _WinDesktop extends StubDesktopPlatform {
   String get folderOpener => r'C:\Windows\explorer.exe';
 }
 
+class _LinuxDesktop extends StubDesktopPlatform {
+  const _LinuxDesktop();
+
+  @override
+  bool get isLinux => true;
+
+  @override
+  String get folderOpener => '/usr/bin/xdg-open';
+}
+
+class _ShortcutLinuxFs extends LinuxRunnerFs {
+  const _ShortcutLinuxFs(this._execs, this._files);
+  final Set<String> _execs;
+  final Set<String> _files;
+
+  @override
+  bool fileExists(String path) => _execs.contains(path) || _files.contains(path);
+
+  @override
+  bool isExecutable(String path) => _execs.contains(path);
+
+  @override
+  bool dirExists(String path) => true;
+
+  @override
+  List<String> listDirs(String path) => const <String>[];
+
+  @override
+  List<String> listFiles(String path) => const <String>[];
+
+  @override
+  String? readText(String path, {int maxBytes = 4096}) => null;
+}
+
 void main() {
   late DesktopPlatform prevDesktop;
   setUp(() {
@@ -82,8 +118,39 @@ void main() {
     test('shortcut names: no characters Windows refuses, never an existing file (" (2)")', () {
       expect(shortcutName('Quake 3: "Arena" / CTF?'), 'Quake 3 Arena CTF');
       expect(shortcutName('...'), 'Game');
+      expect(shortcutName('CON'), 'CON game');
+      expect(shortcutName('nul'), 'nul game');
       final have = <String>{'/mock/desk/Quake.lnk', '/mock/desk/Quake (2).lnk'};
       expect(freeShortcutPath('/mock/desk', 'Quake', have.contains), '/mock/desk/Quake (3).lnk');
+    });
+
+    test('Linux desktop shortcut for a Windows .exe checks the actual target and uses LinuxRunner', () {
+      DesktopPlatform.current = const _LinuxDesktop();
+      final f = FakeSys()
+        ..desk = '/home/alice/Desktop'
+        ..dirs.add('/home/alice/Desktop')
+        ..files['/home/alice/Games/HL/hl.exe'] = const <int>[];
+      final e = entry('hl', '/home/alice/Games/HL/hl.exe', title: 'Half-Life', options: '-game cstrike');
+      final plan = planStart(joinEntryOf(e), windows: false);
+      expect(plan.spec!.file, 'wine');
+      final runner = LinuxRunner(
+        fs: const _ShortcutLinuxFs(
+          <String>{'/usr/bin/wine'},
+          <String>{'/home/alice/Games/HL/hl.exe'},
+        ),
+        environment: const <String, String>{'HOME': '/home/alice', 'PATH': '/usr/bin:/bin'},
+      );
+      expect(
+        addDesktopShortcut(plan, 'Half-Life', f.sys, linuxRunner: runner),
+        'Shortcut added: Half-Life.desktop',
+      );
+      final text = utf8.decode(f.files['/home/alice/Desktop/Half-Life.desktop']!);
+      expect(text, contains('Exec='));
+      expect(text, contains('/usr/bin/wine'));
+      expect(text, contains('/home/alice/Games/HL/hl.exe'));
+      expect(text, contains('-game'));
+      expect(text, contains('cstrike'));
+      expect(text, contains('Path=/home/alice/Games/HL'));
     });
 
     test('desktop shortcut: a shell link to the program with its options and folder; the second one gets " (2)"', () {

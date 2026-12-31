@@ -104,19 +104,34 @@ void main() {
       expect(lock.handed, ['open Games']);
     });
 
-    test('the try confirms 10 s after the windows, then What\'s New', () async {
+    test('What\'s New shows 1 s after windowsUp while the try confirms at 10 s', () async {
       final s = make('0.3.0');
       expect(await s.begin(StartArgs.parse(['--restart'])), StartResult.run);
       expect(s.kind, GuardKind.trying);
       expect(cleaned, [true]);
       s.windowsUp();
-      await timers.advance(const Duration(seconds: 9));
-      await timers.advance(const Duration(seconds: 1));
-      expect(fs.exists('$exe.old'), isFalse);
+      await timers.advance(const Duration(milliseconds: 999));
+      expect(whatsNew, isEmpty);
+      expect(fs.exists('$exe.old'), isTrue);
+      await timers.advance(const Duration(milliseconds: 1));
       expect(whatsNew.single.$1, '0.3.0');
       expect(whatsNew.single.$2.single.text, 'New Sources window.');
+      expect(fs.exists('$exe.old'), isTrue);
+      expect(guard.holds, isTrue);
+      await timers.advance(const Duration(milliseconds: 8999));
+      expect(fs.exists('$exe.old'), isTrue);
+      expect(guard.holds, isTrue);
+      await timers.advance(const Duration(milliseconds: 1));
+      expect(fs.exists('$exe.old'), isFalse);
+      expect(guard.holds, isFalse);
+      expect(fs.exists('$data/update-state.txt'), isFalse);
+      expect(whatsNew.length, 1);
       s.cleanEnd();
-      expect(await make('0.3.0').begin(const StartArgs()), StartResult.run); // state gone: a normal start
+      final next = make('0.3.0');
+      expect(await next.begin(const StartArgs()), StartResult.run); // state gone: a normal start
+      expect(next.kind, GuardKind.normal);
+      await timers.advance(const Duration(seconds: 15));
+      expect(whatsNew.length, 1);
     });
 
     test('a start that finds the try again puts the old program back and starts it', () async {
@@ -133,14 +148,48 @@ void main() {
       expect(guard.isBad('0.3.0'), isTrue);
     });
 
-    test('a clean end before the confirmation counts as a try', () async {
+    test('a clean end between 1 s and 10 s counts as a try and does not duplicate What\'s New on retry', () async {
       final s = make('0.3.0');
       await s.begin(const StartArgs());
       s.windowsUp();
       await timers.advance(const Duration(seconds: 3));
+      expect(whatsNew.length, 1);
+      expect(fs.exists('$exe.old'), isTrue);
       s.cleanEnd();
       await timers.advance(const Duration(seconds: 30));
       expect(utf8.decode(fs.read('$data/update-state.txt')!), contains('phase=pending'));
+      expect(fs.exists('$exe.old'), isTrue);
+
+      final retry = make('0.3.0');
+      expect(await retry.begin(const StartArgs()), StartResult.run);
+      expect(retry.kind, GuardKind.trying);
+      retry.windowsUp();
+      await timers.advance(const Duration(seconds: 1));
+      expect(whatsNew.length, 1);
+      expect(fs.exists('$exe.old'), isTrue);
+      await timers.advance(const Duration(seconds: 9));
+      expect(fs.exists('$exe.old'), isFalse);
+      expect(fs.exists('$data/update-state.txt'), isFalse);
+      expect(whatsNew.length, 1);
+    });
+
+    test('a clean end before 1 s cancels What\'s New and shows it once on retry', () async {
+      final s = make('0.3.0');
+      await s.begin(const StartArgs());
+      s.windowsUp();
+      await timers.advance(const Duration(milliseconds: 500));
+      s.cleanEnd();
+      await timers.advance(const Duration(seconds: 30));
+      expect(whatsNew, isEmpty);
+
+      final retry = make('0.3.0');
+      expect(await retry.begin(const StartArgs()), StartResult.run);
+      retry.windowsUp();
+      await timers.advance(const Duration(seconds: 1));
+      expect(whatsNew.single.$2.single.text, 'New Sources window.');
+      await timers.advance(const Duration(seconds: 9));
+      expect(fs.exists('$exe.old'), isFalse);
+      expect(whatsNew.length, 1);
     });
 
     test('a crash while trying rolls back at once', () async {
@@ -151,14 +200,51 @@ void main() {
       expect(utf8.decode(fs.read(exe)!), 'old');
     });
 
-    test('What\'s New 2 s after a start in phase notes', () async {
+    test('a crash between 1 s and 10 s after What\'s New still rolls back', () async {
+      final s = make('0.3.0');
+      await s.begin(const StartArgs());
+      s.windowsUp();
+      await timers.advance(const Duration(seconds: 3));
+      expect(whatsNew.length, 1);
+      expect(fs.exists('$exe.old'), isTrue);
+      expect(await s.crashed(), isTrue);
+      expect(launched.single.$2, ['--restart']);
+      expect(utf8.decode(fs.read(exe)!), 'old');
+      await timers.advance(const Duration(seconds: 20));
+      final old = make('0.2.33');
+      expect(await old.begin(StartArgs.parse(['--restart'])), StartResult.run);
+      expect(rolledBack, ['0.2.33']);
+      expect(guard.isBad('0.3.0'), isTrue);
+    });
+
+    test('a hard crash between 1 s and 10 s rolls back on the next start', () async {
+      final s = make('0.3.0');
+      await s.begin(const StartArgs());
+      s.windowsUp();
+      await timers.advance(const Duration(seconds: 3));
+      expect(whatsNew.length, 1);
+      expect(fs.exists('$exe.old'), isTrue);
+      final next = make('0.3.0');
+      expect(await next.begin(const StartArgs()), StartResult.restartedOld);
+      expect(utf8.decode(fs.read(exe)!), 'old');
+    });
+
+    test('What\'s New 1 s after a start in phase notes and cancelled on early cleanEnd', () async {
       final s = make('0.3.0');
       await s.begin(const StartArgs());
       expect(guard.confirm('0.3.0'), isTrue);
+      final early = make('0.3.0');
+      await early.begin(const StartArgs());
+      expect(early.kind, GuardKind.notes);
+      await timers.advance(const Duration(milliseconds: 500));
+      early.cleanEnd();
+      await timers.advance(const Duration(seconds: 5));
+      expect(whatsNew, isEmpty);
+
       final n = make('0.3.0');
       await n.begin(const StartArgs());
       expect(n.kind, GuardKind.notes);
-      await timers.advance(const Duration(milliseconds: 1999));
+      await timers.advance(const Duration(milliseconds: 999));
       expect(whatsNew, isEmpty);
       await timers.advance(const Duration(milliseconds: 1));
       expect(whatsNew.single.$2.single.version, '0.3.0');

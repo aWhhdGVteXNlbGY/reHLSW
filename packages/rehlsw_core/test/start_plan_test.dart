@@ -30,10 +30,17 @@ void main() {
     expect(d.example(t), 'Example: +password <PASSWORD> -game <MOD> +connect 192.168.1.10:27015');
     // the saved entry shows the same as the window that opens on it
     expect(GameOptions(c, MemLibFs(), e).launchExample(t), 'Example: +password <PASSWORD> -game <MOD> +connect 192.168.1.10:27015');
-    // without a password, Steam copy still uses steam://connect
-    final openPlan = planStart(d.planned.copyWith(useSteam: true, direct: false),
+    // cold join with non-empty launch options routes via -applaunch / steam://run
+    final optsPlan = planStart(d.planned.copyWith(useSteam: true, direct: false),
+        def: c.byKey('cs_source'), join: const JoinTarget(['+connect', '192.168.1.10:27015'], ipv4: '192.168.1.10', port: 27015), windows: true);
+    expect(optsPlan.url, 'steam://run/240//-console%20%2Bconnect%20192.168.1.10%3A27015/');
+    // without launch options or when already running (warm start), Steam copy uses steam://connect
+    final openPlan = planStart(d.planned.copyWith(useSteam: true, direct: false, launchOptions: ''),
         def: c.byKey('cs_source'), join: const JoinTarget(['+connect', '192.168.1.10:27015'], ipv4: '192.168.1.10', port: 27015), windows: true);
     expect(openPlan.url, 'steam://connect/192.168.1.10:27015');
+    final warmPlan = planStart(d.planned.copyWith(useSteam: true, direct: false),
+        def: c.byKey('cs_source'), join: const JoinTarget(['+connect', '192.168.1.10:27015'], ipv4: '192.168.1.10', port: 27015), windows: true, warmRunning: true);
+    expect(warmPlan.url, 'steam://connect/192.168.1.10:27015');
   });
 
   test('07 J1h: without a program the example uses Steam join arguments whatever the choice says (08 G13b)', () {
@@ -68,7 +75,7 @@ void main() {
       ..gameKey = 'quake3'
       ..exePath = r'C:\Games\Quake3\quake3.exe'
       ..connectArgs = '+connect <ADDRPORT>';
-    expect(draft(own).example(t), 'Example: +set password <PASSWORD> +connect 192.168.1.10:27015');
+    expect(draft(own).example(t), 'Example: +set password <PASSWORD> +set fs_game <MOD> +connect 192.168.1.10:27015');
   });
 
   test('07 J1h: anti-cheat launcher game (arma3) stays on Steam in direct mode and still shows the join arguments', () {
@@ -186,9 +193,9 @@ void main() {
     final join = planStart(JoinEntry(id: 'x', title: 'X', gameKey: 'arma3', steamAppId: 107410, useSteam: true, launchOptions: long),
         def: c.byKey('arma3'), join: const JoinTarget(['-connect=192.0.2.7']), windows: true);
     expect((join.url, join.note), ('steam://run/107410//-connect%3D192.0.2.7/', optionsDroppedText));
-    // steam://connect never carries options: nothing was dropped that could have gone
+    // steam://connect on warm start never carries options: nothing was dropped that could have gone
     final connect = planStart(const JoinEntry(id: 'x', title: 'X', gameKey: 'cs_source', steamAppId: 240, useSteam: true, launchOptions: '-console'),
-        def: c.byKey('cs_source'), join: const JoinTarget(['+connect', '192.0.2.7:27015'], ipv4: '192.0.2.7', port: 27015), windows: true);
+        def: c.byKey('cs_source'), join: const JoinTarget(['+connect', '192.0.2.7:27015'], ipv4: '192.0.2.7', port: 27015), windows: true, warmRunning: true);
     expect((connect.url, connect.note), ('steam://connect/192.0.2.7:27015', ''));
   });
 
