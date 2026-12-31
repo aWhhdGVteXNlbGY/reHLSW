@@ -176,8 +176,13 @@ void main() {
       isNull,
     );
     final prevFinder = debugFindSevenZipTool;
+    final prevOutdated = debugOutdatedSevenZipVersion;
     debugFindSevenZipTool = () => null;
-    addTearDown(() => debugFindSevenZipTool = prevFinder);
+    debugOutdatedSevenZipVersion = () => null;
+    addTearDown(() {
+      debugFindSevenZipTool = prevFinder;
+      debugOutdatedSevenZipVersion = prevOutdated;
+    });
     final m = ClientManifest()
       ..game = 'stalker'
       ..games = const ['stalker']
@@ -205,7 +210,10 @@ void main() {
     );
     final job = JobState();
     expect(await runInstall(plan, '/games/STALKER', env, job), isNull);
-    expect(job.problem, 'OpenXRay.Release.64-bit.7z: 7-Zip is required to unpack .7z archives. Download from the release page instead.');
+    expect(
+      job.problem,
+      'OpenXRay.Release.64-bit.7z: 7-Zip 26.06 or newer is required to unpack .7z archives. Install 7-Zip or download from the release page instead.',
+    );
     expect(dl.asked, isEmpty);
   });
 

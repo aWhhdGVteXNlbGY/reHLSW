@@ -59,11 +59,16 @@ class _IoLogSocket implements CloseableLogSocket, LocalIpsLogSocket {
       : localIps = List<String>.unmodifiable(localIps) {
     _sub = s.listen((e) {
       if (e != RawSocketEvent.read) return;
-      final d = safeReceive(s);
-      if (d != null && _q.length < 4096) {
-        _q.addLast((Uint8List.fromList(d.data), Endpoint(d.address.address, d.port)));
-        _notifyWake();
+      var added = false;
+      for (var n = 0; n < 64; n++) {
+        final d = safeReceive(s);
+        if (d == null) break;
+        if (_q.length < 4096) {
+          _q.addLast((Uint8List.fromList(d.data), Endpoint(d.address.address, d.port)));
+          added = true;
+        }
       }
+      if (added) _notifyWake();
     }, onError: (Object _) {}, onDone: () { // a socket error is no line
       if (!_closed) {
         _closed = true;

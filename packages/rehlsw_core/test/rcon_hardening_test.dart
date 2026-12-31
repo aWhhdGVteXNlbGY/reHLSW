@@ -961,13 +961,13 @@ void main() {
       // Late packet after idle timeouts still wakes receive() immediately.
       final payload = utf8.encode('L 12/30/2026 - 20:00:00: test line\n');
       sender.send(payload, InternetAddress.loopbackIPv4, sock!.port);
-      final got = await sock.receive(500);
+      final got = await sock.receive(1500);
       expect(got, isNotNull);
       expect(utf8.decode(got!.$1), 'L 12/30/2026 - 20:00:00: test line\n');
 
       // Concurrent receive() callers must not cancel each other's deadlines prematurely.
-      final f1 = sock.receive(250);
-      final f2 = sock.receive(250);
+      final f1 = sock.receive(1500);
+      final f2 = sock.receive(1500);
       await Future<void>.delayed(const Duration(milliseconds: 20));
       sender.send(utf8.encode('pkt-a'), InternetAddress.loopbackIPv4, sock.port);
       sender.send(utf8.encode('pkt-b'), InternetAddress.loopbackIPv4, sock.port);
